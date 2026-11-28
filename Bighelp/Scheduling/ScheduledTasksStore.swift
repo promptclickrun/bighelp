@@ -31,6 +31,7 @@ final class ScheduledTasksStore {
     var agentFilterID: String?
     var statusFilter: ScheduledTaskFilter = .all
     private var accountGeneration: UInt64 = 0
+    private var inFlightLoad: Task<Void, Never>?
     private var detailRequests: [ScheduledTaskIdentity: UUID] = [:]
     private var runsRequests: [ScheduledTaskIdentity: UUID] = [:]
     private var blueprintsRequest = UUID()
@@ -85,19 +86,33 @@ final class ScheduledTasksStore {
     }
 
     func load() async {
+        if let inFlightLoad {
+            await inFlightLoad.value
+            return
+        }
         let generation = accountGeneration
         loadState = .loading
         errorMessage = nil
-        do {
-            let loadedTasks = try await client.list(agentID: nil)
-            guard generation == accountGeneration else { return }
-            guard Set(loadedTasks.map(\.identity)).count == loadedTasks.count else { throw ScheduledTasksError.invalidCatalog }
-            tasks = loadedTasks.sorted(by: sort)
-            loadState = .loaded
-        } catch {
-            guard generation == accountGeneration else { return }
-            loadState = .failed(message(for: error))
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.accountGeneration == generation {
+                    self.inFlightLoad = nil
+                }
+            }
+            do {
+                let loadedTasks = try await self.client.list(agentID: nil)
+                guard generation == self.accountGeneration else { return }
+                guard Set(loadedTasks.map(\.identity)).count == loadedTasks.count else { throw ScheduledTasksError.invalidCatalog }
+                self.tasks = loadedTasks.sorted(by: self.sort)
+                self.loadState = .loaded
+            } catch {
+                guard generation == self.accountGeneration else { return }
+                self.loadState = .failed(self.message(for: error))
+            }
         }
+        inFlightLoad = task
+        await task.value
     }
 
     func loadDetail(id: String, agentID: String) async {
@@ -220,6 +235,8 @@ final class ScheduledTasksStore {
 
     func resetForAccountBoundary() {
         accountGeneration &+= 1
+        inFlightLoad?.cancel()
+        inFlightLoad = nil
         tasks.removeAll()
         deliveryTargets.removeAll()
         isLoadingDeliveryTargets = false

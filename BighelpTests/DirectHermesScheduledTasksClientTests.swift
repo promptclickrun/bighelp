@@ -161,6 +161,35 @@ struct DirectHermesScheduledTasksClientTests {
         #expect(DirectHermesScheduledTaskCodec.hostExecution(script: nil, skills: [.integer(3)], noAgent: false) == nil)
     }
 
+    @Test func oneShotRepeatLimitDecodesFromHermesJobPayload() throws {
+        var pendingRow = job(id: "oneshot-1", profile: "operator", enabled: true, state: "scheduled")
+        pendingRow["schedule"] = .object(["kind": .string("interval"), "minutes": .integer(1), "display": .string("every 1m")])
+        pendingRow["schedule_display"] = .string("every 1m")
+        pendingRow["repeat"] = .object(["times": .integer(1), "completed": .integer(0)])
+        let pending = try DirectHermesScheduledTaskCodec.task(.object(pendingRow), profile: "operator")
+        #expect(pending.repeatLimit == 1)
+        #expect(pending.status == .active)
+        #expect(ScheduledTaskCopy.friendlySchedule(pending) == "Once")
+        #expect(ScheduledTaskCopy.routineDetail(pending) == "Once")
+
+        var doneRow = pendingRow
+        doneRow["enabled"] = .boolean(false)
+        doneRow["state"] = .string("completed")
+        doneRow["repeat"] = .object(["times": .integer(1), "completed": .integer(1)])
+        let done = try DirectHermesScheduledTaskCodec.task(.object(doneRow), profile: "operator")
+        #expect(done.repeatLimit == 1)
+        #expect(done.status == .completed)
+        #expect(ScheduledTaskCopy.friendlySchedule(done) == "Completed")
+        #expect(ScheduledTaskCopy.routineDetail(done) == "Completed")
+
+        var unlimitedRow = pendingRow
+        unlimitedRow["repeat"] = .object(["times": .null, "completed": .integer(0)])
+        let unlimited = try DirectHermesScheduledTaskCodec.task(.object(unlimitedRow), profile: "operator")
+        #expect(unlimited.repeatLimit == nil)
+        #expect(ScheduledTaskCopy.friendlySchedule(unlimited) == "Every minute")
+        #expect(ScheduledTaskCopy.routineDetail(unlimited) == "Every minute")
+    }
+
     /// Retiming a script task keeps its blank instructions: the script is the job, and Hermes
     /// keeps every field the update leaves out. A new task still needs instructions.
     @Test func blankInstructionsAreSentOnlyAsAnUpdate() async throws {

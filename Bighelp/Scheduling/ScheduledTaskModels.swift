@@ -283,6 +283,8 @@ struct ScheduledTask: Identifiable, Equatable, Sendable {
     var nextRun: Date?
     var status: ScheduledTaskStatus
     var lastResult: String?
+    /// Maximum runs configured on Hermes (`repeat.times`), or nil when recurring without a limit.
+    var repeatLimit: Int? = nil
     /// What Hermes runs besides the instructions; nil for a plain prompt task.
     var hostExecution: ScheduledTaskHostExecution? = nil
     var lastRun: Date? = nil
@@ -665,6 +667,8 @@ extension ScheduledTask {
         schedule: ScheduleInput = .dailyFixture,
         deliveryTarget: String = "loopdy",
         isPaused: Bool = false,
+        status: ScheduledTaskStatus? = nil,
+        repeatLimit: Int? = nil,
         nextRun: Date? = nil,
         lastResult: String? = nil
     ) -> ScheduledTask {
@@ -677,8 +681,9 @@ extension ScheduledTask {
             deliveryTarget: deliveryTarget,
             scheduleDescription: (try? ScheduleRequestBuilder.request(for: schedule)) ?? "Schedule unavailable",
             nextRun: nextRun,
-            status: isPaused ? .paused : .active,
-            lastResult: lastResult
+            status: status ?? (isPaused ? .paused : .active),
+            lastResult: lastResult,
+            repeatLimit: repeatLimit
         )
     }
 }

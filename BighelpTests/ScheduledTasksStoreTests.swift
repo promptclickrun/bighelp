@@ -118,16 +118,67 @@ struct ScheduledTasksStoreTests {
         #expect(store.visibleTasks.map(\.id) == ["first", "later", "paused"])
     }
 
+    @Test func reloadDropsTasksRemovedOnHost() async {
+        let client = DeferredScheduledTasksClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+
+        let first = Task { await store.load() }
+        await client.waitUntilListStarts(count: 1)
+        client.resumeList(with: [
+            .fixture(id: "job-1", agentID: "finance"),
+            .fixture(id: "job-2", agentID: "finance")
+        ])
+        await first.value
+        #expect(store.tasks.map(\.id) == ["job-1", "job-2"])
+        #expect(store.loadState == .loaded)
+
+        let second = Task { await store.load() }
+        await client.waitUntilListStarts(count: 2)
+        client.resumeList(with: [])
+        await second.value
+        #expect(store.tasks.isEmpty)
+        #expect(store.loadState == .loaded)
+        #expect(client.listCalls == 2)
+    }
+
+    @Test func concurrentLoadsShareOneInFlightRequest() async {
+        let client = DeferredScheduledTasksClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+
+        let first = Task { await store.load() }
+        await client.waitUntilListStarts(count: 1)
+        let second = Task { await store.load() }
+        await Task.yield()
+
+        #expect(client.listCalls == 1)
+
+        client.resumeList(with: [.fixture(id: "job-1", agentID: "finance")])
+        await first.value
+        await second.value
+
+        #expect(client.listCalls == 1)
+        #expect(store.tasks.map(\.id) == ["job-1"])
+        #expect(store.loadState == .loaded)
+
+        // Once the first load finishes, a subsequent load runs a fresh request.
+        let third = Task { await store.load() }
+        await client.waitUntilListStarts(count: 2)
+        client.resumeList(with: [])
+        await third.value
+        #expect(client.listCalls == 2)
+        #expect(store.tasks.isEmpty)
+    }
+
     private static let fixtureDate = Date(timeIntervalSinceReferenceDate: 777_600_000)
 }
 
 @MainActor
 private final class DeferredScheduledTasksClient: ScheduledTasksClient {
     private var listContinuation: CheckedContinuation<[ScheduledTask], Error>?
-    private var listStarted = false
+    private(set) var listCalls = 0
 
     func list(agentID: String?) async throws -> [ScheduledTask] {
-        listStarted = true
+        listCalls += 1
         return try await withCheckedThrowingContinuation { continuation in
             listContinuation = continuation
         }
@@ -153,8 +204,8 @@ private final class DeferredScheduledTasksClient: ScheduledTasksClient {
         throw ScheduledTasksError.taskNotFound
     }
 
-    func waitUntilListStarts() async {
-        while !listStarted { await Task.yield() }
+    func waitUntilListStarts(count: Int = 1) async {
+        while listCalls < count { await Task.yield() }
     }
 
     func resumeList(with tasks: [ScheduledTask]) {

@@ -34,9 +34,7 @@ struct ScheduledTasksView: View {
                 ToolbarItem(placement: .topBarTrailing) { createButton }
             }
             .accessibilityIdentifier("scheduled-tasks.screen")
-            .task {
-                if store.loadState == .idle { await store.load() }
-            }
+            .task { await store.load() }
             .bighelpRefreshable { await store.load() }
             .bighelpSheet(item: $createAgent, onDismiss: presentQueuedBlueprints) { agent in
                 NavigationStack {

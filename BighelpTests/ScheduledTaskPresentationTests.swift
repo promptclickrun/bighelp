@@ -208,6 +208,7 @@ struct ScheduledTaskPresentationTests {
             lastResult: "ok",
             repeatLimit: nil
         )
+        #expect(ScheduledTaskCopy.friendlySchedule(completedWithoutRepeat) == "Completed")
         #expect(ScheduledTaskCopy.routineDetail(completedWithoutRepeat) == "Completed")
 
         let recurring = ScheduledTask(

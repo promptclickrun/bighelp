@@ -250,7 +250,8 @@ enum WorkProjection {
     /// since nothing reports a run in progress.
     private static func scheduleItem(_ task: ScheduledTask, sources: WorkSources) -> WorkItem {
         let bot = sources.botNames[task.agentID]
-        let line = joined([task.scheduleDescription.isEmpty ? nil : task.scheduleDescription, bot])
+        let schedule = ScheduledTaskCopy.friendlySchedule(task)
+        let line = joined([schedule.isEmpty ? nil : schedule, bot])
         let failed = task.lastError != nil || task.status == .failed
         let pill: String?
         if failed {

@@ -1251,7 +1251,7 @@ struct SimpleBotProfileView: View {
                     }
                 }
             }
-            .task { await store.load() }
+            .task(id: profile.id) { await store.load() }
         }
     }
 

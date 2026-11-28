@@ -507,8 +507,14 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                               body: ["profile": payload["profile"]!, "config": .object(config)]))
         case .voiceSpeak:
             try fields(payload, allowed: ["profile", "text"], required: ["profile", "text"])
-            return .http(.init(path: "/api/audio/speak", method: .post,
-                              query: try queryItems(["profile": payload["profile"]!]), body: ["text": payload["text"]!]))
+            var request = DirectHermesHTTPRequest(path: "/api/audio/speak", method: .post,
+                                                  query: try queryItems(["profile": payload["profile"]!]),
+                                                  body: ["text": payload["text"]!])
+            // Synthesis is far slower than a request that only moves JSON: a 1,500-character reply
+            // measured 34 seconds on a local Kokoro engine, and the 20-second default made every
+            // long reply time out and fall back to the phone's own voice.
+            request.timeout = 180
+            return .http(request)
         case .voiceWarm:
             try fields(payload, allowed: ["profile", "lease", "active"], required: ["profile", "lease", "active"])
             var request = DirectHermesHTTPRequest(path: "/api/audio/tts-lease", method: .post,

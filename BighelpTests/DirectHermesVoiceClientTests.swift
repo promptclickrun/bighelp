@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import Bighelp
@@ -1086,4 +1087,32 @@ private final class DirectHermesVoiceRPCFixture: DirectHermesRPC {
     }
 
     func disconnect() async {}
+}
+
+/// The phone's own voice is the last resort, so it should be the best one on the device rather
+/// than whichever compact voice the system hands out by default.
+@MainActor
+struct SystemSpeechVoiceTests {
+    @Test func thePhoneVoiceIsTheBestOneInstalled() {
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        let matching = voices.filter { $0.language == language }
+        let picked = SystemSpeechOutput.voice(for: language, in: voices)
+
+        guard let best = matching.max(by: {
+            SystemSpeechOutput.qualityRank($0) < SystemSpeechOutput.qualityRank($1)
+        }) else {
+            #expect(picked != nil, "no voice at all for \(language)")
+            return
+        }
+        #expect(picked?.identifier == best.identifier,
+                "picked \(picked?.identifier ?? "nil"), best installed was \(best.identifier)")
+        #expect(picked.map(SystemSpeechOutput.qualityRank) == SystemSpeechOutput.qualityRank(best))
+    }
+
+    /// A language this phone has no voice for still gets a voice, not silence.
+    @Test func aLanguageWithNoInstalledVoiceStillSpeaks() {
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "en-US" }
+        #expect(SystemSpeechOutput.voice(for: "zz-ZZ", in: voices) != nil)
+    }
 }

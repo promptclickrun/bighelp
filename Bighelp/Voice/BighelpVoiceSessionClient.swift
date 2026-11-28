@@ -477,6 +477,7 @@ final class SystemSpeechOutput: VoiceSpeechOutput {
         stop()
         sessionClaim = try sessionCoordinator.acquire(for: .playback)
         let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = Self.voice(for: utterance.voice?.language ?? AVSpeechSynthesisVoice.currentLanguageCode())
         utterance.rate = Self.rate(for: rate)
         let identity = ObjectIdentifier(utterance)
         try await withTaskCancellationHandler {
@@ -533,6 +534,38 @@ final class SystemSpeechOutput: VoiceSpeechOutput {
     static func rate(for multiplier: Float) -> Float {
         min(max(AVSpeechUtteranceDefaultSpeechRate * multiplier,
                 AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+    }
+
+    /// The best voice installed for `language`: premium if the phone has one, else enhanced, else
+    /// whatever the system would have picked on its own (the compact voice, which is the one that
+    /// sounds a decade old). Siri's own voices are reserved for Siri and never handed to an app,
+    /// so the premium and enhanced voices are the ones that sound like her; they have to be
+    /// downloaded once in Settings › Accessibility › Spoken Content › Voices.
+    static func voice(
+        for language: String,
+        in voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices()
+    ) -> AVSpeechSynthesisVoice? {
+        if let best = best(in: language, from: voices) { return best }
+        // A language this phone has no voice for still speaks in the device's own voice rather
+        // than handing the synthesizer nothing.
+        let own = AVSpeechSynthesisVoice.currentLanguageCode()
+        if own != language, let best = best(in: own, from: voices) { return best }
+        return AVSpeechSynthesisVoice(language: language)
+    }
+
+    private static func best(
+        in language: String,
+        from voices: [AVSpeechSynthesisVoice]
+    ) -> AVSpeechSynthesisVoice? {
+        voices.filter { $0.language == language }
+            .max(by: { qualityRank($0) < qualityRank($1) })
+    }
+
+    /// Higher is better. Its own function so a test can check the pick without a synthesizer.
+    static func qualityRank(_ voice: AVSpeechSynthesisVoice) -> Int {
+        if voice.quality == .premium { return 3 }
+        if voice.quality == .enhanced { return 2 }
+        return 1
     }
 
     private func releaseSession() {

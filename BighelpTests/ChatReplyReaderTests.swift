@@ -203,6 +203,54 @@ struct ChatReplyReaderTests {
         #expect(system2.spoken.isEmpty, "Stopping while host synthesis fails must not fall back to system speech")
     }
 
+    /// A card is read by its own words. Its payload is code, and a person hearing a reply should
+    /// hear the reply.
+    @Test func aCardIsReadByItsSpokenSummaryNotItsCode() async throws {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let card = try #require(BighelpCardDemoFixtures.documents.first)
+        let json = String(decoding: try JSONEncoder().encode(card), as: UTF8.self)
+        let text = "Here's the plan.\n\n```loopdy-card\n\(json)\n```\n\nWant changes?"
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+        #expect(ChatCardMessageProjection(source: text, role: .assistant).cardIDs.count == 1,
+                "the fixture card did not decode, so this would prove nothing")
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        let spoken = try #require(voice.spoken.first)
+        #expect(spoken.contains(card.spokenSummary), "spoken: \(spoken)")
+        #expect(!spoken.contains("schema"), "the card's code was read aloud")
+        #expect(spoken.hasPrefix("Here's the plan."), "spoken: \(spoken)")
+        #expect(spoken.hasSuffix("Want changes?"), "spoken: \(spoken)")
+    }
+
+    /// A fenced block is for the eye; read out, it is line noise.
+    @Test func aFencedBlockIsNotReadAloud() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let text = "Run this:\n\n```bash\nexit 1\n```\n\nThen it works."
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Run this:\n\nThen it works."])
+    }
+
+    /// A table is read across each row, not as pipes.
+    @Test func aTableIsReadAsRows() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let text = "| Item | Cost |\n| --- | --- |\n| Plumber | 120 |"
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Item, Cost. Plumber, 120"])
+    }
+
     private func reply(_ id: String, _ text: String) -> ChatReplyReader.Reply {
         ChatReplyReader.Reply(id: id, text: text)
     }

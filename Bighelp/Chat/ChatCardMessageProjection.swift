@@ -177,3 +177,44 @@ struct ChatCardMessageProjection: Equatable, Sendable {
         cardIDs = identities
     }
 }
+
+extension ChatCardMessageProjection {
+    /// What a reply says when it is read aloud: its words, a table read as rows, and each card by
+    /// its own title. A card's payload is never read out, and neither is a fenced block — a person
+    /// hearing a reply should hear the reply, not its Markdown. Auto TTS and the chat's Speak
+    /// button both read this, so a card sounds the same whichever asked for it.
+    var spokenText: String {
+        segments.compactMap { segment -> String? in
+            let spoken: String
+            switch segment {
+            case .markdown(let document):
+                let words = document.blocks.filter { block in
+                    if case .code = block { return false }
+                    return true
+                }
+                spoken = MarkdownDocument(blocks: words).visiblePlainText
+            case .table(let table):
+                spoken = Self.spokenTable(table)
+            case .card(let envelope):
+                spoken = envelope.spokenText
+            case .rule, .pendingCard, .unavailableCard:
+                return nil
+            }
+            let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        .joined(separator: "\n\n")
+    }
+
+    /// A table read across each row, then down: "Item, Cost. Plumber, 120."
+    private static func spokenTable(_ table: MarkdownTable) -> String {
+        ([table.header] + table.rows)
+            .map { row in
+                row.map { MarkdownDocument($0).visiblePlainText }
+                    .joined(separator: ", ")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: ". ")
+    }
+}

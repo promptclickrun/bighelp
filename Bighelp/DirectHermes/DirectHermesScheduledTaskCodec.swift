@@ -20,6 +20,7 @@ enum DirectHermesScheduledTaskCodec {
         }
         let request = try schedule(row["schedule"])
         let display = try D.optionalText(row["schedule_display"], maximum: 2_048) ?? request
+        let repeatLimit = repeatLimit(row["repeat"])
         let script = try D.optionalText(row["script"], maximum: 4_096)
         let skills = try row["skills"].map { try D.rows($0, maximum: 100) } ?? []
         if let noAgent = row["no_agent"], noAgent.boolean == nil { throw WorkspaceClientError.invalidResponse }
@@ -36,8 +37,18 @@ enum DirectHermesScheduledTaskCodec {
             nextRun: date(row["next_run_at"]),
             status: status,
             lastResult: D.optionalText(row["last_status"], maximum: 512),
+            repeatLimit: repeatLimit,
             hostExecution: execution
         )
+    }
+
+    /// Reads Hermes' `repeat` field (`{"times": N, "completed": M}` or a positive integer).
+    /// Malformed or non-positive values return nil rather than failing the whole job list.
+    static func repeatLimit(_ value: BighelpJSONValue?) -> Int? {
+        guard let value, value != .null else { return nil }
+        if let times = value.integer { return times > 0 ? times : nil }
+        if let times = value.object?["times"]?.integer { return times > 0 ? times : nil }
+        return nil
     }
 
     /// Only the script's file name leaves the reader: its path is the computer's own business.

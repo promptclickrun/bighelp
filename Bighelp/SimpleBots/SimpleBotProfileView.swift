@@ -657,7 +657,26 @@ struct SimpleBotProfileView: View {
         .scrollIndicators(.hidden)
         // A drag moves a tab, not the page.
         .scrollDisabled(isArrangingTabs)
+        .bighelpRefreshable { await refreshActiveTab(profile) }
         .driveScrolls()
+    }
+
+    private func refreshActiveTab(_ profile: AgentProfile) async {
+        switch shownTab {
+        case .info:
+            await context.scheduledTasks?.load()
+        case .dashboard:
+            if let dashboard, dashboard.agentID == profile.id {
+                await dashboard.store.load(agentID: profile.id)
+                await dashboard.today.refresh(agentID: profile.id)
+            }
+        case .files:
+            await files?.refresh()
+        case .media:
+            await media.load(agentID: profile.id)
+        case .computer:
+            await screen?.load()
+        }
     }
 
     private func face(_ profile: AgentProfile) -> some View {
@@ -1226,13 +1245,13 @@ struct SimpleBotProfileView: View {
                     ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
                         if index > 0 { SimpleBotsDivider() }
                         Button { context.onOpenRoutine(task) } label: {
-                            SimpleBotsRow(title: task.name, detail: task.scheduleDescription)
+                            SimpleBotsRow(title: task.displayName, detail: ScheduledTaskCopy.routineDetail(task))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
-            .task { if store.loadState == .idle { await store.load() } }
+            .task(id: profile.id) { await store.load() }
         }
     }
 

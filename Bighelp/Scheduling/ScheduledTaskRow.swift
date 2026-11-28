@@ -76,7 +76,12 @@ enum ScheduledTaskCopy {
     }
 
     /// The schedule without a trailing time zone when it matches this device.
+    /// A completed task reads "Completed" so finished one-shots never look active, and a pending
+    /// job with a repeat limit of 1 reads "Once" even when its underlying Hermes schedule is an
+    /// interval or cron expression (for example "every 1m").
     static func friendlySchedule(_ task: ScheduledTask) -> String {
+        if task.status == .completed { return "Completed" }
+        if task.repeatLimit == 1 { return "Once" }
         let description = task.scheduleDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         let zoneID = task.schedule.timeZoneID
         let suffix = " \(zoneID)"
@@ -84,6 +89,13 @@ enum ScheduledTaskCopy {
             return description.isEmpty ? "Custom schedule" : description
         }
         return String(description.dropLast(suffix.count))
+    }
+
+    /// Single-line detail shown for a routine on a bot's profile. Completed routines read
+    /// "Completed" instead of their original schedule so finished one-shots don't look active.
+    static func routineDetail(_ task: ScheduledTask) -> String {
+        if task.status == .completed { return "Completed" }
+        return friendlySchedule(task)
     }
 
     /// Compact next-run line, e.g. "Next: Tue 8:00 AM".

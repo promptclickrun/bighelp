@@ -164,4 +164,81 @@ struct ScheduledTaskPresentationTests {
         #expect(schedule.timeZoneDisclosure == "Time zone not confirmed by Hermes. Editing uses America/Chicago as a device fallback.")
         #expect(try ScheduleRequestBuilder.request(for: schedule) == "Every day at 8:00 AM")
     }
+
+    @Test func oneShotRepeatLimitShowsOnceWhilePendingAndCompletedWhenDone() {
+        let pending = ScheduledTask(
+            id: "oneshot-pending",
+            agentID: "operator",
+            name: "One-shot check",
+            instructions: "Ping once",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: Date.now.addingTimeInterval(60),
+            status: .active,
+            lastResult: nil,
+            repeatLimit: 1
+        )
+        #expect(ScheduledTaskCopy.friendlySchedule(pending) == "Once")
+        #expect(ScheduledTaskCopy.routineDetail(pending) == "Once")
+
+        let completed = ScheduledTask(
+            id: "oneshot-done",
+            agentID: "operator",
+            name: "One-shot check",
+            instructions: "Ping once",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: nil,
+            status: .completed,
+            lastResult: "ok",
+            repeatLimit: 1
+        )
+        #expect(ScheduledTaskCopy.friendlySchedule(completed) == "Completed")
+        #expect(ScheduledTaskCopy.routineDetail(completed) == "Completed")
+
+        let completedWithoutRepeat = ScheduledTask(
+            id: "completed-no-repeat",
+            agentID: "operator",
+            name: "Legacy one-shot",
+            instructions: "Ping once",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: nil,
+            status: .completed,
+            lastResult: "ok",
+            repeatLimit: nil
+        )
+        #expect(ScheduledTaskCopy.friendlySchedule(completedWithoutRepeat) == "Completed")
+        #expect(ScheduledTaskCopy.routineDetail(completedWithoutRepeat) == "Completed")
+
+        let recurring = ScheduledTask(
+            id: "recurring",
+            agentID: "operator",
+            name: "Heartbeat",
+            instructions: "Ping",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: Date.now.addingTimeInterval(60),
+            status: .active,
+            lastResult: nil,
+            repeatLimit: nil
+        )
+        #expect(ScheduledTaskCopy.friendlySchedule(recurring) == "Every minute")
+        #expect(ScheduledTaskCopy.routineDetail(recurring) == "Every minute")
+
+        let multiRun = ScheduledTask(
+            id: "multi-run",
+            agentID: "operator",
+            name: "Three checks",
+            instructions: "Ping",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: Date.now.addingTimeInterval(60),
+            status: .active,
+            lastResult: nil,
+            repeatLimit: 3
+        )
+        #expect(ScheduledTaskCopy.friendlySchedule(multiRun) == "Every minute")
+        #expect(ScheduledTaskCopy.routineDetail(multiRun) == "Every minute")
+    }
 }

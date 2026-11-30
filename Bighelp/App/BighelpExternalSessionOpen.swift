@@ -14,6 +14,20 @@ struct BighelpExternalSessionOpen: Equatable, Sendable {
         /// A notification's chat by its reference, found in the saved chat list. A scheduled run's
         /// alert can name its job's chat or the job instead (`BighelpScheduledAlertLinks`).
         case reference(profileID: String, sessionReference: String, isScheduledRun: Bool)
+        /// A scheduled task completion/failure alert that should open the specific run's result.
+        /// Production managed notifications supply `eventID` and verify the run coordinate with the
+        /// host; local demo/UI-test triggers may supply `knownRunID` / `knownTaskID` directly.
+        case scheduledRun(
+            hostID: UUID?,
+            profileID: String?,
+            eventID: String?,
+            eventType: String,
+            sessionReference: String?,
+            knownRunID: String? = nil,
+            knownTaskID: String? = nil,
+            fallbackPreview: String? = nil,
+            unavailableReason: String? = nil
+        )
     }
     /// The tap changed the computer in use to reach this chat. `from` is the one it left, nil when
     /// none was selected.
@@ -69,6 +83,34 @@ final class BighelpExternalSessionOpenCenter {
 
     func request(catalogSessionID: String) {
         pending = BighelpExternalSessionOpen(target: .catalog(sessionID: catalogSessionID))
+    }
+
+    func requestScheduledRun(
+        hostID: UUID? = nil,
+        profileID: String?,
+        eventID: String?,
+        eventType: String,
+        sessionReference: String? = nil,
+        knownRunID: String? = nil,
+        knownTaskID: String? = nil,
+        fallbackPreview: String? = nil,
+        unavailableReason: String? = nil,
+        switchedHost: BighelpExternalSessionOpen.HostSwitch? = nil
+    ) {
+        pending = BighelpExternalSessionOpen(
+            target: .scheduledRun(
+                hostID: hostID,
+                profileID: profileID,
+                eventID: eventID,
+                eventType: eventType,
+                sessionReference: sessionReference,
+                knownRunID: knownRunID,
+                knownTaskID: knownTaskID,
+                fallbackPreview: fallbackPreview,
+                unavailableReason: unavailableReason
+            ),
+            switchedHost: switchedHost
+        )
     }
 
     func consume(_ open: BighelpExternalSessionOpen) -> Bool {

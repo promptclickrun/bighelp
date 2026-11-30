@@ -3,12 +3,21 @@ import Foundation
 @MainActor
 final class ScheduledTasksFixtureClient: ScheduledTasksClient {
     private var tasks: [ScheduledTask]
+    private var runsByTask: [ScheduledTaskIdentity: [ScheduledTaskRun]]
+    private var runResultsByKey: [ScheduledTaskRunIdentity: ScheduledTaskRunResult]
     private let now: Date
     var naturalLanguageFailure = false
     private(set) var lastMutation: ScheduledTaskMutation?
 
-    init(tasks: [ScheduledTask] = ScheduledTasksFixtureClient.defaultTasks, now: Date = .now) {
+    init(
+        tasks: [ScheduledTask] = ScheduledTasksFixtureClient.defaultTasks,
+        runsByTask: [ScheduledTaskIdentity: [ScheduledTaskRun]] = ScheduledTasksFixtureClient.defaultRunsByTask,
+        runResultsByKey: [ScheduledTaskRunIdentity: ScheduledTaskRunResult] = ScheduledTasksFixtureClient.defaultRunResultsByKey,
+        now: Date = .now
+    ) {
         self.tasks = tasks
+        self.runsByTask = runsByTask
+        self.runResultsByKey = runResultsByKey
         self.now = now
     }
 
@@ -17,6 +26,26 @@ final class ScheduledTasksFixtureClient: ScheduledTasksClient {
             return tasks.filter { $0.agentID == agentID }
         }
         return tasks
+    }
+
+    func detail(id: String, agentID: String) async throws -> ScheduledTask {
+        guard let task = tasks.first(where: { $0.id == id && $0.agentID == agentID }) else {
+            throw ScheduledTasksError.taskNotFound
+        }
+        return task
+    }
+
+    func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun] {
+        let key = ScheduledTaskIdentity(profileID: agentID, jobID: id)
+        return Array((runsByTask[key] ?? []).prefix(limit))
+    }
+
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
+        let key = ScheduledTaskRunIdentity(profileID: agentID, runID: sessionID)
+        guard let result = runResultsByKey[key] else {
+            throw ScheduledTaskRunLoadError.unavailable
+        }
+        return result
     }
 
     func deliveryTargets() async throws -> [ScheduledTaskDeliveryTarget] {
@@ -120,5 +149,146 @@ final class ScheduledTasksFixtureClient: ScheduledTasksClient {
             isPaused: true,
             nextRun: Date(timeIntervalSinceReferenceDate: 900_200_000)
         )
+    ]
+
+    static let latestFinanceRunID = "cron_task-finance-brief_1744876800"
+    static let olderFinanceRunID = "cron_task-finance-brief_1744790400"
+
+    static let defaultRunsByTask: [ScheduledTaskIdentity: [ScheduledTaskRun]] = [
+        .init(profileID: "finance", jobID: "task-finance-brief"): [
+            ScheduledTaskRun(
+                id: latestFinanceRunID,
+                agentID: "finance",
+                title: "Morning market brief — Apr 17",
+                preview: "S&P 500 futures +0.4%, 10Y yield 4.21%, two earnings watch items.",
+                startedAt: Date(timeIntervalSinceReferenceDate: 899_913_600),
+                lastActiveAt: Date(timeIntervalSinceReferenceDate: 899_913_642),
+                endedAt: Date(timeIntervalSinceReferenceDate: 899_913_642),
+                isActive: false,
+                isArchived: false,
+                model: "claude-sonnet-4",
+                messageCount: 3,
+                toolCallCount: 1
+            ),
+            ScheduledTaskRun(
+                id: olderFinanceRunID,
+                agentID: "finance",
+                title: "Morning market brief — Apr 16",
+                preview: "S&P 500 closed flat (-0.1%), CPI print came in at 2.8% YoY.",
+                startedAt: Date(timeIntervalSinceReferenceDate: 899_827_200),
+                lastActiveAt: Date(timeIntervalSinceReferenceDate: 899_827_235),
+                endedAt: Date(timeIntervalSinceReferenceDate: 899_827_235),
+                isActive: false,
+                isArchived: false,
+                model: "claude-sonnet-4",
+                messageCount: 3,
+                toolCallCount: 1
+            ),
+        ]
+    ]
+
+    static let defaultRunResultsByKey: [ScheduledTaskRunIdentity: ScheduledTaskRunResult] = [
+        .init(profileID: "finance", runID: latestFinanceRunID): ScheduledTaskRunResult(
+            runID: latestFinanceRunID,
+            agentID: "finance",
+            title: "Morning market brief — Apr 17",
+            status: .completed,
+            startedAt: Date(timeIntervalSinceReferenceDate: 899_913_600),
+            completedAt: Date(timeIntervalSinceReferenceDate: 899_913_642),
+            model: "claude-sonnet-4",
+            output: """
+            ## Market Snapshot (Apr 17)
+
+            - **S&P 500 futures:** +0.4% ahead of the open
+            - **10Y Treasury yield:** 4.21% (-3 bps)
+            - **Gold:** $3,315/oz (+0.6%)
+
+            ### Today’s Priorities
+            1. Review Q1 bank earnings commentary before 10:00 AM.
+            2. Rebalance short-duration Treasury ladder before Friday settlement.
+            """,
+            prompt: "Summarize relevant market movement and today’s priorities.",
+            messages: [
+                ScheduledTaskRunMessage(
+                    id: "\(latestFinanceRunID):1",
+                    role: .prompt,
+                    text: "Summarize relevant market movement and today’s priorities.",
+                    timestamp: Date(timeIntervalSinceReferenceDate: 899_913_600),
+                    hasUnsupportedContent: false
+                ),
+                ScheduledTaskRunMessage(
+                    id: "\(latestFinanceRunID):2",
+                    role: .assistant,
+                    text: """
+                    ## Market Snapshot (Apr 17)
+
+                    - **S&P 500 futures:** +0.4% ahead of the open
+                    - **10Y Treasury yield:** 4.21% (-3 bps)
+                    - **Gold:** $3,315/oz (+0.6%)
+
+                    ### Today’s Priorities
+                    1. Review Q1 bank earnings commentary before 10:00 AM.
+                    2. Rebalance short-duration Treasury ladder before Friday settlement.
+                    """,
+                    timestamp: Date(timeIntervalSinceReferenceDate: 899_913_642),
+                    hasUnsupportedContent: false
+                ),
+            ],
+            toolSteps: [
+                ScheduledTaskRunToolStep(
+                    id: "\(latestFinanceRunID):tool:1",
+                    name: "market_snapshot",
+                    arguments: "{\"symbols\":[\"ES=F\",\"^TNX\",\"GC=F\"]}",
+                    result: "Fetched 3 quotes.",
+                    timestamp: Date(timeIntervalSinceReferenceDate: 899_913_615)
+                ),
+            ],
+            hasUnsupportedContent: false
+        ),
+        .init(profileID: "finance", runID: olderFinanceRunID): ScheduledTaskRunResult(
+            runID: olderFinanceRunID,
+            agentID: "finance",
+            title: "Morning market brief — Apr 16",
+            status: .completed,
+            startedAt: Date(timeIntervalSinceReferenceDate: 899_827_200),
+            completedAt: Date(timeIntervalSinceReferenceDate: 899_827_235),
+            model: "claude-sonnet-4",
+            output: """
+            ## Market Snapshot (Apr 16)
+
+            - **S&P 500:** Closed -0.1% after a calm afternoon session
+            - **CPI Print:** 2.8% YoY, matching consensus
+
+            ### Follow-ups from Apr 16
+            - Cash sweep settled with zero pending actions.
+            """,
+            prompt: "Summarize relevant market movement and today’s priorities.",
+            messages: [
+                ScheduledTaskRunMessage(
+                    id: "\(olderFinanceRunID):1",
+                    role: .prompt,
+                    text: "Summarize relevant market movement and today’s priorities.",
+                    timestamp: Date(timeIntervalSinceReferenceDate: 899_827_200),
+                    hasUnsupportedContent: false
+                ),
+                ScheduledTaskRunMessage(
+                    id: "\(olderFinanceRunID):2",
+                    role: .assistant,
+                    text: """
+                    ## Market Snapshot (Apr 16)
+
+                    - **S&P 500:** Closed -0.1% after a calm afternoon session
+                    - **CPI Print:** 2.8% YoY, matching consensus
+
+                    ### Follow-ups from Apr 16
+                    - Cash sweep settled with zero pending actions.
+                    """,
+                    timestamp: Date(timeIntervalSinceReferenceDate: 899_827_235),
+                    hasUnsupportedContent: false
+                ),
+            ],
+            toolSteps: [],
+            hasUnsupportedContent: false
+        ),
     ]
 }

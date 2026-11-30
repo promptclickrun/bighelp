@@ -368,6 +368,26 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             registry?.notificationSetupError = "This managed notification did not contain a valid event type. No conversation was opened."
             return
         }
+        // Scheduled task notifications carry an event ID whose verified event detail names the
+        // exact cron run session (or a `delivery.` chat notification). Route them through the
+        // scheduled-run handler so tapping opens that specific run's full result rather than the
+        // task configuration or originating chat.
+        if BighelpScheduledAlertLinks.isScheduledRun(type),
+           let host = integration.service.host(forEvent: open.eventID, eventType: type), let registry {
+            let previous = registry.selectedHostID
+            if previous != host.id { registry.select(host.id) }
+            if registry.selectedHostID == host.id {
+                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                    hostID: host.id,
+                    profileID: open.agentID,
+                    eventID: open.eventID,
+                    eventType: type,
+                    sessionReference: open.sessionReference,
+                    switchedHost: previous == host.id ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
+                )
+                return
+            }
+        }
         // Straight to the chat: the alert names its computer (its grant), agent and chat, and the
         // phone already has that chat saved. Asking the host first took seconds and failed whenever
         // the app reconnected meanwhile.
@@ -378,7 +398,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             if registry.selectedHostID == host.id {
                 BighelpExternalSessionOpenCenter.shared.request(
                     profileID: profile, sessionReference: reference,
-                    isScheduledRun: BighelpScheduledAlertLinks.isScheduledRun(type),
+                    isScheduledRun: false,
                     switchedHost: previous == host.id ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous))
                 return
             }

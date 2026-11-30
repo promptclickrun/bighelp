@@ -8,6 +8,11 @@ enum ScheduledTasksLoadState: Equatable {
     case failed(String)
 }
 
+struct ScheduledTaskRunIdentity: Hashable, Sendable {
+    let profileID: String
+    let runID: String
+}
+
 @MainActor
 @Observable
 final class ScheduledTasksStore {
@@ -20,6 +25,8 @@ final class ScheduledTasksStore {
     private(set) var detailLoadStates: [ScheduledTaskIdentity: ScheduledTasksLoadState] = [:]
     private(set) var runsByTask: [ScheduledTaskIdentity: [ScheduledTaskRun]] = [:]
     private(set) var runsLoadStates: [ScheduledTaskIdentity: ScheduledTasksLoadState] = [:]
+    private(set) var runResultsByKey: [ScheduledTaskRunIdentity: ScheduledTaskRunResult] = [:]
+    private(set) var runResultLoadStates: [ScheduledTaskRunIdentity: ScheduledTaskRunLoadState] = [:]
     private(set) var blueprints: [ScheduledTaskBlueprint] = []
     private(set) var blueprintsLoadState: ScheduledTasksLoadState = .idle
     private(set) var isInstantiatingBlueprint = false
@@ -34,6 +41,7 @@ final class ScheduledTasksStore {
     private var inFlightLoad: Task<Void, Never>?
     private var detailRequests: [ScheduledTaskIdentity: UUID] = [:]
     private var runsRequests: [ScheduledTaskIdentity: UUID] = [:]
+    private var runResultRequests: [ScheduledTaskRunIdentity: UUID] = [:]
     private var blueprintsRequest = UUID()
 
     init(client: any ScheduledTasksClient, initialAgentID: String?) {
@@ -77,6 +85,28 @@ final class ScheduledTasksStore {
 
     func runsLoadState(for task: ScheduledTask) -> ScheduledTasksLoadState {
         runsLoadStates[task.identity] ?? .idle
+    }
+
+    func runResult(runID: String, agentID: String) -> ScheduledTaskRunResult? {
+        runResultsByKey[.init(profileID: agentID, runID: runID)]
+    }
+
+    func runResultLoadState(runID: String, agentID: String) -> ScheduledTaskRunLoadState {
+        runResultLoadStates[.init(profileID: agentID, runID: runID)] ?? .idle
+    }
+
+    func cachedRun(runID: String, agentID: String, taskID: String? = nil) -> ScheduledTaskRun? {
+        if let taskID, let runs = runsByTask[.init(profileID: agentID, jobID: taskID)] {
+            if let match = runs.first(where: { $0.id.utf8.elementsEqual(runID.utf8) }) {
+                return match
+            }
+        }
+        for (identity, runs) in runsByTask where identity.profileID.utf8.elementsEqual(agentID.utf8) {
+            if let match = runs.first(where: { $0.id.utf8.elementsEqual(runID.utf8) }) {
+                return match
+            }
+        }
+        return nil
     }
 
     func isPending(_ id: String, agentID: String? = nil) -> Bool {
@@ -154,6 +184,42 @@ final class ScheduledTasksStore {
         } catch {
             guard generation == accountGeneration, runsRequests[task.identity] == request else { return }
             runsLoadStates[task.identity] = .failed(message(for: error))
+        }
+    }
+
+    /// Loads the full saved result of one specific scheduled task run without triggering a new run.
+    func loadRunResult(runID: String, agentID: String, knownRun: ScheduledTaskRun? = nil) async {
+        let key = ScheduledTaskRunIdentity(profileID: agentID, runID: runID)
+        let generation = accountGeneration
+        let request = UUID()
+        runResultRequests[key] = request
+
+        if runID.hasPrefix("cron_output:") {
+            if let run = knownRun ?? cachedRun(runID: runID, agentID: agentID) {
+                runResultsByKey[key] = .scriptOutput(from: run)
+                runResultLoadStates[key] = .loaded
+            } else {
+                runResultLoadStates[key] = .unavailable("This script run's output is no longer available.")
+            }
+            return
+        }
+
+        runResultLoadStates[key] = .loading
+        do {
+            let loaded = try await client.runResult(sessionID: runID, agentID: agentID)
+            guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            guard loaded.runID.utf8.elementsEqual(runID.utf8),
+                  loaded.agentID.utf8.elementsEqual(agentID.utf8) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            runResultsByKey[key] = loaded
+            runResultLoadStates[key] = .loaded
+        } catch let error as ScheduledTaskRunLoadError {
+            guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            runResultLoadStates[key] = .unavailable(error.localizedDescription)
+        } catch {
+            guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            runResultLoadStates[key] = .failed(message(for: error))
         }
     }
 
@@ -245,12 +311,15 @@ final class ScheduledTasksStore {
         detailLoadStates.removeAll()
         runsByTask.removeAll()
         runsLoadStates.removeAll()
+        runResultsByKey.removeAll()
+        runResultLoadStates.removeAll()
         blueprints.removeAll()
         blueprintsLoadState = .idle
         isInstantiatingBlueprint = false
         blueprintErrorMessage = nil
         detailRequests.removeAll()
         runsRequests.removeAll()
+        runResultRequests.removeAll()
         blueprintsRequest = UUID()
         pendingTaskIdentities.removeAll()
         isCreating = false

@@ -132,6 +132,9 @@ final class WorkspaceScheduledTasksProxy: ScheduledTasksClient {
     func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun] {
         try await box.value().runs(id: id, agentID: agentID, limit: limit)
     }
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
+        try await box.value().runResult(sessionID: sessionID, agentID: agentID)
+    }
     func blueprints() async throws -> [ScheduledTaskBlueprint] {
         try await box.value().blueprints()
     }

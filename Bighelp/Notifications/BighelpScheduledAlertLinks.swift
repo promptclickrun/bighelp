@@ -11,6 +11,7 @@ import Foundation
 enum BighelpScheduledAlertLinks {
     static let chatPrefix = "scheduled.chat."
     static let jobPrefix = "scheduled.job."
+    static let deliveryTurnPrefix = "delivery."
 
     enum Place: Equatable {
         /// The chat the job was made in, or (from an older plugin) the run's own session.
@@ -21,8 +22,127 @@ enum BighelpScheduledAlertLinks {
         case tasks(agentID: String)
     }
 
+    enum ScheduledRunDestination: Equatable {
+        /// A `delivery.` notification (`bighelp_send_notification`) that belongs to a regular chat.
+        case deliveryChat(profileID: String, storedSessionID: String)
+        /// Open a specific scheduled run's full result view (or its clear unavailable state).
+        case runResult(ScheduledTaskRunRoute)
+    }
+
     static func isScheduledRun(_ eventType: String?) -> Bool {
         eventType == "scheduled.completed" || eventType == "scheduled.failed"
+    }
+
+    /// Distinguishes an explicit chat delivery notification (`bighelp_send_notification`,
+    /// `delivery=True`, whose `turnId` starts with `delivery.`) from an automated scheduled run.
+    static func isDeliveryNotification(turnID: String) -> Bool {
+        turnID.hasPrefix(deliveryTurnPrefix)
+    }
+
+    /// Finds the agent's task whose ID is encoded in a Hermes cron run session ID
+    /// (`cron_<jobID>_<timestamp>` or `cron_output:<jobID>:<timestamp>`).
+    static func task(forCronRunID runID: String, profileID: String, in tasks: [ScheduledTask]) -> ScheduledTask? {
+        let profileTasks = tasks.filter { $0.agentID.utf8.elementsEqual(profileID.utf8) }
+        guard !profileTasks.isEmpty else { return nil }
+
+        let matches: [ScheduledTask]
+        if runID.hasPrefix("cron_output:") {
+            matches = profileTasks.filter { runID.hasPrefix("cron_output:\($0.id):") }
+        } else if runID.hasPrefix("cron_") {
+            matches = profileTasks.filter { runID.hasPrefix("cron_\($0.id)_") }
+        } else {
+            return nil
+        }
+
+        guard let longest = matches.map(\.id.count).max() else { return nil }
+        let best = matches.filter { $0.id.count == longest }
+        return best.count == 1 ? best[0] : nil
+    }
+
+    /// Resolves where a tapped scheduled-task notification should navigate.
+    static func resolveScheduledRun(
+        eventDetail: BighelpManagedEventDetail?,
+        eventType: String,
+        profileIDHint: String?,
+        sessionReference: String?,
+        knownRunID: String? = nil,
+        knownTaskID: String? = nil,
+        fallbackPreviewHint: String? = nil,
+        unavailableReasonHint: String? = nil,
+        records: [SessionRecord],
+        tasks: [ScheduledTask]
+    ) -> ScheduledRunDestination {
+        let statusHint: ScheduledTaskRunStatus = eventType == "scheduled.failed" ? .failed : .completed
+
+        if let detail = eventDetail {
+            if isDeliveryNotification(turnID: detail.turnId) {
+                return .deliveryChat(profileID: detail.profile, storedSessionID: detail.sessionId)
+            }
+            let matchedTask = task(forCronRunID: detail.sessionId, profileID: detail.profile, in: tasks)
+                ?? sessionReference.flatMap { task(reference: $0, profileID: detail.profile, in: tasks) }
+            let originChat = sessionReference.flatMap { chat(reference: $0, profileID: detail.profile, in: records) }
+            return .runResult(ScheduledTaskRunRoute(
+                runID: detail.sessionId,
+                agentID: detail.profile,
+                taskID: matchedTask?.id,
+                taskNameHint: matchedTask?.displayName,
+                agentNameHint: detail.agent.name,
+                occurredAtHint: Date(timeIntervalSince1970: TimeInterval(detail.occurredAt)),
+                statusHint: statusHint,
+                fallbackPreview: detail.content.text,
+                originChatSessionID: originChat?.id,
+                unavailableReason: nil,
+                showsTaskLink: true
+            ))
+        }
+
+        let resolvedProfile = profileIDHint ?? ""
+        // If no verified event detail was returned (for example, an older notification whose event
+        // aged out of the host), check whether the reference directly names a saved chat (such as
+        // a `delivery.` chat alert) before falling back to the scheduled-run unavailable view.
+        if knownRunID == nil,
+           let sessionReference,
+           !resolvedProfile.isEmpty,
+           let directChat = SessionRecord.matching(reference: sessionReference, profileID: resolvedProfile, in: records),
+           let storedID = directChat.remoteStoredID {
+            return .deliveryChat(profileID: resolvedProfile, storedSessionID: storedID)
+        }
+
+        let matchedTask: ScheduledTask? = {
+            if let knownTaskID, !resolvedProfile.isEmpty {
+                let exact = tasks.filter {
+                    $0.agentID.utf8.elementsEqual(resolvedProfile.utf8) && $0.id.utf8.elementsEqual(knownTaskID.utf8)
+                }
+                if exact.count == 1 { return exact[0] }
+            }
+            if let knownRunID, !resolvedProfile.isEmpty,
+               let byRun = task(forCronRunID: knownRunID, profileID: resolvedProfile, in: tasks) {
+                return byRun
+            }
+            if let sessionReference, !resolvedProfile.isEmpty {
+                return task(reference: sessionReference, profileID: resolvedProfile, in: tasks)
+            }
+            return nil
+        }()
+        let originChat = sessionReference.flatMap {
+            resolvedProfile.isEmpty ? nil : chat(reference: $0, profileID: resolvedProfile, in: records)
+        }
+
+        let reason: String? = knownRunID == nil
+            ? (unavailableReasonHint ?? "This notification's specific run is no longer available on your computer.")
+            : unavailableReasonHint
+
+        return .runResult(ScheduledTaskRunRoute(
+            runID: knownRunID,
+            agentID: resolvedProfile,
+            taskID: matchedTask?.id ?? knownTaskID,
+            taskNameHint: matchedTask?.displayName,
+            statusHint: statusHint,
+            fallbackPreview: fallbackPreviewHint,
+            originChatSessionID: originChat?.id,
+            unavailableReason: reason,
+            showsTaskLink: true
+        ))
     }
 
     /// The saved one-agent chat a scheduled alert names.

@@ -74,7 +74,7 @@ struct ScheduledTaskRunsView: View {
         if let onOpenSession {
             Button { onOpenSession(run.id) } label: { rowLabel(run) }
                 .buttonStyle(.plain)
-                .accessibilityHint("Open this run's saved conversation")
+                .accessibilityHint("Open this run's full result")
         } else {
             rowLabel(run)
         }

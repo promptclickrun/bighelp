@@ -1,0 +1,174 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+@MainActor
+struct ScheduledTaskRunResultTests {
+    @Test func projectsFullMarkdownOutputPromptAndToolSteps() throws {
+        let rows: [DirectHermesHistoryRow] = [
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(1),
+                "role": .string("user"),
+                "content": .string("Summarize today's release blockers."),
+                "timestamp": .number(1_744_876_800),
+            ]), sessionID: "cron_job-1_1744876800"),
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(2),
+                "role": .string("assistant"),
+                "content": .string("Checking open pull requests."),
+                "tool_calls": .array([
+                    .object([
+                        "id": .string("call_1"),
+                        "function": .object([
+                            "name": .string("list_prs"),
+                            "arguments": .string("{\"state\":\"open\"}"),
+                        ]),
+                    ]),
+                ]),
+                "timestamp": .number(1_744_876_805),
+            ]), sessionID: "cron_job-1_1744876800"),
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(3),
+                "role": .string("tool"),
+                "tool_call_id": .string("call_1"),
+                "tool_name": .string("list_prs"),
+                "content": .string("2 open PRs"),
+                "timestamp": .number(1_744_876_810),
+            ]), sessionID: "cron_job-1_1744876800"),
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(4),
+                "role": .string("assistant"),
+                "content": .string("## Release Blockers\n\n- **PR #42:** Waiting on CI\n- **PR #43:** Ready to merge"),
+                "timestamp": .number(1_744_876_820),
+            ]), sessionID: "cron_job-1_1744876800"),
+        ]
+        let detail: [String: BighelpJSONValue] = [
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("engineering"),
+            "source": .string("cron"),
+            "title": .string("Release blocker scan"),
+            "model": .string("claude-sonnet-4"),
+            "started_at": .number(1_744_876_800),
+            "ended_at": .number(1_744_876_820),
+            "is_active": .boolean(false),
+        ]
+
+        let result = try ScheduledTaskRunResult.project(
+            sessionID: "cron_job-1_1744876800",
+            agentID: "engineering",
+            detail: detail,
+            rows: rows
+        )
+
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.agentID == "engineering")
+        #expect(result.status == .completed)
+        #expect(result.model == "claude-sonnet-4")
+        #expect(result.prompt == "Summarize today's release blockers.")
+        #expect(result.output == "## Release Blockers\n\n- **PR #42:** Waiting on CI\n- **PR #43:** Ready to merge")
+        #expect(result.toolSteps.count == 1)
+        #expect(result.toolSteps[0].name == "list_prs")
+        #expect(result.toolSteps[0].result == "2 open PRs")
+        #expect(result.hasCollapsibleDetails)
+    }
+
+    @Test func scriptOutputRunProjectsPreviewDirectly() {
+        let run = ScheduledTaskRun(
+            id: "cron_output:job-1:1744876800",
+            agentID: "ops",
+            title: "Disk check",
+            preview: "/dev/disk1s1 42% used",
+            startedAt: Date(timeIntervalSince1970: 1_744_876_800),
+            lastActiveAt: Date(timeIntervalSince1970: 1_744_876_802),
+            endedAt: Date(timeIntervalSince1970: 1_744_876_802),
+            isActive: false,
+            isArchived: false,
+            model: nil,
+            messageCount: 1,
+            toolCallCount: 0
+        )
+
+        let result = ScheduledTaskRunResult.scriptOutput(from: run)
+        #expect(result.runID == run.id)
+        #expect(result.status == .completed)
+        #expect(result.output == "/dev/disk1s1 42% used")
+        #expect(!result.hasCollapsibleDetails)
+    }
+
+    @Test func storeLoadsRunResultHandlesUnavailableAndClearsOnAccountBoundary() async {
+        let client = RunResultStubClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+
+        let expected = ScheduledTaskRunResult(
+            runID: "cron_job-1_100",
+            agentID: "finance",
+            title: "Morning brief",
+            status: .completed,
+            startedAt: Date(timeIntervalSince1970: 100),
+            completedAt: Date(timeIntervalSince1970: 120),
+            model: "claude-sonnet-4",
+            output: "Full brief text",
+            prompt: "Write the brief.",
+            messages: [],
+            toolSteps: [],
+            hasUnsupportedContent: false
+        )
+        client.results["finance:cron_job-1_100"] = .success(expected)
+        client.results["finance:cron_job-1_missing"] = .failure(ScheduledTaskRunLoadError.unavailable)
+
+        await store.loadRunResult(runID: "cron_job-1_100", agentID: "finance")
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == expected)
+        #expect(store.runResultLoadState(runID: "cron_job-1_100", agentID: "finance") == .loaded)
+
+        await store.loadRunResult(runID: "cron_job-1_missing", agentID: "finance")
+        if case .unavailable = store.runResultLoadState(runID: "cron_job-1_missing", agentID: "finance") {
+            // Expected
+        } else {
+            Issue.record("Expected unavailable load state for missing run")
+        }
+
+        // Script-only cron output never calls the network runResult client.
+        let callsBeforeScript = client.runResultCalls
+        let scriptRun = ScheduledTaskRun(
+            id: "cron_output:job-1:200",
+            agentID: "finance",
+            title: "Script run",
+            preview: "ok",
+            startedAt: Date(timeIntervalSince1970: 200),
+            lastActiveAt: Date(timeIntervalSince1970: 201),
+            endedAt: Date(timeIntervalSince1970: 201),
+            isActive: false,
+            isArchived: false,
+            model: nil,
+            messageCount: 1,
+            toolCallCount: 0
+        )
+        await store.loadRunResult(runID: scriptRun.id, agentID: "finance", knownRun: scriptRun)
+        #expect(client.runResultCalls == callsBeforeScript)
+        #expect(store.runResult(runID: scriptRun.id, agentID: "finance")?.output == "ok")
+
+        store.resetForAccountBoundary()
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == nil)
+        #expect(store.runResultLoadState(runID: "cron_job-1_100", agentID: "finance") == .idle)
+    }
+}
+
+@MainActor
+private final class RunResultStubClient: ScheduledTasksClient {
+    var results: [String: Result<ScheduledTaskRunResult, Error>] = [:]
+    private(set) var runResultCalls = 0
+
+    func list(agentID: String?) async throws -> [ScheduledTask] { [] }
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
+        runResultCalls += 1
+        guard let entry = results["\(agentID):\(sessionID)"] else {
+            throw ScheduledTaskRunLoadError.unavailable
+        }
+        return try entry.get()
+    }
+    func create(_ draft: ScheduledTaskDraft) async throws -> ScheduledTask { throw ScheduledTasksError.taskNotFound }
+    func update(id: String, agentID: String, changes: ScheduledTaskChanges) async throws -> ScheduledTask { throw ScheduledTasksError.taskNotFound }
+    func setPaused(_ paused: Bool, id: String, agentID: String) async throws -> ScheduledTask { throw ScheduledTasksError.taskNotFound }
+    func runNow(id: String, agentID: String) async throws -> ScheduledTask { throw ScheduledTasksError.taskNotFound }
+    func delete(id: String, agentID: String) async throws { throw ScheduledTasksError.taskNotFound }
+}

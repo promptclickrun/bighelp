@@ -102,4 +102,126 @@ struct ScheduledAlertLinkTests {
         #expect(try !capabilities(#""preferences":{"peerChats":true,"workflows":true}"#).supportsScheduledAlertLinks)
         #expect(try !capabilities(#""preferences":null"#).supportsScheduledAlertLinks)
     }
+
+    @Test func resolvesVerifiedScheduledAlertToSpecificRunResult() {
+        let olderDetail = BighelpManagedEventDetail(
+            eventId: "grant-1:aaa",
+            eventType: "scheduled.completed",
+            profile: "juniper",
+            sessionId: "cron_a1b2c3d4e5f6_20261020_070000",
+            turnId: "cron-turn-1",
+            occurredAt: 1_760_943_600,
+            agent: .init(id: "juniper", name: "Juniper", avatarSha256: String(repeating: "a", count: 64)),
+            content: .init(kind: "scheduled", text: "Oct 20 weather summary")
+        )
+        let newerDetail = BighelpManagedEventDetail(
+            eventId: "grant-1:bbb",
+            eventType: "scheduled.completed",
+            profile: "juniper",
+            sessionId: "cron_a1b2c3d4e5f6_20261021_070000",
+            turnId: "cron-turn-2",
+            occurredAt: 1_761_030_000,
+            agent: .init(id: "juniper", name: "Juniper", avatarSha256: String(repeating: "a", count: 64)),
+            content: .init(kind: "scheduled", text: "Oct 21 weather summary")
+        )
+        let chatLink = reference("juniper", "scheduled.chat.20261020_090000_ab12cd")
+
+        let olderDest = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: olderDetail,
+            eventType: "scheduled.completed",
+            profileIDHint: "juniper",
+            sessionReference: chatLink,
+            records: [chat, other],
+            tasks: tasks
+        )
+        let newerDest = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: newerDetail,
+            eventType: "scheduled.completed",
+            profileIDHint: "juniper",
+            sessionReference: chatLink,
+            records: [chat, other],
+            tasks: tasks
+        )
+
+        guard case .runResult(let olderRoute) = olderDest,
+              case .runResult(let newerRoute) = newerDest else {
+            Issue.record("Expected both scheduled alerts to resolve to runResult")
+            return
+        }
+        #expect(olderRoute.runID == "cron_a1b2c3d4e5f6_20261020_070000")
+        #expect(newerRoute.runID == "cron_a1b2c3d4e5f6_20261021_070000")
+        #expect(olderRoute.taskID == "a1b2c3d4e5f6")
+        #expect(olderRoute.originChatSessionID == chat.id)
+        #expect(olderRoute.fallbackPreview == "Oct 20 weather summary")
+        #expect(olderRoute.showsTaskLink)
+    }
+
+    @Test func deliveryNotificationStillOpensItsChat() {
+        let deliveryDetail = BighelpManagedEventDetail(
+            eventId: "grant-1:ccc",
+            eventType: "scheduled.completed",
+            profile: "juniper",
+            sessionId: "20261020_090000_ab12cd",
+            turnId: "delivery.abc123",
+            occurredAt: 1_761_030_000,
+            agent: .init(id: "juniper", name: "Juniper", avatarSha256: String(repeating: "a", count: 64)),
+            content: .init(kind: "scheduled", text: "Reminder sent from chat")
+        )
+        #expect(BighelpScheduledAlertLinks.isDeliveryNotification(turnID: deliveryDetail.turnId))
+        #expect(!BighelpScheduledAlertLinks.isDeliveryNotification(turnID: "cron-turn-1"))
+
+        let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: deliveryDetail,
+            eventType: "scheduled.completed",
+            profileIDHint: "juniper",
+            sessionReference: reference("juniper", "20261020_090000_ab12cd"),
+            records: [chat],
+            tasks: tasks
+        )
+        #expect(destination == .deliveryChat(profileID: "juniper", storedSessionID: "20261020_090000_ab12cd"))
+    }
+
+    @Test func unavailableVerifiedEventShowsClearRunFallbackWithTaskLink() {
+        let jobLink = reference("juniper", "scheduled.job.a1b2c3d4e5f6")
+        let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: nil,
+            eventType: "scheduled.failed",
+            profileIDHint: "juniper",
+            sessionReference: jobLink,
+            records: [chat],
+            tasks: tasks
+        )
+        guard case .runResult(let route) = destination else {
+            Issue.record("Expected unavailable runResult route")
+            return
+        }
+        #expect(route.runID == nil)
+        #expect(route.taskID == "a1b2c3d4e5f6")
+        #expect(route.statusHint == .failed)
+        #expect(route.unavailableReason != nil)
+        #expect(route.showsTaskLink)
+    }
+
+    @Test func matchesCronRunIDToLongestOwningTaskInSameProfile() {
+        let overlapping: [ScheduledTask] = [
+            .fixture(id: "brief", agentID: "juniper", name: "Brief"),
+            .fixture(id: "brief_daily", agentID: "juniper", name: "Daily brief"),
+            .fixture(id: "brief_daily", agentID: "atlas", name: "Atlas brief"),
+        ]
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_daily_1744876800",
+            profileID: "juniper",
+            in: overlapping
+        )?.id == "brief_daily")
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_output:brief:1744876800",
+            profileID: "juniper",
+            in: overlapping
+        )?.id == "brief")
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_daily_1744876800",
+            profileID: "unknown",
+            in: overlapping
+        ) == nil)
+    }
 }

@@ -41,7 +41,7 @@ struct RootShellView: View {
     var fleet: FleetStore? = nil
 
     @Environment(\.bighelpHostRegistry) var hostRegistry
-    @Environment(\.managedNotificationService) private var managedNotifications
+    @Environment(\.managedNotificationService) var managedNotifications
     @State var actionErrorMessage: String?
     /// The tap (a Live Activity, an alert) whose new computer is still connecting; its timer runs once.
     @State private var externalOpenWaitID: UUID?
@@ -1332,6 +1332,20 @@ struct RootShellView: View {
             return
         case .reference(let profileID, let reference, let isScheduledRun):
             openNotifiedChat(open, profileID: profileID, reference: reference, isScheduledRun: isScheduledRun)
+        case .scheduledRun(let hostID, let profileID, let eventID, let eventType, let sessionReference,
+                           let knownRunID, let knownTaskID, let fallbackPreview, let unavailableReason):
+            openNotifiedScheduledRun(
+                open,
+                hostID: hostID,
+                profileID: profileID,
+                eventID: eventID,
+                eventType: eventType,
+                sessionReference: sessionReference,
+                knownRunID: knownRunID,
+                knownTaskID: knownTaskID,
+                fallbackPreview: fallbackPreview,
+                unavailableReason: unavailableReason
+            )
         case .stored(let hostID, let profileID, let storedSessionID):
             openStoredChat(open, hostID: hostID, profileID: profileID, storedSessionID: storedSessionID)
         }
@@ -1379,7 +1393,7 @@ struct RootShellView: View {
     /// and "This session could not be prepared" showed over the chat that then opened anyway. A
     /// computer that never answers ends the wait with the usual message and the selection goes
     /// back, as for a tap in the all-hosts view (`returnIfFleetHostDoesNotAnswer`).
-    private func holdsOpenForSwitchedComputer(_ open: BighelpExternalSessionOpen) -> Bool {
+    func holdsOpenForSwitchedComputer(_ open: BighelpExternalSessionOpen) -> Bool {
         guard ExternalOpenHostWait.step(open, hostIsReady: isFleetHostReady, timedOut: false) != .openNow else {
             return false
         }
@@ -1451,7 +1465,7 @@ struct RootShellView: View {
 
     /// Widgets, notifications and Shortcuts open once the host answers: its
     /// workspace is loaded and not suspended or reconnecting.
-    private var acceptsIncomingLinks: Bool {
+    var acceptsIncomingLinks: Bool {
         guard !usesDemoFixtures else { return true }
         guard let hostRegistry, hostRegistry.isWorkspaceReady, hostRegistry.selectedHostID != nil,
               let nativeRuntime else { return false }

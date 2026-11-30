@@ -1290,10 +1290,11 @@ Helpful, never a pile to clear (`BighelpNotificationGrouping`):
   notification service both carry it, and both App IDs need the capability.
 - A newer reply for a chat removes that chat's earlier replies; questions and approvals stay until dealt with.
 - Helper (subagent) results arrive passive: Notification Center only, no banner or sound.
-- A scheduled task's alert opens the chat where its job was made, else the job in Scheduled tasks
-  (`BighelpScheduledAlertLinks`). The plugin names them `scheduled.chat.<session>` and `scheduled.job.<job>`, only
-  for phones that send `scheduledLinks` in their preferences; never a chat's own reference, because the run's text
-  isn't in that chat. Scheduled alerts never replace each other.
+- A scheduled task's alert verifies the managed event detail with the host to recover the exact run session and
+  opens that specific run's full result (`ScheduledTaskRunView`, `AppRoute.scheduledTaskRun`), with a secondary
+  "View task" action to open the task definition and a clear unavailable state if the run was removed (#1111).
+  Explicit chat delivery notifications (`turnId` prefixed `delivery.`) still open their chat. Scheduled alerts
+  never replace each other (`BighelpScheduledAlertLinks`).
 - Settings › Notifications splits the push topic "Scheduled tasks and deliveries" into two switches: Scheduled
   tasks and Deliveries (what an agent sends with the plugin's `bighelp_send_notification` tool, outside a reply).
   With Group chats they are switches on each computer (`BighelpAlertKinds`, plugin `preferences.kinds`); the

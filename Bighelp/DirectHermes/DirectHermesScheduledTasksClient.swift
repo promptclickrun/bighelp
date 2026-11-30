@@ -77,6 +77,97 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         return try Self.runs(response, profile: profile, requestedLimit: limit)
     }
 
+    /// Reads one scheduled run's saved session metadata and full message transcript without
+    /// triggering or resuming the session on the host.
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
+        let profile = try DirectHermesCoreRequestScope.profile(agentID)
+        let id = try DirectHermesCoreRequestScope.identifier(sessionID, maximum: 240)
+        try scope.require(.schedulesRead, profile: profile)
+
+        let detail: [String: BighelpJSONValue]
+        do {
+            detail = try await scope.perform(.sessionDetail, [
+                "session_id": .string(id),
+                "profile": .string(profile),
+            ])
+        } catch let error as WorkspaceClientError where Self.isNotFound(error) {
+            throw ScheduledTaskRunLoadError.unavailable
+        }
+        guard let returnedID = detail["id"]?.string, DirectHermesSessionValidation.same(returnedID, id) else {
+            throw WorkspaceClientError.invalidResponse
+        }
+        if let returnedProfile = detail["profile"] {
+            guard let returnedProfile = returnedProfile.string,
+                  DirectHermesSessionValidation.same(returnedProfile, profile) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
+
+        let pageLimit = 100
+        var offset = 0
+        var allRows: [DirectHermesHistoryRow] = []
+        var seenRowIDs = Set<Int>()
+        while offset < DirectHermesSessionValidation.maximumHistoryRows {
+            let response: [String: BighelpJSONValue]
+            do {
+                response = try await scope.perform(.sessionHistory, [
+                    "session_id": .string(id),
+                    "profile": .string(profile),
+                    "limit": .integer(pageLimit),
+                    "offset": .integer(offset),
+                    "order": .string("oldest"),
+                    "include_compacted": .boolean(true),
+                ])
+            } catch let error as WorkspaceClientError where Self.isNotFound(error) {
+                throw ScheduledTaskRunLoadError.unavailable
+            }
+            let stored = try DirectHermesSessionValidation.string(response["session_id"])
+            guard DirectHermesSessionValidation.same(stored, id) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            if let returnedProfile = response["profile"] {
+                guard let returnedProfile = returnedProfile.string,
+                      DirectHermesSessionValidation.same(returnedProfile, profile) else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+            }
+            let values = response["messages"]?.array ?? response["data"]?.array
+            guard let values, values.count <= pageLimit,
+                  let pagination = response["pagination"]?.object,
+                  pagination["offset"]?.integer == offset,
+                  pagination["limit"]?.integer == pageLimit,
+                  pagination["order"]?.string == "oldest",
+                  pagination["returned"]?.integer == values.count else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            let pageRows = try values.map { try DirectHermesHistoryRow($0, sessionID: stored) }
+            for row in pageRows {
+                guard seenRowIDs.insert(row.id).inserted else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+                allRows.append(row)
+                guard allRows.count <= DirectHermesSessionValidation.maximumHistoryRows else {
+                    throw WorkspaceClientError.capacityExceeded
+                }
+            }
+            if pageRows.count < pageLimit { break }
+            offset += pageRows.count
+        }
+        return try ScheduledTaskRunResult.project(
+            sessionID: id,
+            agentID: profile,
+            detail: detail,
+            rows: allRows
+        )
+    }
+
+    private static func isNotFound(_ error: WorkspaceClientError) -> Bool {
+        if case .rejected(let code, _) = error {
+            return code == "not_found"
+        }
+        return false
+    }
+
     func blueprints() async throws -> [ScheduledTaskBlueprint] {
         let response = try await request(.init(
             path: "/api/cron/blueprints",

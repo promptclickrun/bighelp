@@ -349,6 +349,56 @@ struct DirectHermesScheduledTasksClientTests {
         ])]
     }
 
+    @Test func runResultReadsSessionDetailAndHistoryWithoutTriggeringRun() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "source": .string("cron"),
+            "title": .string("Morning brief"),
+            "model": .string("claude-sonnet-4"),
+            "started_at": .number(1_744_876_800),
+            "ended_at": .number(1_744_876_825),
+            "is_active": .boolean(false),
+        ])]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object(["id": .integer(1), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
+                .object(["id": .integer(2), "role": .string("assistant"), "content": .string("## Daily Summary\n\nAll checks passed."), "timestamp": .number(1_744_876_825)]),
+            ]),
+            "pagination": .object(["offset": .integer(0), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(2)]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.output == "## Daily Summary\n\nAll checks passed.")
+        #expect(result.prompt == "Summarize the day.")
+        #expect(result.status == .completed)
+        #expect(transport.calls.map(\.operation) == [.sessionDetail, .sessionHistory])
+        #expect(!transport.calls.contains(where: { $0.operation == .scheduledTaskRun || $0.operation == .sessionResume }))
+    }
+
+    @Test func runResultMapsNotFoundToUnavailableError() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.failure(.rejected(code: "not_found"))]
+        await #expect(throws: ScheduledTaskRunLoadError.unavailable) {
+            try await client(transport).runResult(sessionID: "cron_job-1_pruned", agentID: "research")
+        }
+    }
+
+    @Test func runResultRejectsCrossProfileResponse() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("writing"),
+        ])]
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+    }
+
     private func job(id: String = "job-1", profile: String = "research", enabled: Bool = true, state: String = "scheduled") -> [String: BighelpJSONValue] {
         ["id": .string(id), "profile": .string(profile), "name": .string("Morning brief"),
          "prompt": .string("Summarize the day."), "deliver": .string("local"),

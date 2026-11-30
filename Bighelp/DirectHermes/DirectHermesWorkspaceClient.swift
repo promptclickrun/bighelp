@@ -842,6 +842,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case (.sessionTitle, 4022): return WorkspaceClientError.rejected(code: "4022", message: message)
         // 4007: the stored chat to delete is already gone.
         case (.nativeSessionDelete, 4007): return WorkspaceClientError.rejected(code: "4007", message: message)
+        // 404 on a read-only session lookup means the session or scheduled run is no longer stored.
+        case (.sessionDetail, 404), (.sessionHistory, 404):
+            return WorkspaceClientError.rejected(code: "not_found", message: message)
         // 403, 404 and 409 on a dashboard edit (`DirectHermesHTTP.sessionEditRefusal`): the reason Hermes
         // names (`revision_conflict`, `client_upgrade_required`, `not_found`…) is the code, its words stay
         // for the alert.

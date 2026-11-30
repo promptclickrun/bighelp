@@ -833,8 +833,35 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
         }
     }
 
-    func openVerifiedEvent(eventID: String, eventType: String,
-                           isCurrent: @escaping @MainActor () -> Bool) async throws -> DirectHermesChat {
+    struct VerifiedEvent: Equatable, Sendable {
+        let hostID: UUID
+        let hostName: String
+        let profile: String
+        let detail: BighelpManagedEventDetail
+    }
+
+    func fetchVerifiedEvent(
+        eventID: String,
+        eventType: String,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async throws -> VerifiedEvent {
+        let navigation = UUID(); opening = navigation
+        defer { if opening == navigation { opening = nil } }
+        let verified = try await verifyEvent(eventID: eventID, eventType: eventType, navigation: navigation, isCurrent: isCurrent)
+        return VerifiedEvent(
+            hostID: verified.host.id,
+            hostName: verified.host.name,
+            profile: verified.detail.profile,
+            detail: verified.detail
+        )
+    }
+
+    private func verifyEvent(
+        eventID: String,
+        eventType: String,
+        navigation: UUID,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) async throws -> (host: BighelpConfiguredHost, credentials: BighelpManagedNotificationCredentials, detail: BighelpManagedEventDetail) {
         let pieces = eventID.split(separator: ":", omittingEmptySubsequences: false)
         guard pieces.count == 2, ManagedNotificationValidation.uuid(String(pieces[0])), pieces[1].utf8.count == 64,
               pieces[1].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
@@ -850,8 +877,7 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
                       && $0.hostConnectionID == record.hostConnectionID
               }) else { throw DirectHermesError.invalidCredentials }
         let credentials = try self.credentials(for: host)
-        let generation = registry.generation; let navigation = UUID(); opening = navigation
-        defer { if opening == navigation { opening = nil } }
+        let generation = registry.generation
         @MainActor func check() throws {
             try requireCurrent(host, credentials: credentials)
             guard isCurrent(), opening == navigation, registry.generation == generation else { throw DirectHermesError.secureStorageChanged }
@@ -876,6 +902,17 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
               detail.content.kind == expectedContentKind,
               detail.occurredAt >= (record.grant?.createdAt ?? Int.max),
               detail.occurredAt <= min(timestamp + 120, record.grant?.expiresAt ?? 0) else { throw DirectHermesError.invalidResponse }
+        return (host: host, credentials: credentials, detail: detail)
+    }
+
+    func openVerifiedEvent(eventID: String, eventType: String,
+                           isCurrent: @escaping @MainActor () -> Bool) async throws -> DirectHermesChat {
+        let navigation = UUID(); opening = navigation
+        defer { if opening == navigation { opening = nil } }
+        let verified = try await verifyEvent(eventID: eventID, eventType: eventType, navigation: navigation, isCurrent: isCurrent)
+        let host = verified.host
+        let credentials = verified.credentials
+        let detail = verified.detail
         registry.select(host.id)
         guard registry.selectedHostID == host.id else { throw DirectHermesError.secureStorageChanged }
         let selectedGeneration = registry.generation

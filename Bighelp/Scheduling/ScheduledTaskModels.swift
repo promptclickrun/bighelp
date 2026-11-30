@@ -614,6 +614,7 @@ protocol ScheduledTasksClient {
     func list(agentID: String?) async throws -> [ScheduledTask]
     func detail(id: String, agentID: String) async throws -> ScheduledTask
     func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun]
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult
     func blueprints() async throws -> [ScheduledTaskBlueprint]
     func instantiate(_ blueprint: ScheduledTaskBlueprint, values: [String: String], agentID: String) async throws -> ScheduledTask
     func deliveryTargets() async throws -> [ScheduledTaskDeliveryTarget]
@@ -629,6 +630,9 @@ extension ScheduledTasksClient {
         throw WorkspaceClientError.unavailable(.unsupportedOperation)
     }
     func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun] {
+        throw WorkspaceClientError.unavailable(.unsupportedOperation)
+    }
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
         throw WorkspaceClientError.unavailable(.unsupportedOperation)
     }
     func blueprints() async throws -> [ScheduledTaskBlueprint] {

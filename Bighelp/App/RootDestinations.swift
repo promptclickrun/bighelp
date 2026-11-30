@@ -155,7 +155,46 @@ extension RootShellView {
         case (.scheduledTasks, .scheduledTasks(let store)?):
             ScheduledTasksView(store: store, agents: agents, onOpen: openScheduledTask)
         case (.scheduledTask(let id, let agentID), .scheduledTasks(let store)?):
-            ScheduledTaskDetailView(store: store, taskID: id, agents: agents, agentID: agentID)
+            ScheduledTaskDetailView(
+                store: store,
+                taskID: id,
+                agents: agents,
+                agentID: agentID,
+                onOpenRun: { runID in
+                    let resolvedTask = store.task(id: id, agentID: agentID)
+                    let resolvedAgentID = resolvedTask?.agentID ?? agentID ?? ""
+                    guard !resolvedAgentID.isEmpty else { return }
+                    let run = store.cachedRun(runID: runID, agentID: resolvedAgentID, taskID: id)
+                    openScheduledTaskRun(ScheduledTaskRunRoute(
+                        runID: runID,
+                        agentID: resolvedAgentID,
+                        taskID: id,
+                        taskNameHint: resolvedTask?.displayName,
+                        occurredAtHint: run?.lastActiveAt ?? run?.startedAt,
+                        statusHint: run.map { $0.isActive ? .running : ($0.endedAt == nil ? .stopped : .completed) },
+                        fallbackPreview: run?.preview,
+                        showsTaskLink: false
+                    ))
+                }
+            )
+        case (.scheduledTaskRun(let route), .scheduledTasks(let store)?):
+            ScheduledTaskRunView(
+                store: store,
+                route: route,
+                agents: agents,
+                hostName: hostRegistry?.selectedHost?.name,
+                onOpenTask: { task in
+                    openScheduledTask(task)
+                },
+                onOpenScheduledTasks: {
+                    openScheduledTasks(filteredTo: route.agentID.isEmpty ? nil : route.agentID)
+                },
+                onOpenOriginChat: { sessionID in
+                    if let record = sessionCatalog.session(id: sessionID) {
+                        openSession(record.summary)
+                    }
+                }
+            )
         case (.skillsAndTools, _):
             SkillsAndToolsCatalogView(
                 store: skillsAndTools,

@@ -11,6 +11,43 @@ struct DirectHermesTransferBudgetTests {
         #expect(DirectHermesHTTP.responseLimit(route: "/api/sessions/saved/export", method: "GET", query: []) == 25 * 1_024 * 1_024)
         #expect(DirectHermesHTTP.responseLimit(route: "/api/sessions/a/b/export", method: "GET", query: []) == DirectHermesWire.maximumMessageBytes)
         #expect(DirectHermesHTTP.responseLimit(route: "/api/files", method: "GET", query: []) >= DirectHermesManagedFilesClient.maximumListingResponseBytes)
+        #expect(DirectHermesHTTP.responseLimit(route: "/api/audio/speak", method: "POST", query: []) == DirectHermesHTTP.maximumVoiceSpeechResponseBytes)
+    }
+
+    @Test func longVoiceTimeoutsStayScopedToVoiceRoutesOnly() throws {
+        #expect(DirectHermesHTTP.usesLongVoiceSession(route: "/api/audio/speak", method: "POST"))
+        #expect(DirectHermesHTTP.usesLongVoiceSession(route: "/api/audio/tts-lease", method: "POST"))
+        #expect(!DirectHermesHTTP.usesLongVoiceSession(route: "/api/audio/speak", method: "GET"))
+        #expect(!DirectHermesHTTP.usesLongVoiceSession(route: "/api/audio/tts-lease", method: "PUT"))
+        #expect(!DirectHermesHTTP.usesLongVoiceSession(route: "/api/audio/transcribe", method: "POST"))
+        #expect(!DirectHermesHTTP.usesLongVoiceSession(route: "/api/config", method: "POST"))
+
+        #expect(DirectHermesHTTP.timeoutLimit(route: "/api/audio/speak", method: "POST") == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(DirectHermesHTTP.timeoutLimit(route: "/api/audio/tts-lease", method: "POST") == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(DirectHermesHTTP.timeoutLimit(route: "/api/config", method: "POST") == DirectHermesHTTP.longestRequestSeconds)
+
+        #expect(DirectHermesHTTP.clampedTimeout(route: "/api/audio/speak", method: "POST", requested: 180) == 180)
+        #expect(DirectHermesHTTP.clampedTimeout(route: "/api/audio/speak", method: "POST", requested: 300) == 180)
+        #expect(DirectHermesHTTP.clampedTimeout(route: "/api/audio/tts-lease", method: "POST", requested: 180) == 180)
+        #expect(DirectHermesHTTP.clampedTimeout(route: "/api/config", method: "POST", requested: 180) == DirectHermesHTTP.longestRequestSeconds)
+        #expect(DirectHermesHTTP.clampedTimeout(route: "/api/config", method: "POST", requested: 0) == 1)
+
+        let endpoint = try DirectHermesEndpoint(address: "https://fixture.example.test")
+        let http = DirectHermesHTTP(endpoint: endpoint)
+        defer { http.invalidate() }
+        #expect(http.session !== http.voiceSession)
+        #expect(http.session.delegate !== http.voiceSession.delegate)
+        #expect(http.session(forRoute: "/api/config", method: "POST") === http.session)
+        #expect(http.session(forRoute: "/api/audio/speak", method: "GET") === http.session)
+        #expect(http.session(forRoute: "/api/audio/speak", method: "POST") === http.voiceSession)
+        #expect(http.session(forRoute: "/api/audio/tts-lease", method: "POST") === http.voiceSession)
+        #expect(http.session.configuration.timeoutIntervalForResource == DirectHermesHTTP.longestRequestSeconds)
+        #expect(http.voiceSession.configuration.timeoutIntervalForRequest == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(http.voiceSession.configuration.timeoutIntervalForResource == DirectHermesHTTP.longestVoiceResourceSeconds)
+        #expect(http.voiceSession.configuration.httpCookieStorage == nil)
+        #expect(http.voiceSession.configuration.urlCache == nil)
+        #expect(http.voiceSession.configuration.urlCredentialStorage == nil)
+        #expect(!http.voiceSession.configuration.waitsForConnectivity)
     }
 
     @Test func sessionImportAboveOldLimitIsPreparedWithoutDispatch() throws {

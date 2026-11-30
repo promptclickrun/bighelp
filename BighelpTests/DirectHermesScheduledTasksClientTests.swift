@@ -468,6 +468,71 @@ struct DirectHermesScheduledTasksClientTests {
         }
     }
 
+    @Test func runResultAcceptsMultiRotationCompactedParentChainWithoutLineageArray() async throws {
+        let transport = try SchedulerPerformer()
+        // s0 -> s1 -> s2 (two compactions; history response has NO lineage array).
+        transport.responses[.sessionDetail] = [
+            // Initial detail for requested s0
+            .success([
+                "id": .string("cron_job-1_1744876800"),
+                "profile": .string("research"),
+                "title": .string("Multi-compacted brief"),
+                "status": .string("completed"),
+            ]),
+            // Hop 1: detail for s2 -> parent s1
+            .success([
+                "id": .string("cron_job-1_1744876800_c2"),
+                "profile": .string("research"),
+                "parent_session_id": .string("cron_job-1_1744876800_c1"),
+            ]),
+            // Hop 2: detail for s1 -> parent s0
+            .success([
+                "id": .string("cron_job-1_1744876800_c1"),
+                "profile": .string("research"),
+                "parent_session_id": .string("cron_job-1_1744876800"),
+            ]),
+        ]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_c2"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("cron_job-1_1744876800"),
+                    "role": .string("user"),
+                    "content": .string("Run deep audit."),
+                    "timestamp": .number(1_744_876_800),
+                ]),
+                .object([
+                    "id": .integer(2),
+                    "session_id": .string("cron_job-1_1744876800_c1"),
+                    "role": .string("assistant"),
+                    "content": .string("Intermediate findings."),
+                    "timestamp": .number(1_744_876_810),
+                ]),
+                .object([
+                    "id": .integer(3),
+                    "session_id": .string("cron_job-1_1744876800_c2"),
+                    "role": .string("assistant"),
+                    "content": .string("Final compacted result."),
+                    "timestamp": .number(1_744_876_825),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(3),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.prompt == "Run deep audit.")
+        #expect(result.output == "Final compacted result.")
+        #expect(result.messages.count == 3)
+    }
+
     @Test func runResultAcceptsCompactedAncestorAndSuccessorRowsWhileRejectingForeignSession() async throws {
         let transport = try SchedulerPerformer()
         transport.responses[.sessionDetail] = [.success([

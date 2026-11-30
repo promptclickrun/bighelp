@@ -173,15 +173,6 @@ struct ScheduledTaskRunView: View {
         return nil
     }
 
-    private var fallbackPreviewText: String? {
-        if let verifiedNotificationPreview { return verifiedNotificationPreview }
-        if case .unavailable = loadState { return nil }
-        if let preview = knownRun?.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
-            return knownRun?.preview
-        }
-        return nil
-    }
-
     // MARK: - Sections
 
     private var headerSection: some View {
@@ -252,14 +243,6 @@ struct ScheduledTaskRunView: View {
                         .bighelpFont(.body)
                         .foregroundStyle(theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let verifiedNotificationPreview {
-                        VStack(alignment: .leading, spacing: BighelpTokens.space4) {
-                            Text("Notification summary")
-                                .bighelpFont(.metadata)
-                                .foregroundStyle(theme.secondaryText)
-                            MarkdownMessageView(document: MarkdownDocument(verifiedNotificationPreview))
-                        }
-                    }
                     Button("Retry") {
                         Task { await load() }
                     }
@@ -295,12 +278,12 @@ struct ScheduledTaskRunView: View {
                         outputActionRow(output)
                     }
                     .padding(.vertical, BighelpTokens.space4)
-                } else if let fallbackPreviewText {
+                } else if case .loaded = loadState, let verifiedNotificationPreview {
                     VStack(alignment: .leading, spacing: BighelpTokens.space12) {
-                        MarkdownMessageView(document: MarkdownDocument(fallbackPreviewText))
+                        MarkdownMessageView(document: MarkdownDocument(verifiedNotificationPreview))
                             .textSelection(.enabled)
                             .accessibilityIdentifier("scheduled-task.run-result.output")
-                        outputActionRow(fallbackPreviewText)
+                        outputActionRow(verifiedNotificationPreview)
                     }
                     .padding(.vertical, BighelpTokens.space4)
                 } else {
@@ -610,19 +593,20 @@ struct ScheduledTaskRunView: View {
         guard let runID = route.runID, !route.agentID.isEmpty else { return }
         var runsLoadError: String?
         var searchedRunLimit: Int?
-        var freshKnownRun: ScheduledTaskRun? = knownRun
+        var freshKnownRun: ScheduledTaskRun? = nil
         if runID.hasPrefix("cron_output:") {
             if let task = resolvedTask {
                 let lookupLimit = 100
                 // Always verify script-run availability against a fresh run-list read so a
-                // revoked/denied host cannot be bypassed with stale cached rows.
+                // revoked/denied host or deleted task cannot republish stale cached rows.
                 await store.loadRuns(id: task.id, agentID: task.agentID, limit: lookupLimit)
                 if case .failed(let message) = store.runsLoadState(for: task) {
                     runsLoadError = message
                     freshKnownRun = nil
-                } else {
-                    freshKnownRun = knownRun
-                    if freshKnownRun == nil, store.runs(for: task).count >= lookupLimit {
+                } else if case .loaded = store.runsLoadState(for: task) {
+                    let currentRuns = store.runs(for: task)
+                    freshKnownRun = currentRuns.first(where: { $0.id.utf8.elementsEqual(runID.utf8) })
+                    if freshKnownRun == nil, currentRuns.count >= lookupLimit {
                         searchedRunLimit = lookupLimit
                     }
                 }

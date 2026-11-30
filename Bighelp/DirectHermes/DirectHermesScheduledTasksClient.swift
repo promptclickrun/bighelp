@@ -139,10 +139,10 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                     throw WorkspaceClientError.invalidResponse
                 }
             } else {
-                // Hermes may resolve a compacted session ID to its successor on the first history
-                // page; adopt the validated returned session ID for subsequent pages while keeping
-                // the original requested ID and any declared lineage IDs allowed for pre-compaction
-                // ancestor rows returned with `include_compacted: true`.
+                // Hermes may resolve a compacted session ID to its latest descendant on page 0.
+                // Adopt the validated returned session ID for subsequent pages, and if compaction
+                // occurred walk `parent_session_id` (bounded, profile-verified) to collect every
+                // authenticated intermediate ancestor session ID for `include_compacted` rows.
                 resolvedHistorySessionID = stored
                 allowedSessionIDs.insert(stored)
                 for key in ["lineage", "session_ids", "compacted_session_ids"] {
@@ -152,6 +152,32 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                                 allowedSessionIDs.insert(ancestor)
                             }
                         }
+                    }
+                }
+                if !DirectHermesSessionValidation.same(stored, id) {
+                    var cursor = stored
+                    var visited: Set<String> = [cursor]
+                    for _ in 0..<8 {
+                        guard let hop = try? await scope.perform(.sessionDetail, [
+                            "session_id": .string(cursor),
+                            "profile": .string(profile),
+                        ]) else { break }
+                        if let hopProfile = hop["profile"]?.string,
+                           !DirectHermesSessionValidation.same(hopProfile, profile) {
+                            throw WorkspaceClientError.invalidResponse
+                        }
+                        if let hopID = try? DirectHermesSessionValidation.string(hop["id"]) {
+                            allowedSessionIDs.insert(hopID)
+                        }
+                        guard let parent = try? DirectHermesSessionValidation.string(hop["parent_session_id"]),
+                              visited.insert(parent).inserted else {
+                            break
+                        }
+                        allowedSessionIDs.insert(parent)
+                        if DirectHermesSessionValidation.same(parent, id) {
+                            break
+                        }
+                        cursor = parent
                     }
                 }
             }
@@ -473,7 +499,8 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         guard let direct = error as? DirectHermesError else { return WorkspaceClientError.transportUnavailable }
         if direct.outcomeIsUnknown { return WorkspaceClientError.outcomeUnknown }
         switch direct {
-        case .invalidCredentials, .authenticationRequired: return WorkspaceClientError.authenticationRequired
+        case .invalidCredentials, .authenticationRequired, .cloudflareAccessDenied, .invalidAccessCredentials:
+            return WorkspaceClientError.authenticationRequired
         case .rpcRejected(let code, _) where code == -32601: return WorkspaceClientError.unavailable(.unsupportedOperation)
         case .rpcRejected(_, let message): return WorkspaceClientError.rejected(code: nil, message: message)
         case .invalidResponse: return WorkspaceClientError.invalidResponse

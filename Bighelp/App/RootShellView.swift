@@ -304,7 +304,7 @@ struct RootShellView: View {
             sessionRestoreTask?.cancel()
             sessionRestoreTask = nil
             sessionRestoreRequest = nil
-            cancelPendingScheduledAlertOpen()
+            cancelPendingScheduledAlertOpen(preservingSwitchedHost: hostRegistry?.selectedHostID)
         }
         .onChange(of: scenePhase) { _, phase in
             // A quick trip away (the app switcher, a widget, a notification opened) keeps the phone tools,

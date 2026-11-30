@@ -395,8 +395,9 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
                 let previous = registry.selectedHostID
                 if previous != verified.hostID { registry.select(verified.hostID) }
                 if registry.selectedHostID == verified.hostID {
-                    // Drop the unauthenticated push-envelope `sessionReference` after host
-                    // verification; task and run links come strictly from verified host data.
+                    // Capture the post-switch `registry.generation` so cross-host opens pass
+                    // the generation check in `RootScheduledAlerts`, and drop the unauthenticated
+                    // push-envelope `sessionReference`.
                     BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
                         hostID: verified.hostID,
                         profileID: verified.profile,
@@ -404,7 +405,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
                         eventType: type,
                         sessionReference: nil,
                         verifiedDetail: verified.detail,
-                        ownerGeneration: owner.registryGeneration,
+                        ownerGeneration: registry.generation,
                         epoch: epoch,
                         switchedHost: previous == verified.hostID ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
                     )

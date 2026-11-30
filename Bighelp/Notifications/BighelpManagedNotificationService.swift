@@ -840,6 +840,35 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
         let detail: BighelpManagedEventDetail
     }
 
+    /// Confirms that the exact grant, host binding, credentials, and expiry for a previously
+    /// verified managed event are still active right before navigating to its run or summary.
+    func isVerifiedEventStillAuthorized(
+        eventID: String,
+        eventType: String,
+        hostID: UUID,
+        profile: String
+    ) -> Bool {
+        let pieces = eventID.split(separator: ":", omittingEmptySubsequences: false)
+        guard pieces.count == 2 else { return false }
+        let grantID = String(pieces[0])
+        guard let host = registry.hosts.first(where: { $0.id == hostID }),
+              let credentials = try? self.credentials(for: host),
+              (try? requireCurrent(host, credentials: credentials)) != nil else {
+            return false
+        }
+        return ledger.enrollments.contains { record in
+            record.accountScope == host.notificationScope
+                && record.hostConnectionID == host.hostConnectionID
+                && record.profile == profile
+                && record.enabled
+                && !record.revokePending
+                && record.grant?.grantId == grantID
+                && record.grant?.state == "active"
+                && record.grant?.eventTypes.contains(eventType) == true
+                && (record.grant?.expiresAt ?? 0) > timestamp
+        }
+    }
+
     func fetchVerifiedEvent(
         eventID: String,
         eventType: String,

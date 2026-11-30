@@ -352,21 +352,43 @@ struct ScheduledTaskRunResultTests {
         )
         #expect(store.runResult(runID: scriptRun.id, agentID: "finance") == nil)
         #expect(store.runResultLoadState(runID: scriptRun.id, agentID: "finance") == .failed("Access denied"))
+
+        // Catalog load denial clears cached tasks, runs, and run results.
+        client.runsResult = .success([scriptRun])
+        await store.load()
+        await store.loadRuns(id: task.id, agentID: task.agentID)
+        await store.loadRunResult(runID: scriptRun.id, agentID: "finance", knownRun: scriptRun)
+        #expect(store.tasks.count == 1)
+        client.listError = WorkspaceClientError.authenticationRequired
+        await store.load()
+        #expect(store.tasks.isEmpty)
+        #expect(store.runs(for: task).isEmpty)
+        #expect(store.runResult(runID: scriptRun.id, agentID: "finance") == nil)
     }
 
-    @Test func sharedCancellationEpochCancelsPendingScheduledOpen() {
+    @Test func sharedCancellationEpochCancelsPendingScheduledOpenAndPreservesIntendedHostSwitch() {
         let center = BighelpExternalSessionOpenCenter()
+        let hostA = UUID()
+        let hostB = UUID()
         let epoch = center.beginScheduledManagedOpen()
         center.requestScheduledRun(
+            hostID: hostB,
             profileID: "juniper",
             eventID: "evt-1",
             eventType: "scheduled.completed",
-            epoch: epoch
+            epoch: epoch,
+            switchedHost: .init(from: hostA)
         )
         #expect(center.scheduledOpenEpoch == epoch)
         #expect(center.pending != nil)
 
-        center.cancelPendingScheduledOpen()
+        // Scope change for the intended target host preserves the pending cross-host open & epoch.
+        center.cancelPendingScheduledOpen(preservingSwitchedHost: hostB)
+        #expect(center.scheduledOpenEpoch == epoch)
+        #expect(center.pending != nil)
+
+        // Switching to any other host (or unconditional cancel) cancels both pending open and epoch.
+        center.cancelPendingScheduledOpen(preservingSwitchedHost: hostA)
         #expect(center.scheduledOpenEpoch != epoch)
         #expect(center.pending == nil)
 
@@ -380,11 +402,15 @@ struct ScheduledTaskRunResultTests {
 @MainActor
 private final class RunResultStubClient: ScheduledTasksClient {
     var tasks: [ScheduledTask] = []
+    var listError: Error?
     var results: [String: Result<ScheduledTaskRunResult, Error>] = [:]
     var runsResult: Result<[ScheduledTaskRun], Error> = .success([])
     private(set) var runResultCalls = 0
 
-    func list(agentID: String?) async throws -> [ScheduledTask] { tasks }
+    func list(agentID: String?) async throws -> [ScheduledTask] {
+        if let listError { throw listError }
+        return tasks
+    }
     func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun] {
         try runsResult.get()
     }

@@ -321,6 +321,12 @@ struct ScheduledAlertLinkTests {
             DirectHostNotificationError.rejected(status: 404, code: "notification_event_unknown")
         ))
         #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "notification_session_unknown")
+        ))
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "notification_session_unavailable")
+        ))
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
             DirectHostNotificationError.rejected(status: 410, code: "gone")
         ))
         #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(

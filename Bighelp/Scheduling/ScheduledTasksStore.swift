@@ -137,6 +137,11 @@ final class ScheduledTasksStore {
                 self.tasks = loadedTasks.sorted(by: self.sort)
                 self.loadState = .loaded
             } catch {
+                if generation == self.accountGeneration, Self.isAuthoritativeDenial(error) {
+                    self.tasks = []
+                    self.runsByTask = [:]
+                    self.runResultsByKey = [:]
+                }
                 guard generation == self.accountGeneration else { return }
                 self.loadState = .failed(self.message(for: error))
             }
@@ -211,7 +216,7 @@ final class ScheduledTasksStore {
             if let runsLoadError {
                 runResultsByKey.removeValue(forKey: key)
                 runResultLoadStates[key] = .failed(runsLoadError)
-            } else if let run = knownRun ?? cachedRun(runID: runID, agentID: agentID) {
+            } else if let run = knownRun {
                 runResultsByKey[key] = .scriptOutput(from: run)
                 runResultLoadStates[key] = .loaded
             } else {

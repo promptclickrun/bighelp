@@ -80,7 +80,14 @@ final class BighelpExternalSessionOpenCenter {
         return next
     }
 
-    func cancelPendingScheduledOpen() {
+    func cancelPendingScheduledOpen(preservingSwitchedHost hostID: UUID? = nil) {
+        if let hostID,
+           let current = pending,
+           current.switchedHost != nil,
+           case .scheduledRun(let targetHostID, _, _, _, _, _, _, _, _, _, _, _) = current.target,
+           targetHostID == hostID {
+            return
+        }
         scheduledOpenEpoch = UUID()
         if case .scheduledRun = pending?.target {
             pending = nil

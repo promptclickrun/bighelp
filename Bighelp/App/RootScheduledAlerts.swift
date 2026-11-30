@@ -31,8 +31,10 @@ extension RootShellView {
 
     /// Cancels any in-flight scheduled-task notification verification or navigation so a competing
     /// navigation, host/account change, or foreground exit cannot be overwritten by a stale result.
-    func cancelPendingScheduledAlertOpen() {
-        BighelpExternalSessionOpenCenter.shared.cancelPendingScheduledOpen()
+    /// When `preservingSwitchedHost` matches a pending cross-host scheduled open's target host,
+    /// the intended switch itself is preserved while any earlier task is still cancelled.
+    func cancelPendingScheduledAlertOpen(preservingSwitchedHost hostID: UUID? = nil) {
+        BighelpExternalSessionOpenCenter.shared.cancelPendingScheduledOpen(preservingSwitchedHost: hostID)
         scheduledAlertOpenTask?.cancel()
         scheduledAlertOpenTask = nil
         scheduledAlertOpenToken = nil
@@ -43,7 +45,8 @@ extension RootShellView {
     /// verifies the managed event with the host to obtain the exact run session ID, keeps
     /// verified `delivery.` chat notifications opening their chat, distinguishes authoritatively
     /// expired/missing events from transient verification errors, and cancels superseded opens
-    /// if another alert, competing navigation, host/owner change, or foreground exit occurs.
+    /// if another alert, competing navigation, host/owner change, grant revocation/expiry, or
+    /// foreground exit occurs.
     func openNotifiedScheduledRun(
         _ open: BighelpExternalSessionOpen,
         hostID: UUID?,
@@ -77,6 +80,18 @@ extension RootShellView {
             _ = BighelpExternalSessionOpenCenter.shared.consume(open)
             return
         }
+        if let preverifiedDetail,
+           let managedNotifications,
+           let activeHostID = hostID ?? hostRegistry?.selectedHostID,
+           !managedNotifications.isVerifiedEventStillAuthorized(
+               eventID: preverifiedDetail.eventId,
+               eventType: preverifiedDetail.eventType,
+               hostID: activeHostID,
+               profile: preverifiedDetail.profile
+           ) {
+            _ = BighelpExternalSessionOpenCenter.shared.consume(open)
+            return
+        }
         guard acceptsIncomingLinks, BighelpExternalSessionOpenCenter.shared.consume(open) else { return }
 
         scheduledAlertOpenTask?.cancel()
@@ -87,15 +102,28 @@ extension RootShellView {
         let expectedHostGeneration = ownerGeneration ?? hostRegistry?.generation
         let expectedOwner = currentWorkspaceOwner
 
-        @MainActor func isStillCurrent() -> Bool {
-            !Task.isCancelled
+        @MainActor func isStillCurrent(checking detail: BighelpManagedEventDetail? = nil) -> Bool {
+            guard !Task.isCancelled
                 && scheduledAlertOpenToken == openToken
                 && (epoch == nil || BighelpExternalSessionOpenCenter.shared.scheduledOpenEpoch == epoch)
                 && acceptsIncomingLinks
                 && (scenePhase == .active || usesDemoFixtures)
                 && (expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID)
                 && (expectedHostGeneration == nil || hostRegistry?.generation == expectedHostGeneration)
-                && (expectedOwner == nil || currentWorkspaceOwner == expectedOwner)
+                && (expectedOwner == nil || currentWorkspaceOwner == expectedOwner) else {
+                return false
+            }
+            if let detail = detail ?? preverifiedDetail,
+               let managedNotifications,
+               let expectedHostID {
+                return managedNotifications.isVerifiedEventStillAuthorized(
+                    eventID: detail.eventId,
+                    eventType: detail.eventType,
+                    hostID: expectedHostID,
+                    profile: detail.profile
+                )
+            }
+            return true
         }
 
         scheduledAlertOpenTask = Task { @MainActor in
@@ -112,9 +140,9 @@ extension RootShellView {
                     let verified = try await managedNotifications.fetchVerifiedEvent(
                         eventID: eventID,
                         eventType: eventType,
-                        isCurrent: isStillCurrent
+                        isCurrent: { isStillCurrent() }
                     )
-                    guard isStillCurrent() else { return }
+                    guard isStillCurrent(checking: verified.detail) else { return }
                     verifiedDetail = verified.detail
                 } catch is CancellationError {
                     return
@@ -152,15 +180,15 @@ extension RootShellView {
                 return
             }
 
-            guard isStillCurrent() else { return }
+            guard isStillCurrent(checking: verifiedDetail) else { return }
             let tasks = await scheduledTasksForAlert() ?? featureStore.scheduledTasks?.tasks ?? []
-            guard isStillCurrent() else { return }
+            guard isStillCurrent(checking: verifiedDetail) else { return }
 
             let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
                 eventDetail: verifiedDetail,
                 eventType: eventType,
                 profileIDHint: profileID,
-                sessionReference: sessionReference,
+                sessionReference: verifiedDetail == nil ? sessionReference : nil,
                 knownRunID: knownRunID,
                 knownTaskID: knownTaskID,
                 fallbackPreviewHint: fallbackPreview,
@@ -176,7 +204,7 @@ extension RootShellView {
                     profileID: resolvedProfile,
                     in: sessionCatalog.records
                 ) {
-                    guard isStillCurrent() else { return }
+                    guard isStillCurrent(checking: verifiedDetail) else { return }
                     openSession(record.summary)
                     return
                 }
@@ -185,17 +213,17 @@ extension RootShellView {
                         profileID: resolvedProfile,
                         storedSessionID: storedSessionID
                     )
-                    guard isStillCurrent() else { return }
+                    guard isStillCurrent(checking: verifiedDetail) else { return }
                     openSession(record.summary)
                 } catch is CancellationError {
                     return
                 } catch {
-                    guard isStillCurrent() else { return }
+                    guard isStillCurrent(checking: verifiedDetail) else { return }
                     actionErrorMessage = String(localized: "This conversation could not be opened. Try again from Chats.")
                 }
 
             case .runResult(let route):
-                guard isStillCurrent() else { return }
+                guard isStillCurrent(checking: verifiedDetail) else { return }
                 openScheduledTaskRun(route)
             }
         }

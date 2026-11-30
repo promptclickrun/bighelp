@@ -93,12 +93,20 @@ enum BighelpScheduledAlertLinks {
     }
 
     /// True only when the host notification plugin explicitly reported that the specific event
-    /// expired or is no longer present — NOT for inactive/missing enrollment, auth, or transport errors.
+    /// or its run session expired or is no longer present — NOT for inactive/missing enrollment,
+    /// auth, or transport errors.
     static func isAuthoritativeMissingEvent(_ error: any Error) -> Bool {
         guard let hostError = error as? DirectHostNotificationError else { return false }
         if case .rejected(let status, let code) = hostError {
             let normalized = code.lowercased()
-            if ["notification_event_unknown", "event_not_found", "event_expired", "notification_event_expired"].contains(normalized) {
+            if [
+                "notification_event_unknown",
+                "notification_event_expired",
+                "notification_session_unknown",
+                "notification_session_unavailable",
+                "event_not_found",
+                "event_expired",
+            ].contains(normalized) {
                 return true
             }
             return status == 410

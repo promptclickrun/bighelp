@@ -468,6 +468,79 @@ struct DirectHermesScheduledTasksClientTests {
         }
     }
 
+    @Test func runResultAcceptsCompactedAncestorAndSuccessorRowsWhileRejectingForeignSession() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "title": .string("Compacted brief"),
+            "status": .string("completed"),
+        ])]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_compacted_2"),
+            "profile": .string("research"),
+            "lineage": .array([.string("cron_job-1_1744876800"), .string("cron_job-1_1744876800_compacted_2")]),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("cron_job-1_1744876800"),
+                    "role": .string("user"),
+                    "content": .string("Run morning check."),
+                    "timestamp": .number(1_744_876_800),
+                ]),
+                .object([
+                    "id": .integer(2),
+                    "session_id": .string("cron_job-1_1744876800_compacted_2"),
+                    "role": .string("assistant"),
+                    "content": .string("Compacted full result."),
+                    "timestamp": .number(1_744_876_820),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(2),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.prompt == "Run morning check.")
+        #expect(result.output == "Compacted full result.")
+
+        // Foreign session rows not in the compacted lineage are still rejected.
+        let foreignTransport = try SchedulerPerformer()
+        foreignTransport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+        ])]
+        foreignTransport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_compacted_2"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("unrelated_session_999"),
+                    "role": .string("assistant"),
+                    "content": .string("Injected text"),
+                    "timestamp": .number(1_744_876_820),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(1),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client(foreignTransport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+    }
+
     @Test func runResultRejectsCrossProfileResponse() async throws {
         let transport = try SchedulerPerformer()
         transport.responses[.sessionDetail] = [.success([

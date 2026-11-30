@@ -182,6 +182,13 @@ final class ScheduledTasksStore {
             }
             runsLoadStates[task.identity] = .loaded
         } catch {
+            if generation == accountGeneration, Self.isAuthoritativeDenial(error) {
+                runsByTask.removeValue(forKey: task.identity)
+                let scriptPrefix = "cron_output:\(task.id):"
+                runResultsByKey = runResultsByKey.filter { key, _ in
+                    !(key.profileID.utf8.elementsEqual(task.agentID.utf8) && key.runID.hasPrefix(scriptPrefix))
+                }
+            }
             guard generation == accountGeneration, runsRequests[task.identity] == request else { return }
             runsLoadStates[task.identity] = .failed(message(for: error))
         }
@@ -201,14 +208,15 @@ final class ScheduledTasksStore {
         runResultRequests[key] = request
 
         if runID.hasPrefix("cron_output:") {
-            if let run = knownRun ?? cachedRun(runID: runID, agentID: agentID) {
+            if let runsLoadError {
+                runResultsByKey.removeValue(forKey: key)
+                runResultLoadStates[key] = .failed(runsLoadError)
+            } else if let run = knownRun ?? cachedRun(runID: runID, agentID: agentID) {
                 runResultsByKey[key] = .scriptOutput(from: run)
                 runResultLoadStates[key] = .loaded
             } else {
                 runResultsByKey.removeValue(forKey: key)
-                if let runsLoadError {
-                    runResultLoadStates[key] = .failed(runsLoadError)
-                } else if let searchedRunLimit {
+                if let searchedRunLimit {
                     runResultLoadStates[key] = .unavailable(
                         "This script run's summary is outside the latest \(searchedRunLimit) runs or is no longer stored on your computer."
                     )
@@ -230,14 +238,20 @@ final class ScheduledTasksStore {
             runResultsByKey[key] = loaded
             runResultLoadStates[key] = .loaded
         } catch let error as ScheduledTaskRunLoadError {
-            guard generation == accountGeneration, runResultRequests[key] == request else { return }
-            runResultsByKey.removeValue(forKey: key)
-            runResultLoadStates[key] = .unavailable(error.localizedDescription)
-        } catch {
-            guard generation == accountGeneration, runResultRequests[key] == request else { return }
-            if Self.isAuthoritativeDenial(error) {
+            // Evict cached transcripts on authoritative unavailability even if another request
+            // overlapped, so stale transcripts never outlive a removal response.
+            if generation == accountGeneration {
                 runResultsByKey.removeValue(forKey: key)
             }
+            guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            runResultLoadStates[key] = .unavailable(error.localizedDescription)
+        } catch {
+            // Evict cached transcripts on authoritative denial even if a later refresh overlapped
+            // and stalled or failed transiently.
+            if generation == accountGeneration, Self.isAuthoritativeDenial(error) {
+                runResultsByKey.removeValue(forKey: key)
+            }
+            guard generation == accountGeneration, runResultRequests[key] == request else { return }
             runResultLoadStates[key] = .failed(message(for: error))
         }
     }

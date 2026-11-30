@@ -57,13 +57,18 @@ struct DirectHermesHistoryRow: Equatable, Sendable {
     }
 
     init(_ value: BighelpJSONValue, sessionID: String) throws {
+        try self.init(value, allowedSessionIDs: [sessionID])
+    }
+
+    init(_ value: BighelpJSONValue, allowedSessionIDs: Set<String>) throws {
         guard let row = value.object, let id = row["id"]?.integer,
               id > 0, id <= 9_007_199_254_740_991 else { throw WorkspaceClientError.invalidResponse }
         self.id = id
-        self.sessionID = try DirectHermesSessionValidation.string(row["session_id"])
-        guard DirectHermesSessionValidation.same(self.sessionID, sessionID) else {
+        let rowSessionID = try DirectHermesSessionValidation.string(row["session_id"])
+        guard allowedSessionIDs.contains(where: { DirectHermesSessionValidation.same(rowSessionID, $0) }) else {
             throw WorkspaceClientError.invalidResponse
         }
+        self.sessionID = rowSessionID
         role = try DirectHermesSessionValidation.string(row["role"], maximum: 64)
         content = row["content"] ?? .null
         displayContent = row["display_content"]

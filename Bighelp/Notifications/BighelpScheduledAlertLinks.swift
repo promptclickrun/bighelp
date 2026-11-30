@@ -69,16 +69,27 @@ enum BighelpScheduledAlertLinks {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    /// Accepts Hermes cron timestamp suffixes (`20260417_070000`, `1744876800`, `20260417_070000_123456`)
-    /// and demo/test run suffixes (`run-...`), while rejecting suffixes that still contain another
-    /// job's name segment (e.g. `daily_1744876800` when matching shorter prefix `brief`).
+    /// Accepts exact Hermes cron timestamp suffixes (`20260417_070000`, `20260417_070000_123456`,
+    /// or 10–13 digit epoch timestamps like `1744876800`), rejecting arbitrary words or short numbers
+    /// (e.g. `daily_1744876800` or `2026_1744876800`) so a shorter task ID cannot steal a deleted
+    /// longer task's run.
     private static func isValidCronRunSuffix(_ suffix: Substring) -> Bool {
-        guard !suffix.isEmpty else { return false }
-        if suffix.hasPrefix("run-") {
-            return suffix.count > 4
+        let parts = suffix.split(separator: "_", omittingEmptySubsequences: false)
+        if parts.count == 1 {
+            // Unix epoch seconds (10 digits) or milliseconds (13 digits).
+            return (10...13).contains(parts[0].count) && parts[0].allSatisfy { $0.isASCII && $0.isNumber }
         }
-        guard let first = suffix.first, first.isASCII, first.isNumber else { return false }
-        return suffix.allSatisfy { ($0.isASCII && $0.isNumber) || $0 == "_" }
+        if parts.count == 2 || parts.count == 3 {
+            // Hermes datetime format: YYYYMMDD_HHMMSS (with optional trailing microseconds/counter).
+            let dateOK = parts[0].count == 8 && parts[0].allSatisfy { $0.isASCII && $0.isNumber }
+            let timeOK = parts[1].count == 6 && parts[1].allSatisfy { $0.isASCII && $0.isNumber }
+            guard dateOK, timeOK else { return false }
+            if parts.count == 3 {
+                return !parts[2].isEmpty && parts[2].count <= 12 && parts[2].allSatisfy { $0.isASCII && $0.isNumber }
+            }
+            return true
+        }
+        return false
     }
 
     /// True only when the host notification plugin explicitly reported that the specific event
@@ -86,8 +97,13 @@ enum BighelpScheduledAlertLinks {
     static func isAuthoritativeMissingEvent(_ error: any Error) -> Bool {
         guard let hostError = error as? DirectHostNotificationError else { return false }
         if case .rejected(let status, let code) = hostError {
-            if status == 410 { return true }
-            return ["event_not_found", "event_expired"].contains(code.lowercased())
+            let normalized = code.lowercased()
+            if ["notification_event_unknown", "event_not_found", "event_expired", "notification_event_expired"].contains(normalized) {
+                return true
+            }
+            return status == 410
+                && normalized != "notification_grant_inactive"
+                && normalized != "notification_credentials_revoked"
         }
         return false
     }
@@ -117,9 +133,9 @@ enum BighelpScheduledAlertLinks {
             if isDeliveryNotification(turnID: detail.turnId) {
                 return .deliveryChat(profileID: detail.profile, storedSessionID: detail.sessionId)
             }
+            // Derive task linkage strictly from the verified event detail (`detail.sessionId` and
+            // `detail.profile`); ignore any unauthenticated push-envelope `sessionReference`.
             let matchedTask = task(forCronRunID: detail.sessionId, profileID: detail.profile, in: tasks)
-                ?? sessionReference.flatMap { task(reference: $0, profileID: detail.profile, in: tasks) }
-            let originChat = sessionReference.flatMap { chat(reference: $0, profileID: detail.profile, in: records) }
             return .runResult(ScheduledTaskRunRoute(
                 runID: detail.sessionId,
                 agentID: detail.profile,
@@ -129,7 +145,7 @@ enum BighelpScheduledAlertLinks {
                 occurredAtHint: Date(timeIntervalSince1970: TimeInterval(detail.occurredAt)),
                 statusHint: statusHint,
                 fallbackPreview: detail.content.text,
-                originChatSessionID: originChat?.id,
+                originChatSessionID: nil,
                 unavailableReason: nil,
                 showsTaskLink: true
             ))

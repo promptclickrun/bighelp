@@ -373,26 +373,39 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
         activeManagedOpenID = openID
         // Scheduled task notifications carry an event ID whose verified event detail names the
         // exact cron run session (or a `delivery.` chat notification). Verify the event with its
-        // host BEFORE switching `registry.selectedHostID` so spoofed, stale, or failed pushes
-        // never switch the user's active computer.
+        // host BEFORE switching `registry.selectedHostID`, bound to a shared cancellation epoch so
+        // competing chat/URL opens, backgrounding, or owner changes cancel both stages cleanly.
         if BighelpScheduledAlertLinks.isScheduledRun(type) {
             guard let registry else { return }
+            let epoch = BighelpExternalSessionOpenCenter.shared.beginScheduledManagedOpen()
+            let stillActive: @MainActor () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !Task.isCancelled
+                    && self.isCurrent(owner)
+                    && self.activeManagedOpenID == openID
+                    && BighelpExternalSessionOpenCenter.shared.scheduledOpenEpoch == epoch
+            }
             do {
                 let verified = try await integration.service.fetchVerifiedEvent(
                     eventID: open.eventID,
-                    eventType: type
-                ) { !Task.isCancelled && self.isCurrent(owner) && self.activeManagedOpenID == openID }
-                guard self.isCurrent(owner), self.activeManagedOpenID == openID else { return }
+                    eventType: type,
+                    isCurrent: stillActive
+                )
+                guard stillActive() else { return }
                 let previous = registry.selectedHostID
                 if previous != verified.hostID { registry.select(verified.hostID) }
                 if registry.selectedHostID == verified.hostID {
+                    // Drop the unauthenticated push-envelope `sessionReference` after host
+                    // verification; task and run links come strictly from verified host data.
                     BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
                         hostID: verified.hostID,
                         profileID: verified.profile,
                         eventID: open.eventID,
                         eventType: type,
-                        sessionReference: open.sessionReference,
+                        sessionReference: nil,
                         verifiedDetail: verified.detail,
+                        ownerGeneration: owner.registryGeneration,
+                        epoch: epoch,
                         switchedHost: previous == verified.hostID ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
                     )
                 }
@@ -401,7 +414,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             } catch DirectHermesError.secureStorageChanged {
                 return
             } catch {
-                guard self.isCurrent(owner), self.activeManagedOpenID == openID else { return }
+                guard stillActive() else { return }
                 if BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(error) {
                     BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
                         hostID: registry.selectedHostID,
@@ -412,7 +425,9 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
                         knownRunID: nil,
                         knownTaskID: nil,
                         fallbackPreview: nil,
-                        unavailableReason: "This notification's details could not be loaded from your computer."
+                        unavailableReason: "This notification's details could not be loaded from your computer.",
+                        ownerGeneration: owner.registryGeneration,
+                        epoch: epoch
                     )
                 } else {
                     registry.notificationSetupError = "This scheduled task alert couldn't be verified right now. Check your connection and try again."
@@ -420,6 +435,8 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             }
             return
         }
+        // Any non-scheduled managed notification cancels any in-flight scheduled alert verification.
+        BighelpExternalSessionOpenCenter.shared.cancelPendingScheduledOpen()
         // Straight to the chat: the alert names its computer (its grant), agent and chat, and the
         // phone already has that chat saved. Asking the host first took seconds and failed whenever
         // the app reconnected meanwhile.

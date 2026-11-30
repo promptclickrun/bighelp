@@ -151,9 +151,39 @@ struct ScheduledAlertLinkTests {
         #expect(olderRoute.runID == "cron_a1b2c3d4e5f6_20261020_070000")
         #expect(newerRoute.runID == "cron_a1b2c3d4e5f6_20261021_070000")
         #expect(olderRoute.taskID == "a1b2c3d4e5f6")
-        #expect(olderRoute.originChatSessionID == chat.id)
+        // Unauthenticated push-envelope `sessionReference` is ignored after host verification.
+        #expect(olderRoute.originChatSessionID == nil)
         #expect(olderRoute.fallbackPreview == "Oct 20 weather summary")
         #expect(olderRoute.showsTaskLink)
+    }
+
+    @Test func verifiedEventIgnoresSpoofedPushSessionReference() {
+        let verifiedDetail = BighelpManagedEventDetail(
+            eventId: "grant-1:spoof",
+            eventType: "scheduled.completed",
+            profile: "juniper",
+            sessionId: "local-opaque-run-id",
+            turnId: "cron-turn-9",
+            occurredAt: 1_761_030_000,
+            agent: .init(id: "juniper", name: "Juniper", avatarSha256: String(repeating: "a", count: 64)),
+            content: .init(kind: "scheduled", text: "Verified run output")
+        )
+        let spoofedJobLink = reference("juniper", "scheduled.job.0f0f0f0f0f0f")
+        let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: verifiedDetail,
+            eventType: "scheduled.completed",
+            profileIDHint: "juniper",
+            sessionReference: spoofedJobLink,
+            records: [chat],
+            tasks: tasks
+        )
+        guard case .runResult(let route) = destination else {
+            Issue.record("Expected runResult route")
+            return
+        }
+        #expect(route.runID == "local-opaque-run-id")
+        #expect(route.taskID == nil)
+        #expect(route.originChatSessionID == nil)
     }
 
     @Test func deliveryNotificationStillOpensItsChat() {
@@ -256,30 +286,40 @@ struct ScheduledAlertLinkTests {
             in: shorterOnly
         ) == nil)
 
-        // When both tasks exist, only "brief_daily" has a valid timestamp suffix.
+        // Shorter "brief" also cannot steal a deleted numeric-suffix task's run or an arbitrary "run-..." suffix.
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_2026_1744876800",
+            profileID: "juniper",
+            in: shorterOnly
+        ) == nil)
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_run-1",
+            profileID: "juniper",
+            in: shorterOnly
+        ) == nil)
+
+        // When both tasks exist, only "brief_daily" or "brief_2026" has a valid Hermes timestamp suffix.
         let distinctSuffixes: [ScheduledTask] = [
             .fixture(id: "brief", agentID: "juniper", name: "Brief"),
             .fixture(id: "brief_daily", agentID: "juniper", name: "Daily brief"),
+            .fixture(id: "brief_2026", agentID: "juniper", name: "Brief 2026"),
         ]
         #expect(BighelpScheduledAlertLinks.task(
             forCronRunID: "cron_brief_daily_1744876800",
             profileID: "juniper",
             in: distinctSuffixes
         )?.id == "brief_daily")
-
-        // Truly ambiguous numeric-segment overlap returns nil instead of guessing.
-        let numericOverlap: [ScheduledTask] = [
-            .fixture(id: "brief", agentID: "juniper", name: "Brief"),
-            .fixture(id: "brief_2026", agentID: "juniper", name: "Brief 2026"),
-        ]
         #expect(BighelpScheduledAlertLinks.task(
             forCronRunID: "cron_brief_2026_1744876800",
             profileID: "juniper",
-            in: numericOverlap
-        ) == nil)
+            in: distinctSuffixes
+        )?.id == "brief_2026")
     }
 
     @Test func classifiesOnlyExplicitMissingEventPluginErrorsAsUnavailable() {
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "notification_event_unknown")
+        ))
         #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
             DirectHostNotificationError.rejected(status: 410, code: "gone")
         ))
@@ -289,7 +329,13 @@ struct ScheduledAlertLinkTests {
         #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
             DirectHostNotificationError.rejected(status: 404, code: "event_expired")
         ))
-        // Inactive or missing enrollment 404 is NOT an expired/deleted scheduled run.
+        // Inactive grant / revoked credentials on HTTP 410 or enrollment 404 are NOT expired/deleted runs.
+        #expect(!BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 410, code: "notification_grant_inactive")
+        ))
+        #expect(!BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 410, code: "notification_credentials_revoked")
+        ))
         #expect(!BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
             DirectHostNotificationError.rejected(status: 404, code: "enrollment_not_found")
         ))

@@ -29,9 +29,10 @@ extension RootShellView {
         openPrepared(destination)
     }
 
-    /// Cancels any in-flight scheduled-task notification open so a competing navigation,
-    /// host/account change, or foreground exit cannot be overwritten by a stale result.
+    /// Cancels any in-flight scheduled-task notification verification or navigation so a competing
+    /// navigation, host/account change, or foreground exit cannot be overwritten by a stale result.
     func cancelPendingScheduledAlertOpen() {
+        BighelpExternalSessionOpenCenter.shared.cancelPendingScheduledOpen()
         scheduledAlertOpenTask?.cancel()
         scheduledAlertOpenTask = nil
         scheduledAlertOpenToken = nil
@@ -54,8 +55,18 @@ extension RootShellView {
         knownTaskID: String?,
         fallbackPreview: String?,
         unavailableReason: String?,
-        verifiedDetail preverifiedDetail: BighelpManagedEventDetail? = nil
+        verifiedDetail preverifiedDetail: BighelpManagedEventDetail? = nil,
+        ownerGeneration: UUID? = nil,
+        epoch: UUID? = nil
     ) {
+        if let ownerGeneration, hostRegistry?.generation != ownerGeneration {
+            _ = BighelpExternalSessionOpenCenter.shared.consume(open)
+            return
+        }
+        if let epoch, BighelpExternalSessionOpenCenter.shared.scheduledOpenEpoch != epoch {
+            _ = BighelpExternalSessionOpenCenter.shared.consume(open)
+            return
+        }
         if open.switchedHost != nil, let hostID, hostRegistry?.selectedHostID != hostID {
             _ = BighelpExternalSessionOpenCenter.shared.consume(open)
             return
@@ -68,16 +79,18 @@ extension RootShellView {
         }
         guard acceptsIncomingLinks, BighelpExternalSessionOpenCenter.shared.consume(open) else { return }
 
-        cancelPendingScheduledAlertOpen()
+        scheduledAlertOpenTask?.cancel()
+        scheduledAlertOpenTask = nil
         let openToken = UUID()
         scheduledAlertOpenToken = openToken
         let expectedHostID = hostID ?? hostRegistry?.selectedHostID
-        let expectedHostGeneration = hostRegistry?.generation
+        let expectedHostGeneration = ownerGeneration ?? hostRegistry?.generation
         let expectedOwner = currentWorkspaceOwner
 
         @MainActor func isStillCurrent() -> Bool {
             !Task.isCancelled
                 && scheduledAlertOpenToken == openToken
+                && (epoch == nil || BighelpExternalSessionOpenCenter.shared.scheduledOpenEpoch == epoch)
                 && acceptsIncomingLinks
                 && (scenePhase == .active || usesDemoFixtures)
                 && (expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID)

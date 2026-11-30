@@ -310,14 +310,84 @@ struct ScheduledTaskRunResultTests {
         #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == nil)
         #expect(store.runResultLoadState(runID: "cron_job-1_100", agentID: "finance") == .idle)
     }
+
+    @Test func storeEvictsCachedScriptRunsOnDeniedRunListRefreshAndOverlappingDenial() async {
+        let client = RunResultStubClient()
+        let task = ScheduledTask.fixture(id: "job-1", agentID: "finance", name: "Script job")
+        let scriptRun = ScheduledTaskRun(
+            id: "cron_output:job-1:1744876800",
+            agentID: "finance",
+            title: "Script run",
+            preview: "Sensitive script output",
+            startedAt: Date(timeIntervalSince1970: 1_744_876_800),
+            lastActiveAt: Date(timeIntervalSince1970: 1_744_876_801),
+            endedAt: Date(timeIntervalSince1970: 1_744_876_801),
+            isActive: false,
+            isArchived: false,
+            model: nil,
+            messageCount: 1,
+            toolCallCount: 0
+        )
+        client.tasks = [task]
+        client.runsResult = .success([scriptRun])
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+        await store.load()
+        await store.loadRuns(id: task.id, agentID: task.agentID)
+        await store.loadRunResult(runID: scriptRun.id, agentID: "finance", knownRun: scriptRun)
+        #expect(store.runs(for: task).count == 1)
+        #expect(store.runResult(runID: scriptRun.id, agentID: "finance")?.output == "Sensitive script output")
+
+        // Denied run-list refresh evicts both cached runs and cached cron_output results.
+        client.runsResult = .failure(WorkspaceClientError.authenticationRequired)
+        await store.loadRuns(id: task.id, agentID: task.agentID)
+        #expect(store.runs(for: task).isEmpty)
+        #expect(store.runResult(runID: scriptRun.id, agentID: "finance") == nil)
+
+        // Even if a caller still holds a stale knownRun, a failed runsLoadError evicts & marks failed.
+        await store.loadRunResult(
+            runID: scriptRun.id,
+            agentID: "finance",
+            knownRun: scriptRun,
+            runsLoadError: "Access denied"
+        )
+        #expect(store.runResult(runID: scriptRun.id, agentID: "finance") == nil)
+        #expect(store.runResultLoadState(runID: scriptRun.id, agentID: "finance") == .failed("Access denied"))
+    }
+
+    @Test func sharedCancellationEpochCancelsPendingScheduledOpen() {
+        let center = BighelpExternalSessionOpenCenter()
+        let epoch = center.beginScheduledManagedOpen()
+        center.requestScheduledRun(
+            profileID: "juniper",
+            eventID: "evt-1",
+            eventType: "scheduled.completed",
+            epoch: epoch
+        )
+        #expect(center.scheduledOpenEpoch == epoch)
+        #expect(center.pending != nil)
+
+        center.cancelPendingScheduledOpen()
+        #expect(center.scheduledOpenEpoch != epoch)
+        #expect(center.pending == nil)
+
+        // A competing regular open also rotates the scheduled open epoch.
+        let epoch2 = center.beginScheduledManagedOpen()
+        center.request(profileID: "juniper", storedSessionID: "chat-1")
+        #expect(center.scheduledOpenEpoch != epoch2)
+    }
 }
 
 @MainActor
 private final class RunResultStubClient: ScheduledTasksClient {
+    var tasks: [ScheduledTask] = []
     var results: [String: Result<ScheduledTaskRunResult, Error>] = [:]
+    var runsResult: Result<[ScheduledTaskRun], Error> = .success([])
     private(set) var runResultCalls = 0
 
-    func list(agentID: String?) async throws -> [ScheduledTask] { [] }
+    func list(agentID: String?) async throws -> [ScheduledTask] { tasks }
+    func runs(id: String, agentID: String, limit: Int) async throws -> [ScheduledTaskRun] {
+        try runsResult.get()
+    }
     func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
         runResultCalls += 1
         guard let entry = results["\(agentID):\(sessionID)"] else {

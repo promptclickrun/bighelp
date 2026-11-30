@@ -73,7 +73,10 @@ struct ScheduledTaskRunView: View {
     }
 
     private var resolvedTask: ScheduledTask? {
-        if let taskID = result?.taskID ?? route.taskID,
+        if let authoritativeTaskID = result?.taskID {
+            return store.task(id: authoritativeTaskID, agentID: route.agentID)
+        }
+        if let taskID = route.taskID,
            let task = store.task(id: taskID, agentID: route.agentID) {
             return task
         }
@@ -596,29 +599,42 @@ struct ScheduledTaskRunView: View {
     // MARK: - Loading
 
     private func load() async {
-        if store.tasks.isEmpty, case .idle = store.loadState {
-            await store.load()
+        if store.tasks.isEmpty {
+            switch store.loadState {
+            case .idle, .failed:
+                await store.load()
+            case .loading, .loaded:
+                break
+            }
         }
         guard let runID = route.runID, !route.agentID.isEmpty else { return }
         var runsLoadError: String?
         var searchedRunLimit: Int?
-        if runID.hasPrefix("cron_output:"), knownRun == nil {
+        var freshKnownRun: ScheduledTaskRun? = knownRun
+        if runID.hasPrefix("cron_output:") {
             if let task = resolvedTask {
                 let lookupLimit = 100
+                // Always verify script-run availability against a fresh run-list read so a
+                // revoked/denied host cannot be bypassed with stale cached rows.
                 await store.loadRuns(id: task.id, agentID: task.agentID, limit: lookupLimit)
                 if case .failed(let message) = store.runsLoadState(for: task) {
                     runsLoadError = message
-                } else if store.runs(for: task).count >= lookupLimit {
-                    searchedRunLimit = lookupLimit
+                    freshKnownRun = nil
+                } else {
+                    freshKnownRun = knownRun
+                    if freshKnownRun == nil, store.runs(for: task).count >= lookupLimit {
+                        searchedRunLimit = lookupLimit
+                    }
                 }
             } else if case .failed(let message) = store.loadState {
                 runsLoadError = message
+                freshKnownRun = nil
             }
         }
         await store.loadRunResult(
             runID: runID,
             agentID: route.agentID,
-            knownRun: knownRun,
+            knownRun: freshKnownRun,
             runsLoadError: runsLoadError,
             searchedRunLimit: searchedRunLimit
         )

@@ -27,7 +27,9 @@ struct BighelpExternalSessionOpen: Equatable, Sendable {
             knownTaskID: String? = nil,
             fallbackPreview: String? = nil,
             unavailableReason: String? = nil,
-            verifiedDetail: BighelpManagedEventDetail? = nil
+            verifiedDetail: BighelpManagedEventDetail? = nil,
+            ownerGeneration: UUID? = nil,
+            epoch: UUID? = nil
         )
     }
     /// The tap changed the computer in use to reach this chat. `from` is the one it left, nil when
@@ -67,9 +69,27 @@ final class BighelpExternalSessionOpenCenter {
     static let shared = BighelpExternalSessionOpenCenter()
     init() {}
     private(set) var pending: BighelpExternalSessionOpen?
+    /// Shared cancellation epoch spanning managed notification verification and shell navigation.
+    /// Any newer chat/URL open, host/owner change, or foreground exit rotates this epoch so an
+    /// in-flight scheduled alert verification cannot switch hosts or overwrite newer navigation.
+    private(set) var scheduledOpenEpoch = UUID()
+
+    func beginScheduledManagedOpen() -> UUID {
+        let next = UUID()
+        scheduledOpenEpoch = next
+        return next
+    }
+
+    func cancelPendingScheduledOpen() {
+        scheduledOpenEpoch = UUID()
+        if case .scheduledRun = pending?.target {
+            pending = nil
+        }
+    }
 
     func request(hostID: UUID? = nil, profileID: String, storedSessionID: String,
                  switchedHost: BighelpExternalSessionOpen.HostSwitch? = nil) {
+        scheduledOpenEpoch = UUID()
         pending = BighelpExternalSessionOpen(target: .stored(hostID: hostID, profileID: profileID,
                                                             storedSessionID: storedSessionID),
                                              switchedHost: switchedHost)
@@ -77,12 +97,14 @@ final class BighelpExternalSessionOpenCenter {
 
     func request(profileID: String, sessionReference: String, isScheduledRun: Bool = false,
                  switchedHost: BighelpExternalSessionOpen.HostSwitch? = nil) {
+        scheduledOpenEpoch = UUID()
         pending = BighelpExternalSessionOpen(target: .reference(profileID: profileID, sessionReference: sessionReference,
                                                                isScheduledRun: isScheduledRun),
                                              switchedHost: switchedHost)
     }
 
     func request(catalogSessionID: String) {
+        scheduledOpenEpoch = UUID()
         pending = BighelpExternalSessionOpen(target: .catalog(sessionID: catalogSessionID))
     }
 
@@ -97,6 +119,8 @@ final class BighelpExternalSessionOpenCenter {
         fallbackPreview: String? = nil,
         unavailableReason: String? = nil,
         verifiedDetail: BighelpManagedEventDetail? = nil,
+        ownerGeneration: UUID? = nil,
+        epoch: UUID? = nil,
         switchedHost: BighelpExternalSessionOpen.HostSwitch? = nil
     ) {
         pending = BighelpExternalSessionOpen(
@@ -110,7 +134,9 @@ final class BighelpExternalSessionOpenCenter {
                 knownTaskID: knownTaskID,
                 fallbackPreview: fallbackPreview,
                 unavailableReason: unavailableReason,
-                verifiedDetail: verifiedDetail
+                verifiedDetail: verifiedDetail,
+                ownerGeneration: ownerGeneration,
+                epoch: epoch
             ),
             switchedHost: switchedHost
         )

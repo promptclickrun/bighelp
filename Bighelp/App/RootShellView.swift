@@ -1341,7 +1341,7 @@ struct RootShellView: View {
             openNotifiedChat(open, profileID: profileID, reference: reference, isScheduledRun: isScheduledRun)
         case .scheduledRun(let hostID, let profileID, let eventID, let eventType, let sessionReference,
                            let knownRunID, let knownTaskID, let fallbackPreview, let unavailableReason,
-                           let verifiedDetail):
+                           let verifiedDetail, let ownerGeneration, let epoch):
             openNotifiedScheduledRun(
                 open,
                 hostID: hostID,
@@ -1353,7 +1353,9 @@ struct RootShellView: View {
                 knownTaskID: knownTaskID,
                 fallbackPreview: fallbackPreview,
                 unavailableReason: unavailableReason,
-                verifiedDetail: verifiedDetail
+                verifiedDetail: verifiedDetail,
+                ownerGeneration: ownerGeneration,
+                epoch: epoch
             )
         case .stored(let hostID, let profileID, let storedSessionID):
             cancelPendingScheduledAlertOpen()

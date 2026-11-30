@@ -106,6 +106,13 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         let pageLimit = 100
         var offset = 0
         var resolvedHistorySessionID: String?
+        var allowedSessionIDs: Set<String> = [id]
+        if let detailID = detail["id"]?.string, !detailID.isEmpty {
+            allowedSessionIDs.insert(detailID)
+        }
+        if let parentSessionID = detail["parent_session_id"]?.string, !parentSessionID.isEmpty {
+            allowedSessionIDs.insert(parentSessionID)
+        }
         var allRows: [DirectHermesHistoryRow] = []
         var seenRowIDs = Set<Int>()
         var aggregateBytes = 0
@@ -133,8 +140,20 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                 }
             } else {
                 // Hermes may resolve a compacted session ID to its successor on the first history
-                // page; adopt the validated returned session ID for subsequent pages.
+                // page; adopt the validated returned session ID for subsequent pages while keeping
+                // the original requested ID and any declared lineage IDs allowed for pre-compaction
+                // ancestor rows returned with `include_compacted: true`.
                 resolvedHistorySessionID = stored
+                allowedSessionIDs.insert(stored)
+                for key in ["lineage", "session_ids", "compacted_session_ids"] {
+                    if let entries = response[key]?.array {
+                        for entry in entries {
+                            if let ancestor = try? DirectHermesSessionValidation.string(entry) {
+                                allowedSessionIDs.insert(ancestor)
+                            }
+                        }
+                    }
+                }
             }
             if let returnedProfile = response["profile"] {
                 guard let returnedProfile = returnedProfile.string,
@@ -151,7 +170,7 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                   pagination["returned"]?.integer == values.count else {
                 throw WorkspaceClientError.invalidResponse
             }
-            let pageRows = try values.map { try DirectHermesHistoryRow($0, sessionID: stored) }
+            let pageRows = try values.map { try DirectHermesHistoryRow($0, allowedSessionIDs: allowedSessionIDs) }
             for row in pageRows {
                 guard seenRowIDs.insert(row.id).inserted else {
                     throw WorkspaceClientError.invalidResponse

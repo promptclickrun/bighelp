@@ -91,6 +91,21 @@ extension BighelpCardEnvelope {
         }
     }
 
+    /// What a card says out loud: its own spoken summary when it has one, else the title and body
+    /// it draws. Read when a reply is spoken, so a card is heard as a card, never as its payload.
+    var spokenText: String {
+        switch self {
+        case .card(let card):
+            let summary = card.spokenSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            return summary.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : summary
+        case .legacy(let card):
+            return [card.title, card.subtitle ?? ""]
+                .map { MarkdownDocument($0).visiblePlainText.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ". ")
+        }
+    }
+
     var component: GenerativeUIComponent? {
         guard case .legacy(let card) = self else { return nil }
         return card.component

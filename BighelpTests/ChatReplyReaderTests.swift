@@ -203,6 +203,154 @@ struct ChatReplyReaderTests {
         #expect(system2.spoken.isEmpty, "Stopping while host synthesis fails must not fall back to system speech")
     }
 
+    /// A card is read by its own words. Its payload is code, and a person hearing a reply should
+    /// hear the reply.
+    @Test func aCardIsReadByItsSpokenSummaryNotItsCode() async throws {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let card = try #require(BighelpCardDemoFixtures.documents.first)
+        let json = String(decoding: try JSONEncoder().encode(card), as: UTF8.self)
+        let text = "Here's the plan.\n\n```loopdy-card\n\(json)\n```\n\nWant changes?"
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+        #expect(ChatCardMessageProjection(source: text, role: .assistant).cardIDs.count == 1,
+                "the fixture card did not decode, so this would prove nothing")
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        let spoken = try #require(voice.spoken.first)
+        #expect(spoken.contains(card.spokenSummary), "spoken: \(spoken)")
+        #expect(!spoken.contains("schema"), "the card's code was read aloud")
+        #expect(spoken.hasPrefix("Here's the plan."), "spoken: \(spoken)")
+        #expect(spoken.hasSuffix("Want changes?"), "spoken: \(spoken)")
+    }
+
+    /// A fenced block is for the eye; read out, it is line noise.
+    @Test func aFencedBlockIsNotReadAloud() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let text = "Run this:\n\n```bash\nexit 1\n```\n\nThen it works."
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Run this:\n\nThen it works."])
+    }
+
+    /// Tilde fences and longer backtick fences (including example card JSON nested inside them)
+    /// must also be dropped before speech.
+    @Test func tildeAndLongerBacktickFencesAreNotReadAloud() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let cardExample = """
+        ```loopdy-card
+        {"schema":"loopdy.generative_ui","version":1,"component":"summary","title":"Fixture","body":"Hidden"}
+        ```
+        """
+        let text = """
+        First:
+
+        ~~~bash
+        exit 1
+        ~~~
+
+        Example:
+
+        ````text
+        \(cardExample)
+        ````
+
+        And tilde card:
+
+        ~~~text
+        \(cardExample)
+        ~~~
+
+        Done.
+        """
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["First:\n\nExample:\n\nAnd tilde card:\n\nDone."])
+    }
+
+    /// An unclosed fenced block still renders as fallback text, but is omitted from speech.
+    @Test func anUnclosedFencedBlockIsNotReadAloud() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let text = "Try this:\n\n```swift\nlet secret = 1"
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Try this:"])
+    }
+
+    /// A card closed with a longer backtick fence still closes cleanly without swallowing prose.
+    @Test func aCardClosedWithFourBackticksPreservesFollowingProse() async throws {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let card = try #require(BighelpCardDemoFixtures.documents.first)
+        let json = String(decoding: try JSONEncoder().encode(card), as: UTF8.self)
+        let text = "Intro.\n\n```loopdy-card\n\(json)\n````\n\nFollow-up."
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        let spoken = try #require(voice.spoken.first)
+        #expect(spoken.contains(card.spokenSummary))
+        #expect(spoken.hasPrefix("Intro."))
+        #expect(spoken.hasSuffix("Follow-up."))
+    }
+
+    /// A card with a whitespace-only spoken summary falls back to its title rather than going silent.
+    @Test func aCardWithWhitespaceOnlySpokenSummaryFallsBackToItsTitle() async throws {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let cardJSON = """
+        {
+          "schema":"loopdy.card",
+          "version":1,
+          "title":"Weekend Forecast",
+          "spoken_summary":"   \\n\\t  ",
+          "data_sources":[],
+          "root":"root",
+          "elements":{"root":{"type":"card","props":{"title":"Weekend Forecast"},"children":[]}},
+          "content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "card_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "origin":"live",
+          "created_at":"2026-09-02T12:00:00Z"
+        }
+        """
+        let text = "Here's the outlook.\n\n```loopdy-card\n\(cardJSON)\n```\n\nNeed anything else?"
+        #expect(ChatCardMessageProjection(source: text, role: .assistant).cardIDs.count == 1,
+                "the card did not decode, so this would prove nothing")
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Here's the outlook.\n\nWeekend Forecast\n\nNeed anything else?"])
+    }
+
+    /// A table is read across each row, not as pipes.
+    @Test func aTableIsReadAsRows() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        let text = "| Item | Cost |\n| --- | --- |\n| Plumber | 120 |"
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { voice }
+        reader.update(reply: reply("r1", text), isTurnActive: false, isOn: false, rate: 1) { voice }
+
+        reader.toggleSpeaking(reply("r1", text), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Item, Cost. Plumber, 120"])
+    }
+
     private func reply(_ id: String, _ text: String) -> ChatReplyReader.Reply {
         ChatReplyReader.Reply(id: id, text: text)
     }

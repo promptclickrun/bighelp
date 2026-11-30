@@ -120,27 +120,22 @@ struct ChatCardMessageProjection: Equatable, Sendable {
                 index += 1
                 // A card shown inside an ordinary code example is not a card
                 // instruction. Consume the outer Markdown fence as one block.
-                if indentation <= 3, let marker = trimmed.first, marker == "`" || marker == "~" {
-                    let fenceLength = trimmed.prefix(while: { $0 == marker }).count
-                    if fenceLength >= 3 {
-                        while index < lines.count {
-                            let candidate = lines[index]
-                            markdownLines.append(candidate)
-                            index += 1
-                            let closing = candidate.drop(while: { $0 == " " })
-                            let count = closing.prefix(while: { $0 == marker }).count
-                            if candidate.count - closing.count <= 3, count >= fenceLength,
-                               closing.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty { break }
-                        }
+                if let fence = MarkdownCodeFence.opening(line) {
+                    while index < lines.count {
+                        let candidate = lines[index]
+                        markdownLines.append(candidate)
+                        index += 1
+                        if fence.isClosing(candidate) { break }
                     }
                 }
                 continue
             }
 
             var closingIndex: Int?
+            let cardFence = MarkdownCodeFence(marker: "`", length: 3, language: Self.fenceLanguage)
             var cursor = index + 1
             while cursor < lines.count {
-                if lines[cursor].trimmingCharacters(in: .whitespaces) == "```" {
+                if cardFence.isClosing(lines[cursor]) {
                     closingIndex = cursor
                     break
                 }
@@ -175,5 +170,53 @@ struct ChatCardMessageProjection: Equatable, Sendable {
         if cardIsComing { projected.append(.pendingCard(.generic)) }
         segments = projected.isEmpty ? Self.segments(for: MarkdownDocument(lines.joined(separator: "\n"))) : projected
         cardIDs = identities
+    }
+}
+
+extension ChatCardMessageProjection {
+    /// What a reply says when it is read aloud: its words, a table read as rows, and each card by
+    /// its own title. A card's payload is never read out, and neither is a fenced block — a person
+    /// hearing a reply should hear the reply, not its Markdown. Auto TTS and the chat's Speak
+    /// button both read this, so a card sounds the same whichever asked for it.
+    var spokenText: String {
+        segments.compactMap { segment -> String? in
+            let spoken: String
+            switch segment {
+            case .markdown(let document):
+                let words = document.blocks.filter { block in
+                    switch block {
+                    case .code:
+                        return false
+                    case .paragraph(let markdown):
+                        let firstLine = markdown.prefix { $0 != "\n" }
+                        return MarkdownCodeFence.opening(String(firstLine)) == nil
+                    default:
+                        return true
+                    }
+                }
+                spoken = MarkdownDocument(blocks: words).visiblePlainText
+            case .table(let table):
+                spoken = Self.spokenTable(table)
+            case .card(let envelope):
+                spoken = envelope.spokenText
+            case .rule, .pendingCard, .unavailableCard:
+                return nil
+            }
+            let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        .joined(separator: "\n\n")
+    }
+
+    /// A table read across each row, then down: "Item, Cost. Plumber, 120."
+    private static func spokenTable(_ table: MarkdownTable) -> String {
+        ([table.header] + table.rows)
+            .map { row in
+                row.map { MarkdownDocument($0).visiblePlainText }
+                    .joined(separator: ", ")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: ". ")
     }
 }

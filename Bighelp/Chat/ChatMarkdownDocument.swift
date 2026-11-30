@@ -65,6 +65,33 @@ enum MarkdownTaskItem {
     static func marker(done: Bool) -> String { done ? "☑" : "☐" }
 }
 
+/// CommonMark fenced code delimiter: up to 3 leading spaces and 3+ identical `` ` `` or `~`
+/// characters. Shared by `MarkdownDocument` and `ChatCardMessageProjection` so both agree on
+/// where fenced code starts and ends.
+struct MarkdownCodeFence: Equatable, Sendable {
+    let marker: Character
+    let length: Int
+    let language: String?
+
+    static func opening(_ line: String) -> MarkdownCodeFence? {
+        let trimmed = line.drop(while: { $0 == " " })
+        guard line.count - trimmed.count <= 3,
+              let marker = trimmed.first, marker == "`" || marker == "~" else { return nil }
+        let length = trimmed.prefix(while: { $0 == marker }).count
+        guard length >= 3 else { return nil }
+        let info = String(trimmed.dropFirst(length)).trimmingCharacters(in: .whitespaces)
+        if marker == "`", info.contains("`") { return nil }
+        return MarkdownCodeFence(marker: marker, length: length, language: info.isEmpty ? nil : info)
+    }
+
+    func isClosing(_ line: String) -> Bool {
+        let trimmed = line.drop(while: { $0 == " " })
+        guard line.count - trimmed.count <= 3 else { return false }
+        let count = trimmed.prefix(while: { $0 == marker }).count
+        return count >= length && trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty
+    }
+}
+
 struct MarkdownDocument: Equatable, Sendable {
     let blocks: [MarkdownBlock]
 
@@ -109,19 +136,17 @@ struct MarkdownDocument: Equatable, Sendable {
                 index += 1
                 continue
             }
-            if trimmed.hasPrefix("```") {
+            if let fence = MarkdownCodeFence.opening(line) {
                 flushParagraph()
-                let languageValue = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 var codeLines: [String] = []
                 var cursor = index + 1
-                while cursor < lines.count,
-                      !lines[cursor].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                while cursor < lines.count, !fence.isClosing(lines[cursor]) {
                     codeLines.append(lines[cursor])
                     cursor += 1
                 }
                 if cursor < lines.count {
                     result.append(.code(
-                        language: languageValue.isEmpty ? nil : languageValue,
+                        language: fence.language,
                         text: codeLines.joined(separator: "\n")
                     ))
                     index = cursor + 1

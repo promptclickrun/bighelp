@@ -73,6 +73,36 @@ struct MarkdownDocumentTests {
         #expect(document.visiblePlainText.isEmpty)
     }
 
+    @Test func fencedCodeSupportsTildeAndLongerBacktickFences() {
+        let source = """
+        Before.
+
+        ````text
+        ```loopdy-card
+        {"schema":"loopdy.card"}
+        ```
+        ````
+
+        ~~~bash
+        echo "hi"
+        ~~~
+
+        ````foo````
+
+        After.
+        """
+
+        let document = MarkdownDocument(source)
+
+        #expect(document.blocks == [
+            .paragraph(markdown: "Before."),
+            .code(language: "text", text: "```loopdy-card\n{\"schema\":\"loopdy.card\"}\n```"),
+            .code(language: "bash", text: "echo \"hi\""),
+            .paragraph(markdown: "````foo````"),
+            .paragraph(markdown: "After.")
+        ])
+    }
+
     @Test func bubbleInteractionReusesTheAlreadyParsedDocument() {
         let document = MarkdownDocument("Use **Bighelp** and [settings](https://loopdy.app).")
         let interaction = ChatBubbleInteraction(document: document, canFork: true)

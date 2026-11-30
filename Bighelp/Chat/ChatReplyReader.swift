@@ -100,7 +100,8 @@ final class ChatReplyReader {
 
     private func read(_ text: String, with output: any VoiceSpeechOutput, rate: Float) {
         stop()
-        let spoken = MarkdownDocument(text).visiblePlainText
+        // Cards and code are for the eye; spokenText keeps what a person would say out loud.
+        let spoken = ChatCardMessageProjection(source: text, role: .assistant).spokenText
         guard !spoken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         self.output = output
         isReading = true

@@ -1,5 +1,9 @@
+import AVFoundation
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 protocol LiveVoiceAudioPeer: AnyObject {
@@ -121,11 +125,18 @@ final class LiveVoiceModel {
     @ObservationIgnored private let client: LiveVoiceControlClient
     @ObservationIgnored private let makePeer: @MainActor () -> any LiveVoiceAudioPeer
     @ObservationIgnored private let holdHostConnection: @MainActor () -> (@MainActor () -> Void)
+    typealias CloseBackgroundTaskStarter = @MainActor (@escaping @MainActor () -> Void) -> @MainActor () -> Void
+
+    @ObservationIgnored private let isOtherAudioPlaying: @MainActor () -> Bool
+    @ObservationIgnored private let interruptionRetryDelay: Duration
+    @ObservationIgnored private let maxOtherAudioChecks: Int
+    @ObservationIgnored private let beginCloseBackgroundTask: CloseBackgroundTaskStarter
     @ObservationIgnored private var peer: (any LiveVoiceAudioPeer)?
     @ObservationIgnored private var releaseHostConnection: (@MainActor () -> Void)?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
     @ObservationIgnored private var closingTask: Task<Void, Never>?
+    @ObservationIgnored private var reconcileTask: Task<Void, Never>?
     /// Observed twin of `closingTask`: Start re-enables the moment host
     /// cleanup settles, so a failed call can be retried on the same screen.
     private(set) var isClosing = false
@@ -133,6 +144,7 @@ final class LiveVoiceModel {
     @ObservationIgnored private var voiceID: String?
     @ObservationIgnored private var providerStarted = false
     @ObservationIgnored private var nativeConnected = false
+    @ObservationIgnored private var audioInterrupted = false
     @ObservationIgnored private var answerApplied = false
     @ObservationIgnored private var offerSubmitted = false
     @ObservationIgnored private var jobsRevision: UInt64 = 0
@@ -150,7 +162,13 @@ final class LiveVoiceModel {
         makePeer: @escaping @MainActor () -> any LiveVoiceAudioPeer = { BighelpRealtimeAudioPeer() },
         holdHostConnection: @escaping @MainActor () -> (@MainActor () -> Void) = {
             BighelpShortcutService.holdHostConnection()
-        }
+        },
+        isOtherAudioPlaying: @escaping @MainActor () -> Bool = {
+            AVAudioSession.sharedInstance().isOtherAudioPlaying
+        },
+        interruptionRetryDelay: Duration = .milliseconds(1500),
+        maxOtherAudioChecks: Int = 15,
+        beginCloseBackgroundTask: @escaping CloseBackgroundTaskStarter = LiveVoiceModel.defaultBeginCloseBackgroundTask
     ) {
         self.agentName = agentName
         self.provider = provider
@@ -160,6 +178,10 @@ final class LiveVoiceModel {
         owner = client.owner
         self.makePeer = makePeer
         self.holdHostConnection = holdHostConnection
+        self.isOtherAudioPlaying = isOtherAudioPlaying
+        self.interruptionRetryDelay = interruptionRetryDelay
+        self.maxOtherAudioChecks = max(1, maxOtherAudioChecks)
+        self.beginCloseBackgroundTask = beginCloseBackgroundTask
     }
 
     var isCallOpen: Bool { [.preparing, .connecting, .live, .interrupted].contains(phase) }
@@ -313,15 +335,84 @@ final class LiveVoiceModel {
     }
 
     func resumeAudio() {
-        guard phase == .interrupted, client.hasCurrentOwner else { return }
+        guard (audioInterrupted || phase == .interrupted), client.hasCurrentOwner else { return }
+        reconcileTask?.cancel()
+        reconcileTask = nil
         do {
             try peer?.resumeAudio()
             // Route loss may have muted the native track. Restore only this
             // explicitly chosen microphone state, never an automatic unmute.
+            audioInterrupted = false
             peer?.setMuted(isMuted)
             phase = .connecting
             reconcileReadiness()
-        } catch { errorMessage = Self.safeMessage(error, provider: provider) }
+        } catch {
+            errorMessage = Self.safeMessage(error, provider: provider)
+            scheduleInterruptionRecovery()
+        }
+    }
+
+    /// Reconciles an interrupted call when returning to the foreground.
+    /// iOS does not guarantee an interruption-ended notification if another app
+    /// took audio and the user manually switched back.
+    func reconcileForeground() {
+        guard isCallOpen, (audioInterrupted || phase == .interrupted), client.hasCurrentOwner else { return }
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        if !isOtherAudioPlaying(), attemptResumeAudio() { return }
+        scheduleInterruptionRecovery()
+    }
+
+    /// Schedules bounded automatic recovery whenever audio is interrupted,
+    /// covering both foreground route failures and interruptions whose `.ended`
+    /// notification never arrives (including after another app stops playing).
+    private func scheduleInterruptionRecovery() {
+        guard isCallOpen, (audioInterrupted || phase == .interrupted), client.hasCurrentOwner else { return }
+        reconcileTask?.cancel()
+        let token = generation
+        let delay = interruptionRetryDelay
+        let maxOtherAudioWait = maxOtherAudioChecks
+        reconcileTask = Task { @MainActor [weak self] in
+            var otherAudioPolls = 0
+            var resumeFailures = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, self.generation == token,
+                      self.isCallOpen, (self.audioInterrupted || self.phase == .interrupted) else { return }
+                if self.isOtherAudioPlaying() {
+                    otherAudioPolls += 1
+                    if otherAudioPolls < maxOtherAudioWait {
+                        continue
+                    }
+                    self.reconcileTask = nil
+                    self.end()
+                    return
+                }
+                if self.attemptResumeAudio() {
+                    self.reconcileTask = nil
+                    return
+                }
+                resumeFailures += 1
+                if resumeFailures >= 2 {
+                    self.reconcileTask = nil
+                    self.end()
+                    return
+                }
+            }
+        }
+    }
+
+    private func attemptResumeAudio() -> Bool {
+        do {
+            try peer?.resumeAudio()
+            audioInterrupted = false
+            peer?.setMuted(isMuted)
+            phase = .connecting
+            reconcileReadiness()
+            return true
+        } catch {
+            return false
+        }
     }
 
     func interruptSpeech() async {
@@ -485,8 +576,14 @@ final class LiveVoiceModel {
         }
         peer.onInterruption = { [weak self] interrupted in
             guard let self, self.generation == token, self.isCallOpen else { return }
-            if interrupted { self.phase = .interrupted }
-            else if self.phase == .interrupted, self.nativeConnected {
+            if interrupted {
+                self.audioInterrupted = true
+                self.phase = .interrupted
+                self.scheduleInterruptionRecovery()
+            } else if self.audioInterrupted || self.phase == .interrupted {
+                self.reconcileTask?.cancel()
+                self.reconcileTask = nil
+                self.audioInterrupted = false
                 // Restore only the user's explicit mute choice after interruption or route loss.
                 self.peer?.setMuted(self.isMuted)
                 self.phase = .connecting
@@ -500,7 +597,12 @@ final class LiveVoiceModel {
     }
 
     private func reconcileReadiness() {
-        guard isCallOpen, phase != .interrupted else { return }
+        guard isCallOpen else { return }
+        if audioInterrupted {
+            if nativeConnected { phase = .interrupted }
+            return
+        }
+        guard phase != .interrupted else { return }
         if providerStarted && nativeConnected && answerApplied && media.audioDeviceRunning { phase = .live }
     }
 
@@ -562,6 +664,9 @@ final class LiveVoiceModel {
         startTask = nil
         monitorTask?.cancel()
         monitorTask = nil
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        audioInterrupted = false
         peer?.onConnectionState = nil
         peer?.onAudioRoute = nil
         peer?.onInterruption = nil
@@ -587,22 +692,82 @@ final class LiveVoiceModel {
         if let id { requestClose(id) }
     }
 
+    @MainActor
+    static func defaultBeginCloseBackgroundTask(onExpire: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        #if canImport(UIKit)
+        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+        let finish: @MainActor () -> Void = {
+            guard bgTaskID != .invalid else { return }
+            let taskID = bgTaskID
+            bgTaskID = .invalid
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "bighelp.voice.live.close") {
+            let expire: @Sendable () -> Void = {
+                MainActor.assumeIsolated {
+                    onExpire()
+                    finish()
+                }
+            }
+            if Thread.isMainThread {
+                expire()
+            } else {
+                DispatchQueue.main.sync(execute: expire)
+            }
+        }
+        return finish
+        #else
+        return {}
+        #endif
+    }
+
     private func requestClose(_ id: String) {
         guard client.hasCurrentOwner else { return }
         cleanupMessage = String(localized: "Audio stopped on this device. Confirming computer cleanup…")
         isClosing = true
-        closingTask = Task { @MainActor [weak self, client] in
+        // Hold the host connection and a bounded UIKit background task until
+        // `voice.live.close` finishes so ending a long background call after
+        // BighelpBackgroundGrace expires still delivers cleanup cleanly.
+        var releaseCloseHold: (() -> Void)? = holdHostConnection()
+        let releaseHoldOnce: @MainActor () -> Void = {
+            guard let release = releaseCloseHold else { return }
+            releaseCloseHold = nil
+            release()
+        }
+        var finishBackgroundTask: (@MainActor () -> Void)?
+        let finishBackgroundTaskOnce: @MainActor () -> Void = {
+            guard let finish = finishBackgroundTask else { return }
+            finishBackgroundTask = nil
+            finish()
+        }
+        let closeTask = Task { @MainActor [weak self, client] in
             defer {
-                self?.closingTask = nil
-                self?.isClosing = false
+                releaseHoldOnce()
+                finishBackgroundTaskOnce()
+                if let self, self.voiceID == id {
+                    self.closingTask = nil
+                    self.isClosing = false
+                }
             }
             do {
                 try await client.close(voiceID: id)
-                guard let self, self.voiceID == id, client.hasCurrentOwner else { return }
+                guard !Task.isCancelled, let self, self.voiceID == id, client.hasCurrentOwner else { return }
                 self.cleanupMessage = String(localized: "Computer acknowledged closing voice. Accepted tasks continue independently.")
             } catch {
                 guard let self, self.voiceID == id, client.hasCurrentOwner else { return }
                 self.cleanupMessage = String(localized: "Audio stopped on this device. Computer cleanup is unconfirmed; tasks were not cancelled.")
+            }
+        }
+        closingTask = closeTask
+        finishBackgroundTask = beginCloseBackgroundTask { [weak self, client] in
+            closeTask.cancel()
+            releaseHoldOnce()
+            if let self, self.voiceID == id {
+                if client.hasCurrentOwner {
+                    self.cleanupMessage = String(localized: "Audio stopped on this device. Computer cleanup is unconfirmed; tasks were not cancelled.")
+                }
+                self.closingTask = nil
+                self.isClosing = false
             }
         }
     }

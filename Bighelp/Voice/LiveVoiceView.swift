@@ -4,6 +4,7 @@ import SwiftUI
 /// the explicit media lifecycle and the two local audio mute controls.
 struct LiveVoiceView: View {
     @State private var model: LiveVoiceModel
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let agentID: String?
     let agentImageURL: URL?
@@ -123,6 +124,9 @@ struct LiveVoiceView: View {
         // Locking the phone or backgrounding Bighelp keeps the live call running like a phone call;
         // only dismissing the screen (onDisappear) or tapping End/Close ends it.
         .task { if model.phase == .idle { model.start() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.reconcileForeground() }
+        }
         .onDisappear { model.end() }
         // Contain, so the controls keep their own identifiers.
         .accessibilityElement(children: .contain)

@@ -52,6 +52,16 @@ struct BighelpAudioRecoveryState: Equatable, Sendable {
         isInterrupted = false
         return true
     }
+
+    /// Reconciles an interrupted session when returning to the foreground even if
+    /// iOS never delivered an interruption-ended notification.
+    mutating func foregroundResume(hasValidInputRoute: Bool) -> Bool {
+        guard hasValidInputRoute, isInterrupted else { return false }
+        systemInterruptionEnded = true
+        systemResumeAllowed = true
+        isInterrupted = false
+        return true
+    }
 }
 
 /// The default route preference is reapplied when WebRTC starts or changes its
@@ -323,22 +333,31 @@ final class BighelpRealtimeAudioPeer: NSObject {
         }
     }
 
-    /// Explicitly resumes microphone capture after a system pause or route loss.
+    /// Explicitly resumes microphone capture after a system pause or route loss,
+    /// including foreground reconciliation when iOS never sent an interruption-ended callback.
     func resumeAudio() throws {
         guard !closed, resources.hasAudioLease, captureEnabled else { throw Failure.closed }
-        guard recoveryState.explicitResume(hasValidInputRoute: hasValidInputRoute()) else {
+        let priorState = recoveryState
+        guard recoveryState.foregroundResume(hasValidInputRoute: hasValidInputRoute()) else {
             throw Failure.audioUnavailable
         }
-        // The route may have dropped while the call was backgrounded: ensure the session
-        // is active before re-enabling capture.
-        let audio = RTCAudioSession.sharedInstance()
-        audio.lockForConfiguration()
-        try? audio.setActive(true)
-        audio.unlockForConfiguration()
-        audio.isAudioEnabled = true
+        do {
+            try reactivateAudioIfNeeded()
+        } catch {
+            recoveryState = priorState
+            applyCaptureState()
+            RTCAudioSession.sharedInstance().isAudioEnabled = false
+            throw Failure.audioUnavailable
+        }
         applyCaptureState()
         try? reapplySpeakerOutputIfNeeded()
         onInterruption?(false)
+    }
+
+    private func reactivateAudioIfNeeded() throws {
+        guard captureEnabled else { return }
+        try resources.reactivateAudioSession()
+        RTCAudioSession.sharedInstance().isAudioEnabled = true
     }
 
     func statistics() async throws -> MediaStatistics {
@@ -576,11 +595,15 @@ extension BighelpRealtimeAudioPeer: RTCPeerConnectionDelegate, RTCAudioSessionDe
         let resumed = recoveryState.endInterruption(
             shouldResume: shouldResume, hasValidInputRoute: hasValidInputRoute())
         if resumed {
-            let audio = RTCAudioSession.sharedInstance()
-            audio.lockForConfiguration()
-            try? audio.setActive(true)
-            audio.unlockForConfiguration()
-            audio.isAudioEnabled = true
+            do {
+                try reactivateAudioIfNeeded()
+            } catch {
+                recoveryState.routeLost()
+                applyCaptureState()
+                RTCAudioSession.sharedInstance().isAudioEnabled = false
+                publish(.failed)
+                return
+            }
             applyCaptureState()
             try? reapplySpeakerOutputIfNeeded()
             onInterruption?(false)
@@ -599,22 +622,30 @@ extension BighelpRealtimeAudioPeer: RTCPeerConnectionDelegate, RTCAudioSessionDe
             if !recoveryState.routeBecameAvailable(hasValidInputRoute: hasValidInputRoute()) {
                 onInterruption?(true)
             } else {
-                let audio = RTCAudioSession.sharedInstance()
-                audio.lockForConfiguration()
-                try? audio.setActive(true)
-                audio.unlockForConfiguration()
-                audio.isAudioEnabled = true
+                do {
+                    try reactivateAudioIfNeeded()
+                } catch {
+                    recoveryState.routeLost()
+                    applyCaptureState()
+                    RTCAudioSession.sharedInstance().isAudioEnabled = false
+                    onInterruption?(true)
+                    return
+                }
                 applyCaptureState()
                 try? reapplySpeakerOutputIfNeeded()
                 onInterruption?(false)
             }
         } else if recoveryState.routeBecameAvailable(
             hasValidInputRoute: hasValidInputRoute()) {
-            let audio = RTCAudioSession.sharedInstance()
-            audio.lockForConfiguration()
-            try? audio.setActive(true)
-            audio.unlockForConfiguration()
-            audio.isAudioEnabled = true
+            do {
+                try reactivateAudioIfNeeded()
+            } catch {
+                recoveryState.routeLost()
+                applyCaptureState()
+                RTCAudioSession.sharedInstance().isAudioEnabled = false
+                onInterruption?(true)
+                return
+            }
             applyCaptureState()
             try? reapplySpeakerOutputIfNeeded()
             onInterruption?(false)
@@ -650,22 +681,61 @@ extension BighelpRealtimeAudioPeer: RTCPeerConnectionDelegate, RTCAudioSessionDe
 /// Accessed by the main-actor peer, then exclusively by its final release.
 /// A non-actor resource box guarantees native teardown even if the screen owner
 /// is released without calling close. WebRTC's configuration lock protects audio.
-private final class LiveVoicePeerResources: @unchecked Sendable {
+protocol LiveVoiceRTCAudioSessionDriver: AnyObject, Sendable {
+    var useManualAudio: Bool { get set }
+    var isAudioEnabled: Bool { get set }
+    var isActive: Bool { get }
+    func lockForConfiguration()
+    func unlockForConfiguration()
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                     options: AVAudioSession.CategoryOptions) throws
+    func setRTCActive(_ active: Bool) throws
+    func setAVSessionActive(_ active: Bool) throws
+    func removeDelegate(_ delegate: any RTCAudioSessionDelegate)
+}
+
+private final class SystemLiveVoiceRTCAudioSessionDriver: LiveVoiceRTCAudioSessionDriver, @unchecked Sendable {
+    var useManualAudio: Bool {
+        get { RTCAudioSession.sharedInstance().useManualAudio }
+        set { RTCAudioSession.sharedInstance().useManualAudio = newValue }
+    }
+    var isAudioEnabled: Bool {
+        get { RTCAudioSession.sharedInstance().isAudioEnabled }
+        set { RTCAudioSession.sharedInstance().isAudioEnabled = newValue }
+    }
+    var isActive: Bool { RTCAudioSession.sharedInstance().isActive }
+    func lockForConfiguration() { RTCAudioSession.sharedInstance().lockForConfiguration() }
+    func unlockForConfiguration() { RTCAudioSession.sharedInstance().unlockForConfiguration() }
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                     options: AVAudioSession.CategoryOptions) throws {
+        try RTCAudioSession.sharedInstance().setCategory(category, mode: mode, options: options)
+    }
+    func setRTCActive(_ active: Bool) throws { try RTCAudioSession.sharedInstance().setActive(active) }
+    func setAVSessionActive(_ active: Bool) throws { try RTCAudioSession.sharedInstance().session.setActive(active) }
+    func removeDelegate(_ delegate: any RTCAudioSessionDelegate) { RTCAudioSession.sharedInstance().remove(delegate) }
+}
+
+final class LiveVoicePeerResources: @unchecked Sendable {
     private final class AudioOwnership: @unchecked Sendable {
         let lock = NSLock()
         var owner: UUID?
     }
     private static let ownership = AudioOwnership()
     private let id = UUID()
+    private let audioDriver: any LiveVoiceRTCAudioSessionDriver
     var factory: RTCPeerConnectionFactory?
     var connection: RTCPeerConnection?
     var track: RTCAudioTrack?
     weak var audioDelegate: (any RTCAudioSessionDelegate)?
     private(set) var hasAudioLease = false
     private var sessionLease: VoiceAudioSessionLiveCallLease?
-    private var activated = false
+    private(set) var activationCount = 0
     private var previousManual = false
     private var previousEnabled = false
+
+    init(audioDriver: any LiveVoiceRTCAudioSessionDriver = SystemLiveVoiceRTCAudioSessionDriver()) {
+        self.audioDriver = audioDriver
+    }
 
     func acquireAudio(captureEnabled: Bool, coordinator: VoiceAudioSessionCoordinator) throws {
         Self.ownership.lock.lock()
@@ -674,7 +744,7 @@ private final class LiveVoicePeerResources: @unchecked Sendable {
               let lease = try? coordinator.holdForLiveCall() else {
             throw BighelpRealtimeAudioPeer.Failure.busy
         }
-        let audio = RTCAudioSession.sharedInstance()
+        let audio = audioDriver
         audio.lockForConfiguration()
         defer { audio.unlockForConfiguration() }
         previousManual = audio.useManualAudio
@@ -688,8 +758,8 @@ private final class LiveVoicePeerResources: @unchecked Sendable {
                 // Echo cancellation is WebRTC's own and stays on.
                 try audio.setCategory(.playAndRecord, mode: SystemVoiceAudioSession.liveCallMode,
                                       options: SystemVoiceAudioSession.liveCallOptions)
-                try audio.setActive(true)
-                activated = true
+                try audio.setRTCActive(true)
+                activationCount += 1
             }
         } catch {
             audio.isAudioEnabled = previousEnabled
@@ -705,6 +775,21 @@ private final class LiveVoicePeerResources: @unchecked Sendable {
         audio.isAudioEnabled = captureEnabled
     }
 
+    func reactivateAudioSession() throws {
+        guard hasAudioLease else { return }
+        let audio = audioDriver
+        audio.lockForConfiguration()
+        defer { audio.unlockForConfiguration() }
+        if !audio.isActive {
+            try audio.setRTCActive(true)
+            activationCount += 1
+        } else {
+            // RTCAudioSession already holds an active ref; reactivate the underlying
+            // AVAudioSession after an interruption without leaking activationCount.
+            try audio.setAVSessionActive(true)
+        }
+    }
+
     func close() {
         track?.isEnabled = false
         connection?.delegate = nil
@@ -714,8 +799,8 @@ private final class LiveVoicePeerResources: @unchecked Sendable {
         factory = nil
         guard hasAudioLease else { return }
         hasAudioLease = false
-        let audio = RTCAudioSession.sharedInstance()
-        if let audioDelegate { audio.remove(audioDelegate) }
+        let audio = audioDriver
+        if let audioDelegate { audio.removeDelegate(audioDelegate) }
         audioDelegate = nil
         Self.ownership.lock.lock()
         defer { Self.ownership.lock.unlock() }
@@ -723,8 +808,10 @@ private final class LiveVoicePeerResources: @unchecked Sendable {
         audio.lockForConfiguration()
         defer { audio.unlockForConfiguration() }
         audio.isAudioEnabled = false
-        if activated { try? audio.setActive(false) }
-        activated = false
+        while activationCount > 0 {
+            try? audio.setRTCActive(false)
+            activationCount -= 1
+        }
         audio.isAudioEnabled = previousEnabled
         audio.useManualAudio = previousManual
         sessionLease?.release()

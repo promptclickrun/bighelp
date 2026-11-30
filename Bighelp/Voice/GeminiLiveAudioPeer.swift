@@ -1,6 +1,51 @@
 import AVFoundation
 import Foundation
 
+/// Pure lifecycle state for Gemini Live interruption and configuration-change
+/// recovery, keeping engine restarts out of active system interruptions.
+struct GeminiLiveInterruptionState: Equatable, Sendable {
+    private(set) var isSystemInterrupted = false
+    private(set) var needsEngineRebuild = false
+
+    mutating func beginInterruption() {
+        isSystemInterrupted = true
+    }
+
+    /// Returns whether the engine taps must be rebuilt when resuming.
+    mutating func endInterruption(shouldResume: Bool) -> Bool {
+        isSystemInterrupted = false
+        guard shouldResume else {
+            needsEngineRebuild = false
+            return false
+        }
+        let rebuild = needsEngineRebuild
+        needsEngineRebuild = false
+        return rebuild
+    }
+
+    /// Configuration changes during an active interruption (phone call, Siri)
+    /// wait until the interruption ends instead of fighting for the session.
+    mutating func deferConfigurationChangeIfInterrupted() -> Bool {
+        guard isSystemInterrupted else { return false }
+        needsEngineRebuild = true
+        return true
+    }
+
+    mutating func noteEngineRebuildNeeded() {
+        needsEngineRebuild = true
+    }
+
+    mutating func clearPendingRebuild() {
+        needsEngineRebuild = false
+    }
+
+    mutating func consumePendingRebuild() -> Bool {
+        let rebuild = needsEngineRebuild
+        needsEngineRebuild = false
+        return rebuild
+    }
+}
+
 /// Full Duplex on Gemini Live: the phone's own WebSocket to Gemini, opened with the plugin's single-use
 /// token, and one voice-processing audio engine. Voice processing cancels the agent's voice from the
 /// microphone without muting it, so the person can talk over the agent and it stops.
@@ -43,6 +88,7 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
     /// Gemini set the session up (`setupComplete`).
     private var ready = false
     private var closed = false
+    private var interruptionState = GeminiLiveInterruptionState()
 
     init(sessionCoordinator: VoiceAudioSessionCoordinator = .shared) {
         self.sessionCoordinator = sessionCoordinator
@@ -192,16 +238,33 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
     }
 
     func resumeAudio() throws {
+        let wasInterrupted = interruptionState.isSystemInterrupted
+        let rebuildEngine = interruptionState.endInterruption(shouldResume: true)
+        do {
+            try resumeAudio(rebuildEngine: rebuildEngine)
+        } catch {
+            if wasInterrupted { interruptionState.beginInterruption() }
+            if rebuildEngine { interruptionState.noteEngineRebuildNeeded() }
+            throw error
+        }
+    }
+
+    private func resumeAudio(rebuildEngine: Bool) throws {
         guard !closed, hold.isHeld else { throw BighelpRealtimeAudioPeer.Failure.closed }
-        guard !engine.isRunning else { return }
+        guard !engine.isRunning || rebuildEngine else { return }
         do {
             try SystemVoiceAudioSession().setActive(true)
             diagnostics.playerStopping()
             try Self.restart(player) {
-                try engine.start()
-                player.play()
+                if rebuildEngine {
+                    try startEngine()
+                } else {
+                    try engine.start()
+                    player.play()
+                }
             }
         } catch {
+            if rebuildEngine { interruptionState.noteEngineRebuildNeeded() }
             throw BighelpRealtimeAudioPeer.Failure.audioUnavailable
         }
         playbackEndsAt = Date()
@@ -325,10 +388,14 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
     }
 
     /// AirPods, a car or a sample-rate change stop the engine and change the input's format.
-    private func restartAfterConfigurationChange() {
+    func handleConfigurationChange() {
         guard !closed, hold.isHeld else { return }
         diagnostics.count { $0.configurationChanges += 1 }
         diagnostics.event("configuration change: engine \(engine.isRunning ? "running" : "stopped"), player \(player.isPlaying ? "playing" : "stopped")")
+        if interruptionState.deferConfigurationChangeIfInterrupted() {
+            diagnostics.event("configuration change deferred while interrupted")
+            return
+        }
         do {
             try SystemVoiceAudioSession().setActive(true)
             diagnostics.playerStopping()
@@ -338,12 +405,14 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
             publish(.failed)
             return
         }
+        interruptionState.clearPendingRebuild()
         diagnostics.count { $0.engineRestarts += 1 }
         diagnostics.event("engine restarted: player \(player.isPlaying ? "playing" : "stopped")")
         // What was scheduled went with the stopped player.
         playbackEndsAt = Date()
         uplink.agentPlays(until: playbackEndsAt)
         try? reapplySpeakerOutputIfNeeded()
+        onInterruption?(false)
     }
 
     private func stopAudio() {
@@ -479,24 +548,12 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
             let options = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt)
                 .map(AVAudioSession.InterruptionOptions.init(rawValue:)) ?? []
             MainActor.assumeIsolated {
-                guard let self, !self.closed, let type else { return }
+                guard let self, let type else { return }
                 switch type {
                 case .began:
-                    self.diagnostics.count { $0.interruptions += 1 }
-                    self.diagnostics.event("interruption began")
-                    self.onInterruption?(true)
+                    self.handleInterruptionBegan()
                 case .ended:
-                    let shouldResume = options.contains(.shouldResume)
-                    self.diagnostics.event("interruption ended (resume=\(shouldResume))")
-                    guard shouldResume else {
-                        self.onInterruptionEndedWithoutResume?()
-                        return
-                    }
-                    do { try self.resumeAudio() } catch {
-                        self.publish(.failed)
-                        return
-                    }
-                    self.onInterruption?(false)
+                    self.handleInterruptionEnded(shouldResume: options.contains(.shouldResume))
                 @unknown default:
                     break
                 }
@@ -504,28 +561,72 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
         })
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.restartAfterConfigurationChange() }
+            MainActor.assumeIsolated { self?.handleConfigurationChange() }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
                                             queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                 .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-            MainActor.assumeIsolated {
-                guard let self, !self.closed, self.hold.isHeld else { return }
-                self.diagnostics.count { $0.routeChanges += 1 }
-                let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-                    .map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }
-                self.diagnostics.event("route change (\(Self.name(reason))): out \(outputs.joined(separator: "+"))")
-                try? self.reapplySpeakerOutputIfNeeded()
-                if reason == .oldDeviceUnavailable, !self.engine.isRunning {
-                    try? self.resumeAudio()
-                }
-            }
+            MainActor.assumeIsolated { self?.handleRouteChange(reason: reason) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
                                             queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.diagnostics.event("media services were reset") }
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                self.diagnostics.event("media services were reset")
+                self.publish(.failed)
+            }
         })
+    }
+
+    func handleInterruptionBegan() {
+        guard !closed else { return }
+        interruptionState.beginInterruption()
+        diagnostics.count { $0.interruptions += 1 }
+        diagnostics.event("interruption began")
+        onInterruption?(true)
+    }
+
+    func handleInterruptionEnded(shouldResume: Bool) {
+        guard !closed else { return }
+        let rebuildEngine = interruptionState.endInterruption(shouldResume: shouldResume)
+        diagnostics.event("interruption ended (resume=\(shouldResume))")
+        guard shouldResume else {
+            onInterruptionEndedWithoutResume?()
+            return
+        }
+        do { try resumeAudio(rebuildEngine: rebuildEngine) } catch {
+            publish(.failed)
+            return
+        }
+        onInterruption?(false)
+    }
+
+    func handleRouteChange(reason: AVAudioSession.RouteChangeReason?) {
+        guard !closed, hold.isHeld else { return }
+        diagnostics.count { $0.routeChanges += 1 }
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+            .map { $0.portType.rawValue.replacingOccurrences(of: "AVAudioSessionPort", with: "") }
+        diagnostics.event("route change (\(Self.name(reason))): out \(outputs.joined(separator: "+"))")
+        guard !interruptionState.isSystemInterrupted else { return }
+        try? reapplySpeakerOutputIfNeeded()
+        if reason == .oldDeviceUnavailable, !engine.isRunning {
+            do {
+                try resumeAudio()
+                onInterruption?(false)
+            } catch {
+                interruptionState.noteEngineRebuildNeeded()
+                onInterruption?(true)
+            }
+        } else if reason == .newDeviceAvailable, !engine.isRunning {
+            do {
+                try resumeAudio()
+                onInterruption?(false)
+            } catch {
+                interruptionState.noteEngineRebuildNeeded()
+                onInterruption?(true)
+            }
+        }
     }
 
     private static func name(_ reason: AVAudioSession.RouteChangeReason?) -> String {

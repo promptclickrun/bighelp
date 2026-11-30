@@ -632,16 +632,58 @@ struct BighelpAppComposition {
             appState?.openNeedsYou()
         }
         #if DEBUG
-        // A tapped scheduled task alert that names a sample job ("job") or one that's gone ("gone"),
-        // handed over the way a real tap is (BighelpManagedNotificationComposition).
+        // A tapped scheduled task alert handed over the way a real managed alert is
+        // (`BighelpManagedNotificationComposition`), covering a specific run ("job"/"run"),
+        // an older run ("older-run"), a pruned run ("missing-run"), or a removed task ("gone").
         if usesFixtures, let index = arguments.firstIndex(of: "-test-scheduled-alert-tap"),
            arguments.indices.contains(index + 1) {
-            let job = arguments[index + 1] == "job" ? "task-finance-brief" : "removed-job"
-            BighelpExternalSessionOpenCenter.shared.request(
-                profileID: "finance",
-                sessionReference: ManagedNotificationValidation.sessionReference(
-                    profile: "finance", session: BighelpScheduledAlertLinks.jobPrefix + job),
-                isScheduledRun: true)
+            let mode = arguments[index + 1]
+            switch mode {
+            case "job", "run":
+                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                    profileID: "finance",
+                    eventID: nil,
+                    eventType: "scheduled.completed",
+                    sessionReference: ManagedNotificationValidation.sessionReference(
+                        profile: "finance", session: BighelpScheduledAlertLinks.jobPrefix + "task-finance-brief"),
+                    knownRunID: ScheduledTasksFixtureClient.latestFinanceRunID,
+                    knownTaskID: "task-finance-brief",
+                    fallbackPreview: "S&P 500 futures +0.4%, 10Y yield 4.21%, two earnings watch items."
+                )
+            case "older-run":
+                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                    profileID: "finance",
+                    eventID: nil,
+                    eventType: "scheduled.completed",
+                    sessionReference: ManagedNotificationValidation.sessionReference(
+                        profile: "finance", session: BighelpScheduledAlertLinks.jobPrefix + "task-finance-brief"),
+                    knownRunID: ScheduledTasksFixtureClient.olderFinanceRunID,
+                    knownTaskID: "task-finance-brief",
+                    fallbackPreview: "S&P 500 closed flat (-0.1%), CPI print came in at 2.8% YoY."
+                )
+            case "missing-run":
+                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                    profileID: "finance",
+                    eventID: nil,
+                    eventType: "scheduled.completed",
+                    sessionReference: ManagedNotificationValidation.sessionReference(
+                        profile: "finance", session: BighelpScheduledAlertLinks.jobPrefix + "task-finance-brief"),
+                    knownRunID: "cron_task-finance-brief_pruned",
+                    knownTaskID: "task-finance-brief",
+                    fallbackPreview: "Archived brief summary: Treasury yields edged lower."
+                )
+            default:
+                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                    profileID: "finance",
+                    eventID: nil,
+                    eventType: "scheduled.completed",
+                    sessionReference: ManagedNotificationValidation.sessionReference(
+                        profile: "finance", session: BighelpScheduledAlertLinks.jobPrefix + "removed-job"),
+                    knownRunID: nil,
+                    knownTaskID: nil,
+                    unavailableReason: "This notification's specific run is no longer available on your computer."
+                )
+            }
         }
         #endif
         #if DEBUG

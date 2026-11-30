@@ -349,6 +349,274 @@ struct DirectHermesScheduledTasksClientTests {
         ])]
     }
 
+    @Test func runResultReadsSessionDetailAndHistoryWithoutTriggeringRun() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "source": .string("cron"),
+            "title": .string("Morning brief"),
+            "model": .string("claude-sonnet-4"),
+            "status": .string("completed"),
+            "started_at": .number(1_744_876_800),
+            "ended_at": .number(1_744_876_825),
+            "is_active": .boolean(false),
+        ])]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object(["id": .integer(1), "session_id": .string("cron_job-1_1744876800"), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
+                .object(["id": .integer(2), "session_id": .string("cron_job-1_1744876800"), "role": .string("assistant"), "content": .string("## Daily Summary\n\nAll checks passed."), "timestamp": .number(1_744_876_825)]),
+            ]),
+            "pagination": .object(["offset": .integer(0), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(2)]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.output == "## Daily Summary\n\nAll checks passed.")
+        #expect(result.prompt == "Summarize the day.")
+        #expect(result.status == .completed)
+        #expect(transport.calls.map(\.operation) == [.sessionDetail, .sessionHistory])
+        #expect(!transport.calls.contains(where: { $0.operation == .scheduledTaskRun || $0.operation == .sessionResume }))
+    }
+
+    @Test func runResultAdoptsCompactionSuccessorSessionIDAcrossHistoryPages() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "source": .string("cron"),
+            "status": .string("completed"),
+            "started_at": .number(1_744_876_800),
+            "ended_at": .number(1_744_876_825),
+            "is_active": .boolean(false),
+        ])]
+        transport.responses[.sessionHistory] = [
+            .success([
+                "session_id": .string("cron_job-1_1744876800_compacted"),
+                "profile": .string("research"),
+                "messages": .array([
+                    .object(["id": .integer(1), "session_id": .string("cron_job-1_1744876800_compacted"), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
+                ]),
+                "pagination": .object(["offset": .integer(0), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(1), "has_more": .boolean(true)]),
+            ]),
+            .success([
+                "session_id": .string("cron_job-1_1744876800_compacted"),
+                "profile": .string("research"),
+                "messages": .array([
+                    .object(["id": .integer(2), "session_id": .string("cron_job-1_1744876800_compacted"), "role": .string("assistant"), "content": .string("Compacted summary ready."), "timestamp": .number(1_744_876_825)]),
+                ]),
+                "pagination": .object(["offset": .integer(1), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(1), "has_more": .boolean(false)]),
+            ]),
+        ]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.output == "Compacted summary ready.")
+        let historyCalls = transport.calls.filter { $0.operation == .sessionHistory }
+        #expect(historyCalls.count == 2)
+        #expect(historyCalls[0].payload["session_id"] == .string("cron_job-1_1744876800"))
+        #expect(historyCalls[1].payload["session_id"] == .string("cron_job-1_1744876800_compacted"))
+    }
+
+    @Test func runResultRequiresSessionsReadCapability() async throws {
+        let transport = try SchedulerPerformer()
+        transport.allowSessionsRead = false
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+        #expect(transport.calls.isEmpty)
+    }
+
+    @Test func http404SessionReadRefusalMapsToNotFoundAndUnavailable() throws {
+        let request = DirectHermesHTTPRequest(path: "/api/sessions/cron_job-1_pruned", method: .get)
+        let url = try #require(URL(string: "https://example.test/api/sessions/cron_job-1_pruned"))
+        let jsonHTTP = try #require(HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        ))
+        let jsonResponse = DirectHermesHTTP.Response(
+            http: jsonHTTP,
+            body: Data(#"{"detail":"Session not found"}"#.utf8)
+        )
+        let refusal = try #require(DirectHermesHTTP.sessionReadNotFound(request, jsonResponse))
+        let mapped = DirectHermesWorkspaceClient.workspaceError(refusal, for: .sessionDetail)
+        guard case WorkspaceClientError.rejected(code: "not_found", message: _) = mapped else {
+            Issue.record("Expected WorkspaceClientError.rejected(code: not_found), got \(mapped)")
+            return
+        }
+
+        // An HTML proxy/gate 404 page is NOT treated as a Hermes pruned-session refusal.
+        let htmlHTTP = try #require(HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/html"]
+        ))
+        let htmlResponse = DirectHermesHTTP.Response(http: htmlHTTP, body: Data("<html>404</html>".utf8))
+        #expect(DirectHermesHTTP.sessionReadNotFound(request, htmlResponse) == nil)
+    }
+
+    @Test func runResultMapsNotFoundToUnavailableError() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.failure(.rejected(code: "not_found"))]
+        await #expect(throws: ScheduledTaskRunLoadError.unavailable) {
+            try await client(transport).runResult(sessionID: "cron_job-1_pruned", agentID: "research")
+        }
+    }
+
+    @Test func runResultAcceptsMultiRotationCompactedParentChainWithoutLineageArray() async throws {
+        let transport = try SchedulerPerformer()
+        // s0 -> s1 -> s2 (two compactions; history response has NO lineage array).
+        transport.responses[.sessionDetail] = [
+            // Initial detail for requested s0
+            .success([
+                "id": .string("cron_job-1_1744876800"),
+                "profile": .string("research"),
+                "title": .string("Multi-compacted brief"),
+                "status": .string("completed"),
+            ]),
+            // Hop 1: detail for s2 -> parent s1
+            .success([
+                "id": .string("cron_job-1_1744876800_c2"),
+                "profile": .string("research"),
+                "parent_session_id": .string("cron_job-1_1744876800_c1"),
+            ]),
+            // Hop 2: detail for s1 -> parent s0
+            .success([
+                "id": .string("cron_job-1_1744876800_c1"),
+                "profile": .string("research"),
+                "parent_session_id": .string("cron_job-1_1744876800"),
+            ]),
+        ]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_c2"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("cron_job-1_1744876800"),
+                    "role": .string("user"),
+                    "content": .string("Run deep audit."),
+                    "timestamp": .number(1_744_876_800),
+                ]),
+                .object([
+                    "id": .integer(2),
+                    "session_id": .string("cron_job-1_1744876800_c1"),
+                    "role": .string("assistant"),
+                    "content": .string("Intermediate findings."),
+                    "timestamp": .number(1_744_876_810),
+                ]),
+                .object([
+                    "id": .integer(3),
+                    "session_id": .string("cron_job-1_1744876800_c2"),
+                    "role": .string("assistant"),
+                    "content": .string("Final compacted result."),
+                    "timestamp": .number(1_744_876_825),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(3),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.prompt == "Run deep audit.")
+        #expect(result.output == "Final compacted result.")
+        #expect(result.messages.count == 3)
+    }
+
+    @Test func runResultAcceptsCompactedAncestorAndSuccessorRowsWhileRejectingForeignSession() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "title": .string("Compacted brief"),
+            "status": .string("completed"),
+        ])]
+        transport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_compacted_2"),
+            "profile": .string("research"),
+            "lineage": .array([.string("cron_job-1_1744876800"), .string("cron_job-1_1744876800_compacted_2")]),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("cron_job-1_1744876800"),
+                    "role": .string("user"),
+                    "content": .string("Run morning check."),
+                    "timestamp": .number(1_744_876_800),
+                ]),
+                .object([
+                    "id": .integer(2),
+                    "session_id": .string("cron_job-1_1744876800_compacted_2"),
+                    "role": .string("assistant"),
+                    "content": .string("Compacted full result."),
+                    "timestamp": .number(1_744_876_820),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(2),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.prompt == "Run morning check.")
+        #expect(result.output == "Compacted full result.")
+
+        // Foreign session rows not in the compacted lineage are still rejected.
+        let foreignTransport = try SchedulerPerformer()
+        foreignTransport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+        ])]
+        foreignTransport.responses[.sessionHistory] = [.success([
+            "session_id": .string("cron_job-1_1744876800_compacted_2"),
+            "profile": .string("research"),
+            "messages": .array([
+                .object([
+                    "id": .integer(1),
+                    "session_id": .string("unrelated_session_999"),
+                    "role": .string("assistant"),
+                    "content": .string("Injected text"),
+                    "timestamp": .number(1_744_876_820),
+                ]),
+            ]),
+            "pagination": .object([
+                "offset": .integer(0),
+                "limit": .integer(100),
+                "order": .string("oldest"),
+                "returned": .integer(1),
+                "has_more": .boolean(false),
+            ]),
+        ])]
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client(foreignTransport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+    }
+
+    @Test func runResultRejectsCrossProfileResponse() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("writing"),
+        ])]
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+    }
+
     private func job(id: String = "job-1", profile: String = "research", enabled: Bool = true, state: String = "scheduled") -> [String: BighelpJSONValue] {
         ["id": .string(id), "profile": .string(profile), "name": .string("Morning brief"),
          "prompt": .string("Summarize the day."), "deliver": .string("local"),
@@ -363,10 +631,16 @@ private final class SchedulerPerformer: WorkspaceOperationPerforming {
     struct Call { let operation: WorkspaceOperation; let payload: [String: BighelpJSONValue] }
     var owner: WorkspaceOwner?
     var allowMutations = true
+    var allowSessionsRead = true
     var replaceOwnerAfterResponse = false
     var capabilities: WorkspaceCapabilities {
-        .init(owner: owner, values: allowMutations
-              ? [.schedulesRead: .available, .schedulesEdit: .available, .schedulesRun: .available] : [:])
+        var values: [WorkspaceCapability: WorkspaceAvailability] = allowMutations
+            ? [.schedulesRead: .available, .schedulesEdit: .available, .schedulesRun: .available]
+            : [:]
+        if allowSessionsRead {
+            values[.sessionsRead] = .available
+        }
+        return .init(owner: owner, values: values)
     }
     var calls: [Call] = []
     var responses: [WorkspaceOperation: [Result<[String: BighelpJSONValue], WorkspaceClientError>]] = [:]

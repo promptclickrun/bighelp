@@ -43,6 +43,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
     }
 
     private(set) var integration: BighelpManagedNotificationIntegration?
+    private var activeManagedOpenID = UUID()
     private(set) var constructionAttemptCount = 0
     private(set) var automaticAttemptCount = 0
     private(set) var rootHookInstallationCount = 0
@@ -368,6 +369,75 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             registry?.notificationSetupError = "This managed notification did not contain a valid event type. No conversation was opened."
             return
         }
+        let openID = UUID()
+        activeManagedOpenID = openID
+        // Scheduled task notifications carry an event ID whose verified event detail names the
+        // exact cron run session (or a `delivery.` chat notification). Verify the event with its
+        // host BEFORE switching `registry.selectedHostID`, bound to a shared cancellation epoch so
+        // competing chat/URL opens, backgrounding, or owner changes cancel both stages cleanly.
+        if BighelpScheduledAlertLinks.isScheduledRun(type) {
+            guard let registry else { return }
+            let epoch = BighelpExternalSessionOpenCenter.shared.beginScheduledManagedOpen()
+            let stillActive: @MainActor () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !Task.isCancelled
+                    && self.isCurrent(owner)
+                    && self.activeManagedOpenID == openID
+                    && BighelpExternalSessionOpenCenter.shared.scheduledOpenEpoch == epoch
+            }
+            do {
+                let verified = try await integration.service.fetchVerifiedEvent(
+                    eventID: open.eventID,
+                    eventType: type,
+                    isCurrent: stillActive
+                )
+                guard stillActive() else { return }
+                let previous = registry.selectedHostID
+                if previous != verified.hostID { registry.select(verified.hostID) }
+                if registry.selectedHostID == verified.hostID {
+                    // Capture the post-switch `registry.generation` so cross-host opens pass
+                    // the generation check in `RootScheduledAlerts`, and drop the unauthenticated
+                    // push-envelope `sessionReference`.
+                    BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                        hostID: verified.hostID,
+                        profileID: verified.profile,
+                        eventID: open.eventID,
+                        eventType: type,
+                        sessionReference: nil,
+                        verifiedDetail: verified.detail,
+                        ownerGeneration: registry.generation,
+                        epoch: epoch,
+                        switchedHost: previous == verified.hostID ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch DirectHermesError.secureStorageChanged {
+                return
+            } catch {
+                guard stillActive() else { return }
+                if BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(error) {
+                    BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                        hostID: registry.selectedHostID,
+                        profileID: nil,
+                        eventID: nil,
+                        eventType: "scheduled.unknown",
+                        sessionReference: nil,
+                        knownRunID: nil,
+                        knownTaskID: nil,
+                        fallbackPreview: nil,
+                        unavailableReason: "This notification's details could not be loaded from your computer.",
+                        ownerGeneration: owner.registryGeneration,
+                        epoch: epoch
+                    )
+                } else {
+                    registry.notificationSetupError = "This scheduled task alert couldn't be verified right now. Check your connection and try again."
+                }
+            }
+            return
+        }
+        // Any non-scheduled managed notification cancels any in-flight scheduled alert verification.
+        BighelpExternalSessionOpenCenter.shared.cancelPendingScheduledOpen()
         // Straight to the chat: the alert names its computer (its grant), agent and chat, and the
         // phone already has that chat saved. Asking the host first took seconds and failed whenever
         // the app reconnected meanwhile.
@@ -378,7 +448,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             if registry.selectedHostID == host.id {
                 BighelpExternalSessionOpenCenter.shared.request(
                     profileID: profile, sessionReference: reference,
-                    isScheduledRun: BighelpScheduledAlertLinks.isScheduledRun(type),
+                    isScheduledRun: false,
                     switchedHost: previous == host.id ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous))
                 return
             }

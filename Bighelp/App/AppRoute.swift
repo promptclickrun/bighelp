@@ -7,6 +7,7 @@ enum AppRoute: Hashable {
     case sessions
     case scheduledTasks
     case scheduledTask(id: String, agentID: String? = nil)
+    case scheduledTaskRun(ScheduledTaskRunRoute)
     case skillsAndTools
     case approval(requestID: String)
     case workspaceSettings

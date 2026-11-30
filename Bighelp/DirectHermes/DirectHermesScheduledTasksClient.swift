@@ -77,6 +77,169 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         return try Self.runs(response, profile: profile, requestedLimit: limit)
     }
 
+    /// Reads one scheduled run's saved session metadata and full message transcript without
+    /// triggering or resuming the session on the host.
+    func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
+        let profile = try DirectHermesCoreRequestScope.profile(agentID)
+        let id = try DirectHermesCoreRequestScope.identifier(sessionID, maximum: 240)
+        try scope.require(.sessionsRead, profile: profile)
+
+        let detail: [String: BighelpJSONValue]
+        do {
+            detail = try await scope.perform(.sessionDetail, [
+                "session_id": .string(id),
+                "profile": .string(profile),
+            ])
+        } catch let error as WorkspaceClientError where Self.isNotFound(error) {
+            throw ScheduledTaskRunLoadError.unavailable
+        }
+        guard let returnedID = detail["id"]?.string, DirectHermesSessionValidation.same(returnedID, id) else {
+            throw WorkspaceClientError.invalidResponse
+        }
+        if let returnedProfile = detail["profile"] {
+            guard let returnedProfile = returnedProfile.string,
+                  DirectHermesSessionValidation.same(returnedProfile, profile) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
+
+        let pageLimit = 100
+        var offset = 0
+        var resolvedHistorySessionID: String?
+        var allowedSessionIDs: Set<String> = [id]
+        if let detailID = detail["id"]?.string, !detailID.isEmpty {
+            allowedSessionIDs.insert(detailID)
+        }
+        if let parentSessionID = detail["parent_session_id"]?.string, !parentSessionID.isEmpty {
+            allowedSessionIDs.insert(parentSessionID)
+        }
+        var allRows: [DirectHermesHistoryRow] = []
+        var seenRowIDs = Set<Int>()
+        var aggregateBytes = 0
+        var reachedEnd = false
+        let encoder = JSONEncoder()
+        while offset < DirectHermesSessionValidation.maximumHistoryRows {
+            let querySessionID = resolvedHistorySessionID ?? id
+            let response: [String: BighelpJSONValue]
+            do {
+                response = try await scope.perform(.sessionHistory, [
+                    "session_id": .string(querySessionID),
+                    "profile": .string(profile),
+                    "limit": .integer(pageLimit),
+                    "offset": .integer(offset),
+                    "order": .string("oldest"),
+                    "include_compacted": .boolean(true),
+                ])
+            } catch let error as WorkspaceClientError where Self.isNotFound(error) {
+                throw ScheduledTaskRunLoadError.unavailable
+            }
+            let stored = try DirectHermesSessionValidation.string(response["session_id"])
+            if let expectedStored = resolvedHistorySessionID {
+                guard DirectHermesSessionValidation.same(stored, expectedStored) else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+            } else {
+                // Hermes may resolve a compacted session ID to its latest descendant on page 0.
+                // Adopt the validated returned session ID for subsequent pages, and if compaction
+                // occurred walk `parent_session_id` (bounded, profile-verified) to collect every
+                // authenticated intermediate ancestor session ID for `include_compacted` rows.
+                resolvedHistorySessionID = stored
+                allowedSessionIDs.insert(stored)
+                for key in ["lineage", "session_ids", "compacted_session_ids"] {
+                    if let entries = response[key]?.array {
+                        for entry in entries {
+                            if let ancestor = try? DirectHermesSessionValidation.string(entry) {
+                                allowedSessionIDs.insert(ancestor)
+                            }
+                        }
+                    }
+                }
+                if !DirectHermesSessionValidation.same(stored, id) {
+                    var cursor = stored
+                    var visited: Set<String> = [cursor]
+                    for _ in 0..<8 {
+                        guard let hop = try? await scope.perform(.sessionDetail, [
+                            "session_id": .string(cursor),
+                            "profile": .string(profile),
+                        ]) else { break }
+                        if let hopProfile = hop["profile"]?.string,
+                           !DirectHermesSessionValidation.same(hopProfile, profile) {
+                            throw WorkspaceClientError.invalidResponse
+                        }
+                        if let hopID = try? DirectHermesSessionValidation.string(hop["id"]) {
+                            allowedSessionIDs.insert(hopID)
+                        }
+                        guard let parent = try? DirectHermesSessionValidation.string(hop["parent_session_id"]),
+                              visited.insert(parent).inserted else {
+                            break
+                        }
+                        allowedSessionIDs.insert(parent)
+                        if DirectHermesSessionValidation.same(parent, id) {
+                            break
+                        }
+                        cursor = parent
+                    }
+                }
+            }
+            if let returnedProfile = response["profile"] {
+                guard let returnedProfile = returnedProfile.string,
+                      DirectHermesSessionValidation.same(returnedProfile, profile) else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+            }
+            let values = response["messages"]?.array ?? response["data"]?.array
+            guard let values, values.count <= pageLimit,
+                  let pagination = response["pagination"]?.object,
+                  pagination["offset"]?.integer == offset,
+                  pagination["limit"]?.integer == pageLimit,
+                  pagination["order"]?.string == "oldest",
+                  pagination["returned"]?.integer == values.count else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            let pageRows = try values.map { try DirectHermesHistoryRow($0, allowedSessionIDs: allowedSessionIDs) }
+            for row in pageRows {
+                guard seenRowIDs.insert(row.id).inserted else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+                aggregateBytes += try encoder.encode(BighelpJSONValue.object(row.raw)).count
+                guard aggregateBytes <= DirectHermesSessionValidation.maximumHistoryBytes else {
+                    throw WorkspaceClientError.capacityExceeded
+                }
+                allRows.append(row)
+                guard allRows.count <= DirectHermesSessionValidation.maximumHistoryRows else {
+                    throw WorkspaceClientError.capacityExceeded
+                }
+            }
+            let hasMore = pagination["has_more"]?.boolean
+            if hasMore == false || (hasMore == nil && pageRows.count < pageLimit) {
+                reachedEnd = true
+                break
+            }
+            if pageRows.isEmpty {
+                guard hasMore != true else { throw WorkspaceClientError.invalidResponse }
+                reachedEnd = true
+                break
+            }
+            offset += pageRows.count
+        }
+        guard reachedEnd else {
+            throw WorkspaceClientError.capacityExceeded
+        }
+        return try ScheduledTaskRunResult.project(
+            sessionID: id,
+            agentID: profile,
+            detail: detail,
+            rows: allRows
+        )
+    }
+
+    private static func isNotFound(_ error: WorkspaceClientError) -> Bool {
+        if case .rejected(let code, _) = error {
+            return code == "not_found"
+        }
+        return false
+    }
+
     func blueprints() async throws -> [ScheduledTaskBlueprint] {
         let response = try await request(.init(
             path: "/api/cron/blueprints",
@@ -336,7 +499,8 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         guard let direct = error as? DirectHermesError else { return WorkspaceClientError.transportUnavailable }
         if direct.outcomeIsUnknown { return WorkspaceClientError.outcomeUnknown }
         switch direct {
-        case .invalidCredentials, .authenticationRequired: return WorkspaceClientError.authenticationRequired
+        case .invalidCredentials, .authenticationRequired, .cloudflareAccessDenied, .invalidAccessCredentials:
+            return WorkspaceClientError.authenticationRequired
         case .rpcRejected(let code, _) where code == -32601: return WorkspaceClientError.unavailable(.unsupportedOperation)
         case .rpcRejected(_, let message): return WorkspaceClientError.rejected(code: nil, message: message)
         case .invalidResponse: return WorkspaceClientError.invalidResponse

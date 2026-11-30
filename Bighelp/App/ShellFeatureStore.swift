@@ -418,7 +418,7 @@ final class ShellFeatureStore {
             chatModels[conversationID].map(PreparedRouteModel.chat)
         case .sessions:
             sessionsModel.map(PreparedRouteModel.sessions)
-        case .scheduledTasks, .scheduledTask:
+        case .scheduledTasks, .scheduledTask, .scheduledTaskRun:
             scheduledTasks.map(PreparedRouteModel.scheduledTasks)
         case .approval(let requestID):
             approvalModels[requestID].map(PreparedRouteModel.approval)
@@ -501,7 +501,7 @@ final class ShellFeatureStore {
             )
             sessionsModel?.unsentDraft = { [weak self] id in self?.unsentDraft(id) }
             return true
-        case .scheduledTasks:
+        case .scheduledTasks, .scheduledTaskRun:
             return scheduledTasks != nil
         case .scheduledTask(let id, let agentID):
             guard let scheduledTasks, scheduledTasks.task(id: id, agentID: agentID) != nil else { return false }

@@ -41,7 +41,7 @@ struct RootShellView: View {
     var fleet: FleetStore? = nil
 
     @Environment(\.bighelpHostRegistry) var hostRegistry
-    @Environment(\.managedNotificationService) private var managedNotifications
+    @Environment(\.managedNotificationService) var managedNotifications
     @State var actionErrorMessage: String?
     /// The tap (a Live Activity, an alert) whose new computer is still connecting; its timer runs once.
     @State private var externalOpenWaitID: UUID?
@@ -55,6 +55,8 @@ struct RootShellView: View {
 
     @State var sessionRestoreRequest: SessionRestoreRequest?
     @State var sessionRestoreTask: Task<Void, Never>?
+    @State var scheduledAlertOpenToken: UUID?
+    @State var scheduledAlertOpenTask: Task<Void, Never>?
     @State var canonicalChatCoordinator = CanonicalChatCoordinator()
     @State var simpleBotsChatOpening = SimpleBotsChatOpening()
     @State var chatDissolve = ChatDissolveTransition()
@@ -250,6 +252,7 @@ struct RootShellView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             connectionKeeper.setActive(phase == .active)
+            if phase != .active { cancelPendingScheduledAlertOpen() }
             if phase == .background { rememberOpenChat() }
             if phase == .background, let store = nativeWorkspaceStore {
                 // Closed only if the app stays away; a Shortcut still running keeps it.
@@ -301,6 +304,7 @@ struct RootShellView: View {
             sessionRestoreTask?.cancel()
             sessionRestoreTask = nil
             sessionRestoreRequest = nil
+            cancelPendingScheduledAlertOpen(preservingSwitchedHost: hostRegistry?.selectedHostID)
         }
         .onChange(of: scenePhase) { _, phase in
             // A quick trip away (the app switcher, a widget, a notification opened) keeps the phone tools,
@@ -1145,6 +1149,7 @@ struct RootShellView: View {
         // The way back from Shortcuts to a phone-tool call: not a screen to open.
         if DeviceToolHandoff.shared.handleCallback(url) { return }
         guard let route = BighelpIncomingURLRoute.parse(url) else { return }
+        cancelPendingScheduledAlertOpen()
         if holdsLinkForItsComputer(url) { return }
         // Opened while the app starts or comes back, a link found no workspace
         // ("host unavailable") or opened its chat under an alert. It waits for
@@ -1327,12 +1332,33 @@ struct RootShellView: View {
     func openExternalSession(_ open: BighelpExternalSessionOpen) {
         switch open.target {
         case .catalog(let sessionID):
+            cancelPendingScheduledAlertOpen()
             guard BighelpExternalSessionOpenCenter.shared.consume(open) else { return }
             handleIncomingURL(BighelpWidgetSnapshot.chatURL(sessionID))
             return
         case .reference(let profileID, let reference, let isScheduledRun):
+            cancelPendingScheduledAlertOpen()
             openNotifiedChat(open, profileID: profileID, reference: reference, isScheduledRun: isScheduledRun)
+        case .scheduledRun(let hostID, let profileID, let eventID, let eventType, let sessionReference,
+                           let knownRunID, let knownTaskID, let fallbackPreview, let unavailableReason,
+                           let verifiedDetail, let ownerGeneration, let epoch):
+            openNotifiedScheduledRun(
+                open,
+                hostID: hostID,
+                profileID: profileID,
+                eventID: eventID,
+                eventType: eventType,
+                sessionReference: sessionReference,
+                knownRunID: knownRunID,
+                knownTaskID: knownTaskID,
+                fallbackPreview: fallbackPreview,
+                unavailableReason: unavailableReason,
+                verifiedDetail: verifiedDetail,
+                ownerGeneration: ownerGeneration,
+                epoch: epoch
+            )
         case .stored(let hostID, let profileID, let storedSessionID):
+            cancelPendingScheduledAlertOpen()
             openStoredChat(open, hostID: hostID, profileID: profileID, storedSessionID: storedSessionID)
         }
     }
@@ -1379,7 +1405,7 @@ struct RootShellView: View {
     /// and "This session could not be prepared" showed over the chat that then opened anyway. A
     /// computer that never answers ends the wait with the usual message and the selection goes
     /// back, as for a tap in the all-hosts view (`returnIfFleetHostDoesNotAnswer`).
-    private func holdsOpenForSwitchedComputer(_ open: BighelpExternalSessionOpen) -> Bool {
+    func holdsOpenForSwitchedComputer(_ open: BighelpExternalSessionOpen) -> Bool {
         guard ExternalOpenHostWait.step(open, hostIsReady: isFleetHostReady, timedOut: false) != .openNow else {
             return false
         }
@@ -1451,7 +1477,7 @@ struct RootShellView: View {
 
     /// Widgets, notifications and Shortcuts open once the host answers: its
     /// workspace is loaded and not suspended or reconnecting.
-    private var acceptsIncomingLinks: Bool {
+    var acceptsIncomingLinks: Bool {
         guard !usesDemoFixtures else { return true }
         guard let hostRegistry, hostRegistry.isWorkspaceReady, hostRegistry.selectedHostID != nil,
               let nativeRuntime else { return false }
@@ -1501,6 +1527,7 @@ struct RootShellView: View {
     }
 
     func openSession(_ session: SessionSummary) {
+        cancelPendingScheduledAlertOpen()
         let route = AppRoute.chat(conversationID: session.id)
         // The island's Reply: this chat's message box takes the keyboard once it shows.
         if ChatReplyRequest.take() { appState.requestReply(in: session.id) }

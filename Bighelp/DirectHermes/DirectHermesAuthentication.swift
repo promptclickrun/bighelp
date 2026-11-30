@@ -547,6 +547,20 @@ final class DirectHermesHTTP {
         return .rpcRejected(code: status, message: HermesRefusalMessage(detail))
     }
 
+    /// Hermes returns 404 JSON (`{"detail": "..."}`) when a read-only session lookup
+    /// (`GET /api/sessions/{id}` or `/messages`) targets a pruned or removed run. Require JSON
+    /// content-type and a non-empty `detail` string so HTML proxy/gate 404 pages keep their
+    /// existing transport error semantics.
+    static func sessionReadNotFound(_ request: DirectHermesHTTPRequest, _ response: Response) -> DirectHermesError? {
+        guard response.http.statusCode == 404, request.method == .get,
+              request.path.hasPrefix("/api/sessions/") else { return nil }
+        let contentType = response.http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        guard contentType.isEmpty || contentType.hasPrefix("application/json"),
+              let detail = (try? response.object())?["detail"]?.string,
+              !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return .rpcRejected(code: 404, message: HermesRefusalMessage(detail))
+    }
+
     /// Hermes refuses a plugin install, update or removal with a 400 whose `detail` says why in words
     /// people can act on ("lantern needs Hermes >=0.23.0; this is 0.22.6. Update Hermes…"), so the
     /// plugin pages show them instead of a generic failure.

@@ -1362,6 +1362,7 @@
 		A171D079DE792AA74DBF8719 /* BighelpApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B91881A6573A7A65075C53EE /* BighelpApp.swift */; };
 		A17C108052065A1B039C549C /* CompanionPhysicsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BB7964381C21043CA68DB0D /* CompanionPhysicsTests.swift */; };
 		A191072B52B60E8BA9F8385A /* TeamCallServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F4E52943EFB57E078B4215E /* TeamCallServices.swift */; };
+		A19F39B89E4329059746C685 /* ScheduledTaskRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CDD775F739A325E925B7602 /* ScheduledTaskRunView.swift */; };
 		A1C4720F9CA1AAB927977006 /* DirectHermesProfileLifecycleClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBF81A312E1F1FE2ABE65A48 /* DirectHermesProfileLifecycleClient.swift */; };
 		A1E6B4A0AD827CDC75DD53F9 /* DeviceAccessCardsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BD1CAE5DCBB420CB2ED2CE7 /* DeviceAccessCardsTests.swift */; };
 		A1EEC8C3CC50F4F46A285D5D /* SimpleBotCreateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E07205449A8A98669AD732C /* SimpleBotCreateView.swift */; };
@@ -1822,6 +1823,7 @@
 		D7BA29803D30454F2F95362B /* PendingShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = D476A29FAFA9F813839D032A /* PendingShareInbox.swift */; };
 		D7BA96EBD6F15DBA02EE7EF0 /* BotScreenService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A7B774C0D35C14AB87E728E /* BotScreenService.swift */; };
 		D7C2C14C0BF7FAFD981CD940 /* BighelpRuntimeConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 171EC4C4FCD5B6442AB8A2E0 /* BighelpRuntimeConfiguration.swift */; };
+		D831A5B44898A9A1B8208692 /* ScheduledTaskRunResult.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01EF480C08D5D57F9EA80C4 /* ScheduledTaskRunResult.swift */; };
 		D84BB67C15B5BB757005EE18 /* BighelpMacUpdateFeedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E3EC9788E1FD4FC0B0D8D9 /* BighelpMacUpdateFeedTests.swift */; };
 		D85D11C72CD2EDBB8B7AC5CB /* HermesUserMessageDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D903B6D24C041C30F119F48 /* HermesUserMessageDisplay.swift */; };
 		D86C6952D7C7EAD07B97E085 /* SimpleBotsSectionsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3F0521B38ABDDC4AA5C2B48 /* SimpleBotsSectionsUITests.swift */; };
@@ -1900,6 +1902,7 @@
 		E12BD9CFFED30397E22AA43D /* BighelpManagedNativeActivityRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BC5220E7150E224E5841D7 /* BighelpManagedNativeActivityRuntime.swift */; };
 		E14BB6A1803F9C5CAA485259 /* ChatAgentTalkRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BB86C8B123D60AAB0F17D91 /* ChatAgentTalkRail.swift */; };
 		E157532EE8C79653F4A880C1 /* rendered-image-drafts.json in Resources */ = {isa = PBXBuildFile; fileRef = F24C29B939F321E6F194CC02 /* rendered-image-drafts.json */; };
+		E174689ABE4564627BA755A8 /* ScheduledTaskRunResultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 991AE401061981A138F9680E /* ScheduledTaskRunResultTests.swift */; };
 		E1807302F0120872B5648935 /* WorkflowCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C48E1229E738D4127EA78BB /* WorkflowCanvasView.swift */; };
 		E1883B0E26D9DBB14D25CEFE /* TeamCallSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 484E53C27068FCF34053CD2F /* TeamCallSpeech.swift */; };
 		E18C53E93E3D38EF910A848A /* UsageExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB65AD325A6BC9301CF2010A /* UsageExport.swift */; };
@@ -2530,6 +2533,7 @@
 		1C8285C25EF405257D9D5A7D /* RetiredChatAppearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RetiredChatAppearance.swift; sourceTree = "<group>"; };
 		1CABEDA0CF0B5BF22DE145DE /* ScriptedVoiceInputLevelSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScriptedVoiceInputLevelSource.swift; sourceTree = "<group>"; };
 		1CCE4C6173E94FB589174BD4 /* ChatMessageExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessageExport.swift; sourceTree = "<group>"; };
+		1CDD775F739A325E925B7602 /* ScheduledTaskRunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskRunView.swift; sourceTree = "<group>"; };
 		1CF64A930FF6C4F681D96FB3 /* ChatNativeMarkdownRendering.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatNativeMarkdownRendering.swift; sourceTree = "<group>"; };
 		1D0756F28F8D83DCD99820C5 /* BighelpActivityRowsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpActivityRowsView.swift; sourceTree = "<group>"; };
 		1D0E07F404C479745F75C96B /* ChatWorkStyleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatWorkStyleTests.swift; sourceTree = "<group>"; };
@@ -3577,6 +3581,7 @@
 		989EA789BD276C9C3F4DBDE3 /* DirectHermesConversationClient+Prompts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DirectHermesConversationClient+Prompts.swift"; sourceTree = "<group>"; };
 		98A0392DC8985D4CD3EA1FBD /* GeneratedMediaAcceptanceFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedMediaAcceptanceFixture.swift; sourceTree = "<group>"; };
 		99134043B0FAE8EB4B53FC51 /* ChatModel+SubagentCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ChatModel+SubagentCanvas.swift"; sourceTree = "<group>"; };
+		991AE401061981A138F9680E /* ScheduledTaskRunResultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskRunResultTests.swift; sourceTree = "<group>"; };
 		995C09E711CCBC8C7E46D975 /* HTMLAppScreenModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLAppScreenModel.swift; sourceTree = "<group>"; };
 		9965BF9A6F80AA4F0C3FEA00 /* AsyncOperationTestGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AsyncOperationTestGate.swift; sourceTree = "<group>"; };
 		997011A9007216A348E31523 /* RootWidgetFeeds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootWidgetFeeds.swift; sourceTree = "<group>"; };
@@ -3747,6 +3752,7 @@
 		AFC226437CC84C778C2073F0 /* BighelpBoardWidgetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpBoardWidgetTests.swift; sourceTree = "<group>"; };
 		AFF9E81A01B04E26DFB54C5C /* CredentialVaultAdd.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialVaultAdd.swift; sourceTree = "<group>"; };
 		AFFC40BDB331AB0165CD9E85 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		B01EF480C08D5D57F9EA80C4 /* ScheduledTaskRunResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskRunResult.swift; sourceTree = "<group>"; };
 		B0476538AF53E4A6601833D9 /* ChatActivityLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatActivityLedger.swift; sourceTree = "<group>"; };
 		B0640E3E2195E13C7537FDEF /* NotificationEventWireModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationEventWireModels.swift; sourceTree = "<group>"; };
 		B0796549895193A983D17B93 /* NativeChatTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatTimeline.swift; sourceTree = "<group>"; };
@@ -6072,6 +6078,7 @@
 				8A8F24F167A10AE4D49D436A /* ScheduledAlertLinkTests.swift */,
 				8A00466FEB95921C98B18EDC /* ScheduledTaskIdentityTests.swift */,
 				112D329592AC95EB7826923E /* ScheduledTaskPresentationTests.swift */,
+				991AE401061981A138F9680E /* ScheduledTaskRunResultTests.swift */,
 				A0003AA20865E5C603817C0C /* ScheduledTasksStoreTests.swift */,
 				EF1723D5FD7AC0CB0201BF60 /* ScheduleRequestBuilderTests.swift */,
 				4CA565F0CEECC8289EB2F045 /* ScratchpadFormattingTests.swift */,
@@ -6501,7 +6508,9 @@
 				81C56021662277890DE4C559 /* ScheduledTaskEditorView.swift */,
 				DC7ACDA5E34F8B893D51A9FE /* ScheduledTaskModels.swift */,
 				AED019851D26CEBCF106055B /* ScheduledTaskRow.swift */,
+				B01EF480C08D5D57F9EA80C4 /* ScheduledTaskRunResult.swift */,
 				26D37D14C7062211930A1BDA /* ScheduledTaskRunsView.swift */,
+				1CDD775F739A325E925B7602 /* ScheduledTaskRunView.swift */,
 				D72B44B8DDD0EC81FB9CA615 /* ScheduledTasksStore.swift */,
 				1977D62C2B1D6F0B5F429E69 /* ScheduledTasksView.swift */,
 				67523907B748CF380DF5E276 /* ScheduleRequestBuilder.swift */,
@@ -9064,6 +9073,8 @@
 				39A3AA0D135710343A243272 /* ScheduledTaskFixtures.swift in Sources */,
 				33945DDE70466A5576AA6722 /* ScheduledTaskModels.swift in Sources */,
 				09C537BB14051F50BEE3E801 /* ScheduledTaskRow.swift in Sources */,
+				D831A5B44898A9A1B8208692 /* ScheduledTaskRunResult.swift in Sources */,
+				A19F39B89E4329059746C685 /* ScheduledTaskRunView.swift in Sources */,
 				23FAC10E1A3C81985B7A6653 /* ScheduledTaskRunsView.swift in Sources */,
 				CC0E8A1A4624BE5BD3E974C1 /* ScheduledTasksStore.swift in Sources */,
 				7CA4FC410BD37D2BBD499618 /* ScheduledTasksView.swift in Sources */,
@@ -9891,6 +9902,7 @@
 				90465D0A9355382A9F4376E5 /* ScheduledAlertLinkTests.swift in Sources */,
 				1178C8CDB388F1FBEC495E76 /* ScheduledTaskIdentityTests.swift in Sources */,
 				8914BDB739867C1BFA10A0C4 /* ScheduledTaskPresentationTests.swift in Sources */,
+				E174689ABE4564627BA755A8 /* ScheduledTaskRunResultTests.swift in Sources */,
 				22A0558EF4834A743DC05A83 /* ScheduledTasksStoreTests.swift in Sources */,
 				F169CBC388CACBBE3FE7EF56 /* ScratchpadFormattingTests.swift in Sources */,
 				996352CB5B489795E880E97E /* ScreenPostureTests.swift in Sources */,

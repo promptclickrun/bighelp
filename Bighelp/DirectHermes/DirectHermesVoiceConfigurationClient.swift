@@ -768,7 +768,8 @@ final class DirectHermesVoiceConfigurationClient {
             path: "/api/audio/tts-lease", method: .post,
             query: [.init(name: "profile", value: profile)],
             body: ["lease": .string(leaseID), "active": .boolean(active)],
-            maximumResponseBytes: 32 * 1_024
+            maximumResponseBytes: 32 * 1_024,
+            timeout: active ? DirectHermesHTTP.longestVoiceRequestSeconds : 20
         ), mutation: true)
         let row = try DirectHermesAdministrationCodec.object(response)
         guard try DirectHermesAdministrationCodec.bool(row["ok"]),
@@ -845,7 +846,8 @@ final class DirectHermesVoiceConfigurationClient {
             path: "/api/audio/speak", method: .post,
             query: [.init(name: "profile", value: profile)],
             body: ["text": .string(normalized)],
-            maximumResponseBytes: DirectHermesHTTP.maximumVoiceSpeechResponseBytes
+            maximumResponseBytes: DirectHermesHTTP.maximumVoiceSpeechResponseBytes,
+            timeout: DirectHermesHTTP.longestVoiceRequestSeconds
         )))
     }
 

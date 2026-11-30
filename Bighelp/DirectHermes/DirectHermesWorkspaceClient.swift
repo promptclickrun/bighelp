@@ -507,15 +507,26 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                               body: ["profile": payload["profile"]!, "config": .object(config)]))
         case .voiceSpeak:
             try fields(payload, allowed: ["profile", "text"], required: ["profile", "text"])
-            return .http(.init(path: "/api/audio/speak", method: .post,
-                              query: try queryItems(["profile": payload["profile"]!]), body: ["text": payload["text"]!]))
+            var request = DirectHermesHTTPRequest(path: "/api/audio/speak", method: .post,
+                                                  query: try queryItems(["profile": payload["profile"]!]),
+                                                  body: ["text": payload["text"]!])
+            // Synthesis is far slower than a request that only moves JSON: a 1,500-character reply
+            // measured 34 seconds on a local Kokoro engine, and the 20-second default made every
+            // long reply time out and fall back to the phone's own voice. Long replies also exceed
+            // the 4 MiB JSON default while staying within the 8 MiB decoded audio ceiling.
+            request.maximumResponseBytes = DirectHermesHTTP.maximumVoiceSpeechResponseBytes
+            request.timeout = DirectHermesHTTP.longestVoiceRequestSeconds
+            return .http(request)
         case .voiceWarm:
             try fields(payload, allowed: ["profile", "lease", "active"], required: ["profile", "lease", "active"])
             var request = DirectHermesHTTPRequest(path: "/api/audio/tts-lease", method: .post,
                                                   query: try queryItems(["profile": payload["profile"]!]),
                                                   body: ["lease": payload["lease"]!, "active": payload["active"]!])
             // A first warm-up can install the voice's package; Hermes desktop waits three minutes.
-            request.timeout = 180
+            // Releasing a lease stays on the ordinary timeout so a stalled release does not delay speech.
+            if payload["active"] == .boolean(true) {
+                request.timeout = DirectHermesHTTP.longestVoiceRequestSeconds
+            }
             return .http(request)
         case .pluginsList:
             try fields(payload, allowed: ["profile", "action"])

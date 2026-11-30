@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import Bighelp
@@ -1086,4 +1087,255 @@ private final class DirectHermesVoiceRPCFixture: DirectHermesRPC {
     }
 
     func disconnect() async {}
+}
+
+/// The phone's own voice is the last resort, so it should be the best eligible one on the device
+/// rather than whichever compact or novelty voice happens to come first.
+@MainActor
+struct SystemSpeechVoiceTests {
+    @Test func voiceSpeakAndWarmRoutesUseVoiceTimeoutAndAudioBudget() throws {
+        let speakRoute = try DirectHermesWorkspaceClient.route(
+            .voiceSpeak,
+            payload: ["profile": .string("default"), "text": .string("A long spoken answer.")]
+        )
+        guard case .http(let speakRequest) = speakRoute else {
+            Issue.record("Expected HTTP route for .voiceSpeak")
+            return
+        }
+        #expect(speakRequest.path == "/api/audio/speak")
+        #expect(speakRequest.method == .post)
+        #expect(speakRequest.timeout == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(speakRequest.maximumResponseBytes == DirectHermesHTTP.maximumVoiceSpeechResponseBytes)
+
+        let warmRoute = try DirectHermesWorkspaceClient.route(
+            .voiceWarm,
+            payload: [
+                "profile": .string("default"),
+                "lease": .string("lease-1"),
+                "active": .boolean(true),
+            ]
+        )
+        guard case .http(let warmRequest) = warmRoute else {
+            Issue.record("Expected HTTP route for .voiceWarm")
+            return
+        }
+        #expect(warmRequest.path == "/api/audio/tts-lease")
+        #expect(warmRequest.method == .post)
+        #expect(warmRequest.timeout == DirectHermesHTTP.longestVoiceRequestSeconds)
+
+        let releaseRoute = try DirectHermesWorkspaceClient.route(
+            .voiceWarm,
+            payload: [
+                "profile": .string("default"),
+                "lease": .string("lease-1"),
+                "active": .boolean(false),
+            ]
+        )
+        guard case .http(let releaseRequest) = releaseRoute else {
+            Issue.record("Expected HTTP route for .voiceWarm release")
+            return
+        }
+        #expect(releaseRequest.path == "/api/audio/tts-lease")
+        #expect(releaseRequest.method == .post)
+        #expect(releaseRequest.timeout == 20)
+    }
+
+    @Test func voiceConfigurationClientUsesLongVoiceTimeoutForSpeakAndLease() async throws {
+        let owner = WorkspaceOwner(
+            authority: try .direct(
+                endpointIdentity: "https://fixture.example.test",
+                providerID: "test",
+                userID: "voice-timeout"
+            ),
+            authenticationGeneration: UUID(),
+            connectionGeneration: UUID()
+        )
+        let lease = DirectHermesTTSLease(purpose: .readAloud)
+        let http = DirectHermesVoiceHTTPFixture()
+        http.responses["/api/audio/tts-lease"] = .object([
+            "ok": .boolean(true),
+            "lease": .string(lease.id),
+            "active": .boolean(true),
+            "action": .string("warmed"),
+            "warmed": .boolean(true),
+        ])
+        http.responses["/api/audio/speak"] = .object([
+            "ok": .boolean(true),
+            "data_url": .string("data:audio/mpeg;base64,\(Data("mp3".utf8).base64EncodedString())"),
+            "mime_type": .string("audio/mpeg"),
+        ])
+        let client = DirectHermesVoiceConfigurationClient(
+            http: http,
+            owner: owner,
+            currentOwner: { owner }
+        )
+        let snapshot = DirectHermesVoiceConfigurationSnapshot(
+            speechToText: .relay(reason: nil),
+            textToSpeech: .relay(reason: nil)
+        )
+        _ = try await client.setTTSLease(profileID: "default", lease: lease, active: true)
+        http.responses["/api/audio/tts-lease"] = .object([
+            "ok": .boolean(true),
+            "lease": .string(lease.id),
+            "active": .boolean(false),
+            "action": .string("released"),
+        ])
+        _ = try await client.setTTSLease(profileID: "default", lease: lease, active: false)
+        _ = try await client.synthesize(profileID: "default", text: "Hello there", configuration: snapshot)
+
+        #expect(http.requests.count == 3)
+        #expect(http.requests[0].path == "/api/audio/tts-lease")
+        #expect(http.requests[0].timeout == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(http.requests[1].path == "/api/audio/tts-lease")
+        #expect(http.requests[1].timeout == 20)
+        #expect(http.requests[2].path == "/api/audio/speak")
+        #expect(http.requests[2].timeout == DirectHermesHTTP.longestVoiceRequestSeconds)
+        #expect(http.requests[2].maximumResponseBytes == DirectHermesHTTP.maximumVoiceSpeechResponseBytes)
+    }
+
+    @Test func voiceSelectorPrefersPremiumThenEnhancedAndSkipsExcludedVoices() {
+        let candidates: [SystemSpeechOutput.VoiceCandidate] = [
+            .init(identifier: "novelty-albert", language: "en-US", qualityRank: 1, isExcluded: true),
+            .init(identifier: "personal-voice", language: "en-US", qualityRank: 3, isExcluded: true),
+            .init(identifier: "compact-eddy", language: "en-US", qualityRank: 1),
+            .init(identifier: "compact-samantha", language: "en-US", qualityRank: 1),
+            .init(identifier: "enhanced-ava", language: "en-US", qualityRank: 2),
+            .init(identifier: "premium-zoe", language: "en-US", qualityRank: 3),
+        ]
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "en-US",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in "compact-samantha" },
+                in: candidates
+            ) == "premium-zoe"
+        )
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "en-US",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in "compact-samantha" },
+                in: candidates.filter { $0.identifier != "premium-zoe" }
+            ) == "enhanced-ava"
+        )
+        // Compact-only phone: skip novelty voices and prefer the system default instead of the first compact voice.
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "en-US",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in "compact-samantha" },
+                in: candidates.filter { $0.qualityRank == 1 }
+            ) == "compact-samantha"
+        )
+    }
+
+    @Test func voiceSelectorNormalizesLanguageAndFallsBackByPrimaryTagThenDeviceLanguage() {
+        let candidates: [SystemSpeechOutput.VoiceCandidate] = [
+            .init(identifier: "fr-fr-enhanced", language: "fr-FR", qualityRank: 2),
+            .init(identifier: "en-us-enhanced", language: "en-US", qualityRank: 2),
+        ]
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "EN_us",
+                fallbackLanguage: "fr-FR",
+                defaultIdentifier: { _ in nil },
+                in: candidates
+            ) == "en-us-enhanced"
+        )
+        // Regional tag missing: match another voice for the same language before switching to the device language.
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "fr-CA",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in nil },
+                in: candidates
+            ) == "fr-fr-enhanced"
+        )
+        // Uninstalled language falls back to the device's language.
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "zz-ZZ",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in nil },
+                in: candidates
+            ) == "en-us-enhanced"
+        )
+        // Region and script match before falling back to another variant of the same primary tag.
+        let chineseCandidates: [SystemSpeechOutput.VoiceCandidate] = [
+            .init(identifier: "zh-cn-premium", language: "zh-CN", qualityRank: 3),
+            .init(identifier: "zh-hk-compact", language: "zh-HK", qualityRank: 1),
+            .init(identifier: "zh-hant-tw-enhanced", language: "zh-Hant-TW", qualityRank: 2),
+        ]
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "zh-Hant-HK",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in nil },
+                in: chineseCandidates
+            ) == "zh-hk-compact"
+        )
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "zh-Hant-MO",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in nil },
+                in: chineseCandidates
+            ) == "zh-hant-tw-enhanced"
+        )
+        // When every voice is excluded, selection returns nil instead of picking an excluded voice.
+        #expect(
+            SystemSpeechOutput.bestVoiceIdentifier(
+                for: "en-US",
+                fallbackLanguage: "en-US",
+                defaultIdentifier: { _ in "personal-voice" },
+                in: [.init(identifier: "personal-voice", language: "en-US", qualityRank: 3, isExcluded: true)]
+            ) == nil
+        )
+    }
+
+    @Test func thePhoneVoiceIsTheBestEligibleOneInstalled() {
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        let eligible = voices.filter {
+            !SystemSpeechOutput.isExcludedFallbackVoice($0) &&
+            $0.language.lowercased() == language.lowercased()
+        }
+        let picked = SystemSpeechOutput.voice(for: language, fallbackLanguage: language, in: voices)
+
+        if let bestRank = eligible.map(SystemSpeechOutput.qualityRank).max() {
+            #expect(picked != nil)
+            if let picked {
+                #expect(!SystemSpeechOutput.isExcludedFallbackVoice(picked))
+                #expect(SystemSpeechOutput.qualityRank(picked) == bestRank)
+            }
+        } else {
+            #expect(picked != nil, "no voice at all for \(language)")
+        }
+    }
+
+    /// A language this phone has no voice for still gets a voice, not silence.
+    @Test func aLanguageWithNoInstalledVoiceStillSpeaks() {
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased() == "en-us"
+        }
+        let picked = SystemSpeechOutput.voice(for: "zz-ZZ", fallbackLanguage: "en-US", in: voices)
+        #expect(picked != nil)
+        if let picked {
+            #expect(!SystemSpeechOutput.isExcludedFallbackVoice(picked))
+        }
+    }
+}
+
+@MainActor
+private final class DirectHermesVoiceHTTPFixture: DirectHermesAuthenticatedHTTP {
+    private(set) var requests: [DirectHermesHTTPRequest] = []
+    var responses: [String: BighelpJSONValue] = [:]
+
+    func request(_ request: DirectHermesHTTPRequest) async throws -> BighelpJSONValue {
+        requests.append(request)
+        guard let response = responses[request.path] else {
+            throw DirectHermesError.invalidResponse
+        }
+        return response
+    }
 }

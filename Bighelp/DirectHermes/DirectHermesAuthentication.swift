@@ -173,8 +173,10 @@ final class DirectHermesSessionDelegate: NSObject, URLSessionDataDelegate, @unch
 @MainActor
 final class DirectHermesHTTP {
     let session: URLSession
+    let voiceSession: URLSession
     let endpoint: DirectHermesEndpoint
     private let delegate: DirectHermesSessionDelegate
+    private let voiceDelegate: DirectHermesSessionDelegate
     func sendManagedFileUpload(request: URLRequest, fromFile fileURL: URL,
                                successMaximumBytes: Int, failureMaximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, request.httpMethod == "POST",
@@ -190,8 +192,14 @@ final class DirectHermesHTTP {
     }
 
     private static let maximumBodyBytes = 1_024 * 1_024
-    /// The most any one request may take, start to finish.
+    /// The most any ordinary request may take, start to finish.
     static let longestRequestSeconds: TimeInterval = 75
+    /// Buffered speech synthesis and first-use voice warm-up installs wait up to three minutes,
+    /// matching Hermes desktop, without extending the deadline of ordinary requests.
+    static let longestVoiceRequestSeconds: TimeInterval = 180
+    /// Total resource deadline for the speech-scoped session: full synthesis wait plus headroom to
+    /// stream up to `maximumVoiceSpeechResponseBytes` back to the phone.
+    static let longestVoiceResourceSeconds: TimeInterval = 210
     /// Matches the stock host's incrementally enforced session-import ceiling.
     /// This is route-scoped; ordinary JSON requests retain the 1 MiB body cap.
     static let maximumSessionTransferBytes = 25 * 1_024 * 1_024
@@ -278,25 +286,71 @@ final class DirectHermesHTTP {
         return !session.isEmpty && !session.contains("/")
     }
 
-    init(endpoint: DirectHermesEndpoint) {
-        self.endpoint = endpoint
-        delegate = DirectHermesSessionDelegate()
+    static func usesLongVoiceSession(route: String, method: String) -> Bool {
+        method == "POST" && (route == "/api/audio/speak" || route == "/api/audio/tts-lease")
+    }
+
+    static func timeoutLimit(route: String, method: String) -> TimeInterval {
+        usesLongVoiceSession(route: route, method: method)
+            ? longestVoiceRequestSeconds
+            : longestRequestSeconds
+    }
+
+    static func clampedTimeout(route: String, method: String, requested: TimeInterval) -> TimeInterval {
+        min(max(requested, 1), timeoutLimit(route: route, method: method))
+    }
+
+    func session(forRoute route: String, method: String) -> URLSession {
+        Self.usesLongVoiceSession(route: route, method: method) ? voiceSession : session
+    }
+
+    private static func sessionConfiguration(
+        timeoutForRequest: TimeInterval,
+        timeoutForResource: TimeInterval,
+        accessHeaders: [String: String]
+    ) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 20
-        // Requests wait 20 seconds for the host unless they ask for longer; this caps the longest.
-        configuration.timeoutIntervalForResource = Self.longestRequestSeconds
+        configuration.timeoutIntervalForRequest = timeoutForRequest
+        configuration.timeoutIntervalForResource = timeoutForResource
         configuration.waitsForConnectivity = false
         configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpAdditionalHeaders = accessHeaders
+        return configuration
+    }
+
+    init(endpoint: DirectHermesEndpoint) {
+        self.endpoint = endpoint
+        delegate = DirectHermesSessionDelegate()
+        voiceDelegate = DirectHermesSessionDelegate()
         // A Cloudflare Access token or proxy password, and any custom headers,
         // for this exact address only (redirects are refused, so they never travel).
         accessHeaders = DirectHermesAccessCredentialStore.shared.headers(for: endpoint)
-        configuration.httpAdditionalHeaders = accessHeaders
-        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        // Ordinary requests wait 20 seconds unless they ask for longer, capped at 75 seconds total.
+        session = URLSession(
+            configuration: Self.sessionConfiguration(
+                timeoutForRequest: 20,
+                timeoutForResource: Self.longestRequestSeconds,
+                accessHeaders: accessHeaders
+            ),
+            delegate: delegate,
+            delegateQueue: nil
+        )
+        // Speech synthesis and warm-up installs use a separate session and delegate so ordinary
+        // requests keep their 75-second resource cap and per-session task identifiers stay isolated.
+        voiceSession = URLSession(
+            configuration: Self.sessionConfiguration(
+                timeoutForRequest: Self.longestVoiceRequestSeconds,
+                timeoutForResource: Self.longestVoiceResourceSeconds,
+                accessHeaders: accessHeaders
+            ),
+            delegate: voiceDelegate,
+            delegateQueue: nil
+        )
     }
 
     /// Also set on socket upgrades explicitly.
@@ -306,8 +360,14 @@ final class DirectHermesHTTP {
         for (field, value) in accessHeaders { request.setValue(value, forHTTPHeaderField: field) }
     }
 
-    deinit { session.invalidateAndCancel() }
-    func invalidate() { session.invalidateAndCancel() }
+    deinit {
+        session.invalidateAndCancel()
+        voiceSession.invalidateAndCancel()
+    }
+    func invalidate() {
+        session.invalidateAndCancel()
+        voiceSession.invalidateAndCancel()
+    }
 
     struct Response {
         let http: HTTPURLResponse
@@ -365,7 +425,7 @@ final class DirectHermesHTTP {
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw DirectHermesError.invalidEndpoint }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: min(max(timeout, 1), Self.longestRequestSeconds))
+                                 timeoutInterval: Self.clampedTimeout(route: route, method: method, requested: timeout))
         request.httpMethod = method
         request.httpShouldHandleCookies = false
         request.setValue(accept, forHTTPHeaderField: "Accept")
@@ -403,7 +463,7 @@ final class DirectHermesHTTP {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (bytes, response) = try await session.bytes(for: request)
+            let (bytes, response) = try await session(forRoute: route, method: method).bytes(for: request)
             guard let http = response as? HTTPURLResponse, http.url == url else {
                 bytes.task.cancel()
                 throw DirectHermesError.redirectRefused

@@ -475,8 +475,13 @@ final class SystemSpeechOutput: VoiceSpeechOutput {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         // Whatever was being said ends first, and its finish must not reach this reading.
         stop()
-        sessionClaim = try sessionCoordinator.acquire(for: .playback)
         let utterance = AVSpeechUtterance(string: text)
+        guard let selectedVoice = Self.voice(for: utterance.voice?.language ?? AVSpeechSynthesisVoice.currentLanguageCode()) else {
+            onPlayback(.failed)
+            return
+        }
+        sessionClaim = try sessionCoordinator.acquire(for: .playback)
+        utterance.voice = selectedVoice
         utterance.rate = Self.rate(for: rate)
         let identity = ObjectIdentifier(utterance)
         try await withTaskCancellationHandler {
@@ -533,6 +538,178 @@ final class SystemSpeechOutput: VoiceSpeechOutput {
     static func rate(for multiplier: Float) -> Float {
         min(max(AVSpeechUtteranceDefaultSpeechRate * multiplier,
                 AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
+    }
+
+    /// Pure metadata projection of an installed speech voice so selection rules can be tested
+    /// deterministically across devices and locales.
+    struct VoiceCandidate: Equatable, Sendable {
+        let identifier: String
+        let language: String
+        let qualityRank: Int
+        let isExcluded: Bool
+
+        init(identifier: String, language: String, qualityRank: Int, isExcluded: Bool = false) {
+            self.identifier = identifier
+            self.language = language
+            self.qualityRank = qualityRank
+            self.isExcluded = isExcluded
+        }
+
+        init(_ voice: AVSpeechSynthesisVoice) {
+            identifier = voice.identifier
+            language = voice.language
+            qualityRank = SystemSpeechOutput.qualityRank(voice)
+            isExcluded = SystemSpeechOutput.isExcludedFallbackVoice(voice)
+        }
+    }
+
+    /// Novelty voices (Albert, Bad News, Zarvox…) and Personal Voices should never be chosen
+    /// automatically when falling back to the phone's voice.
+    nonisolated static func isExcludedFallbackVoice(_ voice: AVSpeechSynthesisVoice) -> Bool {
+        !voice.voiceTraits.isDisjoint(with: [.isNoveltyVoice, .isPersonalVoice])
+    }
+
+    /// The best voice installed for `language`: premium if the phone has one, else enhanced, else
+    /// whatever standard voice the system would have picked on its own (skipping novelty and
+    /// Personal Voices). Siri's own voices are reserved for Siri and never handed to an app,
+    /// so the premium and enhanced voices are the ones that sound like her; they have to be
+    /// downloaded once in Settings › Accessibility › Spoken Content › Voices.
+    static func voice(
+        for language: String,
+        fallbackLanguage: String = AVSpeechSynthesisVoice.currentLanguageCode(),
+        in voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices()
+    ) -> AVSpeechSynthesisVoice? {
+        let candidates = voices.map(VoiceCandidate.init)
+        let defaultIdentifier: (String) -> String? = { tag in
+            guard let voice = AVSpeechSynthesisVoice(language: tag),
+                  !isExcludedFallbackVoice(voice) else { return nil }
+            return voice.identifier
+        }
+        if let id = bestVoiceIdentifier(
+            for: language,
+            fallbackLanguage: fallbackLanguage,
+            defaultIdentifier: defaultIdentifier,
+            in: candidates
+        ), let match = voices.first(where: { $0.identifier == id }) {
+            return match
+        }
+        if let direct = AVSpeechSynthesisVoice(language: language), !isExcludedFallbackVoice(direct) {
+            return direct
+        }
+        if normalizedLanguageTag(fallbackLanguage) != normalizedLanguageTag(language),
+           let own = AVSpeechSynthesisVoice(language: fallbackLanguage), !isExcludedFallbackVoice(own) {
+            return own
+        }
+        return nil
+    }
+
+    static func bestVoiceIdentifier(
+        for language: String,
+        fallbackLanguage: String,
+        defaultIdentifier: (String) -> String?,
+        in candidates: [VoiceCandidate]
+    ) -> String? {
+        let eligible = candidates.filter { !$0.isExcluded }
+        if let picked = bestMatch(for: language, defaultIdentifier: defaultIdentifier, in: eligible) {
+            return picked
+        }
+        let requested = normalizedLanguageTag(language)
+        let own = normalizedLanguageTag(fallbackLanguage)
+        if !own.isEmpty, own != requested,
+           let picked = bestMatch(for: fallbackLanguage, defaultIdentifier: defaultIdentifier, in: eligible) {
+            return picked
+        }
+        return nil
+    }
+
+    private struct ParsedLanguageTag {
+        let normalized: String
+        let primary: String
+        let script: String?
+        let region: String?
+
+        init?(_ raw: String) {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "_", with: "-")
+                .lowercased()
+            let parts = normalized.split(separator: "-").map(String.init)
+            guard let primary = parts.first, !primary.isEmpty else { return nil }
+            self.normalized = normalized
+            self.primary = primary
+            var foundScript: String?
+            var foundRegion: String?
+            for part in parts.dropFirst() {
+                if foundScript == nil, part.count == 4, part.allSatisfy(\.isLetter) {
+                    foundScript = part
+                } else if foundRegion == nil,
+                          (part.count == 2 && part.allSatisfy(\.isLetter)) ||
+                          (part.count == 3 && part.allSatisfy(\.isNumber)) {
+                    foundRegion = part
+                }
+            }
+            script = foundScript
+            region = foundRegion
+        }
+    }
+
+    private static func bestMatch(
+        for language: String,
+        defaultIdentifier: (String) -> String?,
+        in eligible: [VoiceCandidate]
+    ) -> String? {
+        guard let requested = ParsedLanguageTag(language) else { return nil }
+        let preferredDefault = defaultIdentifier(language)
+        let parsed = eligible.compactMap { candidate -> (VoiceCandidate, ParsedLanguageTag)? in
+            guard let tag = ParsedLanguageTag(candidate.language) else { return nil }
+            return (candidate, tag)
+        }
+        let exact = parsed.filter { $0.1.normalized == requested.normalized }.map(\.0)
+        if let picked = highestRanked(in: exact, preferredIdentifier: preferredDefault) {
+            return picked
+        }
+        if let region = requested.region {
+            let sameRegion = parsed.filter {
+                $0.1.primary == requested.primary && $0.1.region == region
+            }.map(\.0)
+            if let picked = highestRanked(in: sameRegion, preferredIdentifier: preferredDefault) {
+                return picked
+            }
+        }
+        if let script = requested.script {
+            let sameScript = parsed.filter {
+                $0.1.primary == requested.primary && $0.1.script == script
+            }.map(\.0)
+            if let picked = highestRanked(in: sameScript, preferredIdentifier: preferredDefault) {
+                return picked
+            }
+        }
+        let sameLanguage = parsed.filter { $0.1.primary == requested.primary }.map(\.0)
+        return highestRanked(in: sameLanguage, preferredIdentifier: preferredDefault)
+    }
+
+    private static func highestRanked(
+        in matches: [VoiceCandidate],
+        preferredIdentifier: String?
+    ) -> String? {
+        guard let topRank = matches.map(\.qualityRank).max() else { return nil }
+        let top = matches.filter { $0.qualityRank == topRank }
+        if let preferredIdentifier, let preferred = top.first(where: { $0.identifier == preferredIdentifier }) {
+            return preferred.identifier
+        }
+        return top.first?.identifier
+    }
+
+    private static func normalizedLanguageTag(_ language: String) -> String {
+        language.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+    }
+
+    /// Higher is better. Its own function so a test can check the pick without a synthesizer.
+    nonisolated static func qualityRank(_ voice: AVSpeechSynthesisVoice) -> Int {
+        if voice.quality == .premium { return 3 }
+        if voice.quality == .enhanced { return 2 }
+        return 1
     }
 
     private func releaseSession() {

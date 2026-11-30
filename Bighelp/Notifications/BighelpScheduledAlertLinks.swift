@@ -41,25 +41,32 @@ enum BighelpScheduledAlertLinks {
 
     /// Finds the agent's task whose ID is encoded in a Hermes cron run session ID
     /// (`cron_<jobID>_<timestamp>` or `cron_output:<jobID>:<timestamp>`).
+    /// Returns nil when more than one task matches so overlapping task ID prefixes never guess.
     static func task(forCronRunID runID: String, profileID: String, in tasks: [ScheduledTask]) -> ScheduledTask? {
         let profileTasks = tasks.filter { $0.agentID.utf8.elementsEqual(profileID.utf8) }
         guard !profileTasks.isEmpty else { return nil }
 
         let matches: [ScheduledTask]
         if runID.hasPrefix("cron_output:") {
-            matches = profileTasks.filter { runID.hasPrefix("cron_output:\($0.id):") }
+            matches = profileTasks.filter { task in
+                let prefix = "cron_output:\(task.id):"
+                return runID.hasPrefix(prefix) && runID.count > prefix.count
+            }
         } else if runID.hasPrefix("cron_") {
-            matches = profileTasks.filter { runID.hasPrefix("cron_\($0.id)_") }
+            matches = profileTasks.filter { task in
+                let prefix = "cron_\(task.id)_"
+                return runID.hasPrefix(prefix) && runID.count > prefix.count
+            }
         } else {
             return nil
         }
 
-        guard let longest = matches.map(\.id.count).max() else { return nil }
-        let best = matches.filter { $0.id.count == longest }
-        return best.count == 1 ? best[0] : nil
+        return matches.count == 1 ? matches[0] : nil
     }
 
     /// Resolves where a tapped scheduled-task notification should navigate.
+    /// Opening a saved `delivery.` chat requires an authoritative `eventDetail` verified with
+    /// the host; unverified push hints never resolve to a local chat.
     static func resolveScheduledRun(
         eventDetail: BighelpManagedEventDetail?,
         eventType: String,
@@ -97,17 +104,6 @@ enum BighelpScheduledAlertLinks {
         }
 
         let resolvedProfile = profileIDHint ?? ""
-        // If no verified event detail was returned (for example, an older notification whose event
-        // aged out of the host), check whether the reference directly names a saved chat (such as
-        // a `delivery.` chat alert) before falling back to the scheduled-run unavailable view.
-        if knownRunID == nil,
-           let sessionReference,
-           !resolvedProfile.isEmpty,
-           let directChat = SessionRecord.matching(reference: sessionReference, profileID: resolvedProfile, in: records),
-           let storedID = directChat.remoteStoredID {
-            return .deliveryChat(profileID: resolvedProfile, storedSessionID: storedID)
-        }
-
         let matchedTask: ScheduledTask? = {
             if let knownTaskID, !resolvedProfile.isEmpty {
                 let exact = tasks.filter {
@@ -124,9 +120,9 @@ enum BighelpScheduledAlertLinks {
             }
             return nil
         }()
-        let originChat = sessionReference.flatMap {
+        let originChat = knownRunID != nil ? sessionReference.flatMap {
             resolvedProfile.isEmpty ? nil : chat(reference: $0, profileID: resolvedProfile, in: records)
-        }
+        } : nil
 
         let reason: String? = knownRunID == nil
             ? (unavailableReasonHint ?? "This notification's specific run is no longer available on your computer.")
@@ -138,7 +134,7 @@ enum BighelpScheduledAlertLinks {
             taskID: matchedTask?.id ?? knownTaskID,
             taskNameHint: matchedTask?.displayName,
             statusHint: statusHint,
-            fallbackPreview: fallbackPreviewHint,
+            fallbackPreview: knownRunID != nil ? fallbackPreviewHint : nil,
             originChatSessionID: originChat?.id,
             unavailableReason: reason,
             showsTaskLink: true

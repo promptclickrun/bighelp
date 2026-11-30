@@ -53,13 +53,19 @@ struct ScheduledTaskRunMessage: Identifiable, Equatable, Sendable {
 struct ScheduledTaskRunResult: Equatable, Sendable {
     let runID: String
     let agentID: String
+    /// Task identifier reported by Hermes metadata (when present), useful for runs whose ID
+    /// does not encode the cron job ID (such as `local-...` manual runs).
+    let taskID: String?
     let title: String?
     let status: ScheduledTaskRunStatus
     let startedAt: Date?
     let completedAt: Date?
     let model: String?
-    /// Primary formatted result produced by this run (full assistant output or script output).
+    /// Primary formatted result produced by this run (full assistant output or script preview).
     let output: String?
+    /// True when the host only stores a shortened/flattened preview (such as script-only
+    /// `cron_output:` runs) rather than a full session transcript.
+    let isPartialOutput: Bool
     /// Instructions or prompt sent to start this run, when recorded in the session history.
     let prompt: String?
     /// Full visible message transcript in chronological order.
@@ -67,6 +73,38 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
     /// Tool invocations recorded during this run.
     let toolSteps: [ScheduledTaskRunToolStep]
     let hasUnsupportedContent: Bool
+
+    init(
+        runID: String,
+        agentID: String,
+        taskID: String? = nil,
+        title: String?,
+        status: ScheduledTaskRunStatus,
+        startedAt: Date?,
+        completedAt: Date?,
+        model: String?,
+        output: String?,
+        isPartialOutput: Bool = false,
+        prompt: String?,
+        messages: [ScheduledTaskRunMessage],
+        toolSteps: [ScheduledTaskRunToolStep],
+        hasUnsupportedContent: Bool
+    ) {
+        self.runID = runID
+        self.agentID = agentID
+        self.taskID = taskID
+        self.title = title
+        self.status = status
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+        self.model = model
+        self.output = output
+        self.isPartialOutput = isPartialOutput
+        self.prompt = prompt
+        self.messages = messages
+        self.toolSteps = toolSteps
+        self.hasUnsupportedContent = hasUnsupportedContent
+    }
 
     /// Earlier non-empty assistant messages besides the final primary output, if any.
     var intermediateAssistantMessages: [ScheduledTaskRunMessage] {
@@ -89,12 +127,14 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
         return ScheduledTaskRunResult(
             runID: run.id,
             agentID: run.agentID,
+            taskID: nil,
             title: run.title,
             status: status,
             startedAt: run.startedAt,
             completedAt: run.endedAt ?? run.lastActiveAt,
             model: run.model,
             output: output,
+            isPartialOutput: true,
             prompt: nil,
             messages: output.map {
                 [ScheduledTaskRunMessage(
@@ -126,6 +166,8 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
             sourceOrderBase: 0
         )
 
+        let taskID = (try? WorkspaceManagementDecoder.optionalText(detail?["cron_job_id"], maximum: 240))
+            ?? (try? WorkspaceManagementDecoder.optionalText(detail?["job_id"], maximum: 240))
         let title = try? WorkspaceManagementDecoder.optionalText(detail?["title"], maximum: 240)
         let model = try? WorkspaceManagementDecoder.optionalText(detail?["model"], maximum: 512)
         let startedAt = (try? DirectHermesScheduledTaskCodec.date(detail?["started_at"]))
@@ -133,6 +175,9 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
         let endedAt = try? DirectHermesScheduledTaskCodec.date(detail?["ended_at"])
         let lastActiveAt = try? DirectHermesScheduledTaskCodec.date(detail?["last_active"])
         let isActive = detail?["is_active"]?.boolean ?? false
+        let detailStatus = detail?["status"]?.string?.lowercased()
+        let detailHasError = detail?["error"]?.string?
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
 
         let messages: [ScheduledTaskRunMessage] = projection.messages.compactMap { item -> ScheduledTaskRunMessage? in
             guard case .message(let text) = item.content else { return nil }
@@ -150,12 +195,19 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
             )
         }
 
-        let toolSteps: [ScheduledTaskRunToolStep] = projection.tools.map { tool in
-            ScheduledTaskRunToolStep(
+        // Preserve host `display_content` redaction on tool results even in Nerd Mode: never
+        // fall back to raw `content` when the host supplied a redacted `display_content`.
+        let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        let toolSteps: [ScheduledTaskRunToolStep] = try projection.tools.map { tool in
+            let displayResult: String? = try tool.resultRowID.flatMap { rowID in
+                guard let row = rowsByID[rowID] else { return nil }
+                return try DirectHermesHistoryRow.literalText(row.displayContent ?? row.content)
+            } ?? tool.result
+            return ScheduledTaskRunToolStep(
                 id: tool.id,
                 name: tool.name ?? "Tool",
                 arguments: tool.arguments,
-                result: tool.result,
+                result: displayResult,
                 timestamp: tool.timestamp
             )
         }
@@ -179,6 +231,8 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
         let status: ScheduledTaskRunStatus
         if isActive {
             status = .running
+        } else if detailStatus == "failed" || detailStatus == "error" || detailHasError {
+            status = .failed
         } else if endedAt != nil || output != nil {
             status = .completed
         } else {
@@ -188,12 +242,14 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
         return ScheduledTaskRunResult(
             runID: sessionID,
             agentID: agentID,
+            taskID: taskID,
             title: title,
             status: status,
             startedAt: startedAt,
             completedAt: completedAt,
             model: model,
             output: output,
+            isPartialOutput: false,
             prompt: prompt,
             messages: messages,
             toolSteps: toolSteps,

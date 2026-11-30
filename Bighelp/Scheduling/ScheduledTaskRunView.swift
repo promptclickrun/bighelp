@@ -73,7 +73,7 @@ struct ScheduledTaskRunView: View {
     }
 
     private var resolvedTask: ScheduledTask? {
-        if let taskID = route.taskID,
+        if let taskID = route.taskID ?? result?.taskID,
            let task = store.task(id: taskID, agentID: route.agentID) {
             return task
         }
@@ -92,7 +92,10 @@ struct ScheduledTaskRunView: View {
         return store.cachedRun(runID: runID, agentID: route.agentID, taskID: resolvedTask?.id ?? route.taskID)
     }
 
+    /// Cached transcript, gated off when the run is authoritatively unavailable so removed or
+    /// denied transcripts cannot remain visible or shareable.
     private var result: ScheduledTaskRunResult? {
+        if case .unavailable = loadState { return nil }
         guard let runID = route.runID else { return nil }
         return store.runResult(runID: runID, agentID: route.agentID)
     }
@@ -128,7 +131,14 @@ struct ScheduledTaskRunView: View {
     }
 
     private var effectiveStatus: ScheduledTaskRunStatus {
-        if let result { return result.status }
+        if let result {
+            // Preserve an authoritative failure status from a verified `scheduled.failed`
+            // notification even after the session transcript loads, unless the run is still active.
+            if route.statusHint == .failed, result.status != .running {
+                return .failed
+            }
+            return result.status
+        }
         if let hint = route.statusHint { return hint }
         if let knownRun {
             return knownRun.isActive ? .running : (knownRun.endedAt == nil ? .stopped : .completed)
@@ -149,16 +159,17 @@ struct ScheduledTaskRunView: View {
         }
     }
 
-    private var copyableOutput: String? {
-        let text = result?.output ?? fallbackPreviewText
-        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return text
-    }
-
-    private var fallbackPreviewText: String? {
+    /// Verified summary text from the host notification event itself (never from unverified hints).
+    private var verifiedNotificationPreview: String? {
         if let preview = route.fallbackPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
             return route.fallbackPreview
         }
+        return nil
+    }
+
+    private var fallbackPreviewText: String? {
+        if let verifiedNotificationPreview { return verifiedNotificationPreview }
+        if case .unavailable = loadState { return nil }
         if let preview = knownRun?.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !preview.isEmpty {
             return knownRun?.preview
         }
@@ -257,6 +268,14 @@ struct ScheduledTaskRunView: View {
             default:
                 if let output = result?.output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     VStack(alignment: .leading, spacing: BighelpTokens.space12) {
+                        if result?.isPartialOutput == true {
+                            Label("Script run summary — Hermes stores a shortened preview here; check your computer for full output.", systemImage: "doc.text.magnifyingglass")
+                                .bighelpFont(.metadata)
+                                .foregroundStyle(theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("scheduled-task.run-result.partial-note")
+                        }
+
                         MarkdownMessageView(document: MarkdownDocument(output))
                             .textSelection(.enabled)
                             .accessibilityIdentifier("scheduled-task.run-result.output")
@@ -318,17 +337,17 @@ struct ScheduledTaskRunView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if let fallbackPreviewText {
+            if let verifiedNotificationPreview {
                 Divider()
                 VStack(alignment: .leading, spacing: BighelpTokens.space4) {
                     Text("Saved notification summary")
                         .bighelpFont(.metadata)
                         .foregroundStyle(theme.secondaryText)
-                    MarkdownMessageView(document: MarkdownDocument(fallbackPreviewText))
+                    MarkdownMessageView(document: MarkdownDocument(verifiedNotificationPreview))
                         .textSelection(.enabled)
                         .accessibilityIdentifier("scheduled-task.run-result.fallback-preview")
                 }
-                outputActionRow(fallbackPreviewText)
+                outputActionRow(verifiedNotificationPreview)
             }
         }
         .padding(.vertical, BighelpTokens.space4)
@@ -578,7 +597,7 @@ struct ScheduledTaskRunView: View {
         }
         guard let runID = route.runID, !route.agentID.isEmpty else { return }
         if runID.hasPrefix("cron_output:"), knownRun == nil, let task = resolvedTask {
-            await store.loadRuns(id: task.id, agentID: task.agentID)
+            await store.loadRuns(id: task.id, agentID: task.agentID, limit: 100)
         }
         await store.loadRunResult(runID: runID, agentID: route.agentID, knownRun: knownRun)
     }

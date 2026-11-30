@@ -31,8 +31,9 @@ extension RootShellView {
 
     /// Resolves a tapped scheduled task notification to its specific run's full result.
     /// Verifies the managed event detail with the host to obtain the exact run session ID,
-    /// keeps `delivery.` chat notifications opening their chat, and shows a clear unavailable
-    /// fallback with navigation to the task when the specific run can no longer be retrieved.
+    /// keeps verified `delivery.` chat notifications opening their chat, distinguishes
+    /// authoritatively expired/missing events from transient verification errors, and cancels
+    /// superseded opens if another alert arrives or the selected host/owner changes.
     func openNotifiedScheduledRun(
         _ open: BighelpExternalSessionOpen,
         hostID: UUID?,
@@ -57,34 +58,81 @@ extension RootShellView {
         }
         guard acceptsIncomingLinks, BighelpExternalSessionOpenCenter.shared.consume(open) else { return }
 
+        scheduledAlertOpenTask?.cancel()
+        let openToken = UUID()
+        scheduledAlertOpenToken = openToken
         let expectedHostID = hostID ?? hostRegistry?.selectedHostID
-        Task { @MainActor in
+        let expectedHostGeneration = hostRegistry?.generation
+        let expectedOwner = currentWorkspaceOwner
+
+        @MainActor func isStillCurrent() -> Bool {
+            !Task.isCancelled
+                && scheduledAlertOpenToken == openToken
+                && acceptsIncomingLinks
+                && (expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID)
+                && (expectedHostGeneration == nil || hostRegistry?.generation == expectedHostGeneration)
+                && (expectedOwner == nil || currentWorkspaceOwner == expectedOwner)
+        }
+
+        scheduledAlertOpenTask = Task { @MainActor in
+            defer {
+                if scheduledAlertOpenToken == openToken {
+                    scheduledAlertOpenTask = nil
+                    scheduledAlertOpenToken = nil
+                }
+            }
+
             var verifiedDetail: BighelpManagedEventDetail?
             if let eventID, let managedNotifications {
                 do {
                     let verified = try await managedNotifications.fetchVerifiedEvent(
                         eventID: eventID,
-                        eventType: eventType
-                    ) {
-                        !Task.isCancelled && (expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID)
-                    }
+                        eventType: eventType,
+                        isCurrent: isStillCurrent
+                    )
+                    guard isStillCurrent() else { return }
                     verifiedDetail = verified.detail
                 } catch is CancellationError {
                     return
+                } catch DirectHermesError.secureStorageChanged {
+                    return
                 } catch {
-                    verifiedDetail = nil
+                    guard isStillCurrent() else { return }
+                    if Self.isAuthoritativeUnavailableEvent(error) {
+                        // Event expired or was pruned from the host notification journal: show
+                        // the clean unavailable screen with no unverified preview or chat open.
+                        let tasks = await scheduledTasksForAlert() ?? featureStore.scheduledTasks?.tasks ?? []
+                        guard isStillCurrent() else { return }
+                        let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
+                            eventDetail: nil,
+                            eventType: eventType,
+                            profileIDHint: profileID,
+                            sessionReference: nil,
+                            knownRunID: nil,
+                            knownTaskID: nil,
+                            fallbackPreviewHint: nil,
+                            unavailableReasonHint: String(localized: "This notification's specific run is no longer available on your computer."),
+                            records: [],
+                            tasks: tasks
+                        )
+                        if case .runResult(let route) = destination {
+                            openScheduledTaskRun(route)
+                        }
+                    } else {
+                        // Transient network, auth, or validation failure: never open a chat from
+                        // unverified push hints and never claim the run was deleted.
+                        actionErrorMessage = String(localized: "This scheduled task alert couldn't be verified right now. Check your connection and try again.")
+                    }
+                    return
                 }
-            }
-            guard !Task.isCancelled,
-                  expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID else {
+            } else if eventID != nil, knownRunID == nil, !usesDemoFixtures {
+                actionErrorMessage = String(localized: "This scheduled task alert couldn't be verified right now. Try again from Scheduled tasks.")
                 return
             }
 
+            guard isStillCurrent() else { return }
             let tasks = await scheduledTasksForAlert() ?? featureStore.scheduledTasks?.tasks ?? []
-            guard !Task.isCancelled,
-                  expectedHostID == nil || hostRegistry?.selectedHostID == expectedHostID else {
-                return
-            }
+            guard isStillCurrent() else { return }
 
             let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
                 eventDetail: verifiedDetail,
@@ -106,6 +154,7 @@ extension RootShellView {
                     profileID: resolvedProfile,
                     in: sessionCatalog.records
                 ) {
+                    guard isStillCurrent() else { return }
                     openSession(record.summary)
                     return
                 }
@@ -114,16 +163,28 @@ extension RootShellView {
                         profileID: resolvedProfile,
                         storedSessionID: storedSessionID
                     )
+                    guard isStillCurrent() else { return }
                     openSession(record.summary)
                 } catch is CancellationError {
                     return
                 } catch {
+                    guard isStillCurrent() else { return }
                     actionErrorMessage = String(localized: "This conversation could not be opened. Try again from Chats.")
                 }
 
             case .runResult(let route):
+                guard isStillCurrent() else { return }
                 openScheduledTaskRun(route)
             }
         }
+    }
+
+    private static func isAuthoritativeUnavailableEvent(_ error: any Error) -> Bool {
+        guard let hostError = error as? DirectHostNotificationError else { return false }
+        if case .rejected(let status, let code) = hostError {
+            return status == 404 || status == 410
+                || ["not_found", "event_not_found", "event_expired"].contains(code.lowercased())
+        }
+        return false
     }
 }

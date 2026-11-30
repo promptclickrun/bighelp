@@ -55,6 +55,8 @@ struct RootShellView: View {
 
     @State var sessionRestoreRequest: SessionRestoreRequest?
     @State var sessionRestoreTask: Task<Void, Never>?
+    @State var scheduledAlertOpenToken: UUID?
+    @State var scheduledAlertOpenTask: Task<Void, Never>?
     @State var canonicalChatCoordinator = CanonicalChatCoordinator()
     @State var simpleBotsChatOpening = SimpleBotsChatOpening()
     @State var chatDissolve = ChatDissolveTransition()
@@ -301,6 +303,9 @@ struct RootShellView: View {
             sessionRestoreTask?.cancel()
             sessionRestoreTask = nil
             sessionRestoreRequest = nil
+            scheduledAlertOpenTask?.cancel()
+            scheduledAlertOpenTask = nil
+            scheduledAlertOpenToken = nil
         }
         .onChange(of: scenePhase) { _, phase in
             // A quick trip away (the app switcher, a widget, a notification opened) keeps the phone tools,

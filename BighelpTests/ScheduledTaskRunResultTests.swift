@@ -8,12 +8,14 @@ struct ScheduledTaskRunResultTests {
         let rows: [DirectHermesHistoryRow] = [
             try DirectHermesHistoryRow(.object([
                 "id": .integer(1),
+                "session_id": .string("cron_job-1_1744876800"),
                 "role": .string("user"),
                 "content": .string("Summarize today's release blockers."),
                 "timestamp": .number(1_744_876_800),
             ]), sessionID: "cron_job-1_1744876800"),
             try DirectHermesHistoryRow(.object([
                 "id": .integer(2),
+                "session_id": .string("cron_job-1_1744876800"),
                 "role": .string("assistant"),
                 "content": .string("Checking open pull requests."),
                 "tool_calls": .array([
@@ -29,6 +31,7 @@ struct ScheduledTaskRunResultTests {
             ]), sessionID: "cron_job-1_1744876800"),
             try DirectHermesHistoryRow(.object([
                 "id": .integer(3),
+                "session_id": .string("cron_job-1_1744876800"),
                 "role": .string("tool"),
                 "tool_call_id": .string("call_1"),
                 "tool_name": .string("list_prs"),
@@ -37,6 +40,7 @@ struct ScheduledTaskRunResultTests {
             ]), sessionID: "cron_job-1_1744876800"),
             try DirectHermesHistoryRow(.object([
                 "id": .integer(4),
+                "session_id": .string("cron_job-1_1744876800"),
                 "role": .string("assistant"),
                 "content": .string("## Release Blockers\n\n- **PR #42:** Waiting on CI\n- **PR #43:** Ready to merge"),
                 "timestamp": .number(1_744_876_820),
@@ -45,6 +49,7 @@ struct ScheduledTaskRunResultTests {
         let detail: [String: BighelpJSONValue] = [
             "id": .string("cron_job-1_1744876800"),
             "profile": .string("engineering"),
+            "cron_job_id": .string("job-1"),
             "source": .string("cron"),
             "title": .string("Release blocker scan"),
             "model": .string("claude-sonnet-4"),
@@ -62,7 +67,9 @@ struct ScheduledTaskRunResultTests {
 
         #expect(result.runID == "cron_job-1_1744876800")
         #expect(result.agentID == "engineering")
+        #expect(result.taskID == "job-1")
         #expect(result.status == .completed)
+        #expect(!result.isPartialOutput)
         #expect(result.model == "claude-sonnet-4")
         #expect(result.prompt == "Summarize today's release blockers.")
         #expect(result.output == "## Release Blockers\n\n- **PR #42:** Waiting on CI\n- **PR #43:** Ready to merge")
@@ -70,6 +77,53 @@ struct ScheduledTaskRunResultTests {
         #expect(result.toolSteps[0].name == "list_prs")
         #expect(result.toolSteps[0].result == "2 open PRs")
         #expect(result.hasCollapsibleDetails)
+    }
+
+    @Test func toolStepPreservesHostDisplayContentRedaction() throws {
+        let rows: [DirectHermesHistoryRow] = [
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(1),
+                "session_id": .string("cron_job-1_1744876800"),
+                "role": .string("assistant"),
+                "content": .string(""),
+                "tool_calls": .array([
+                    .object([
+                        "id": .string("call_secret"),
+                        "function": .object([
+                            "name": .string("fetch_secret"),
+                            "arguments": .string("{}"),
+                        ]),
+                    ]),
+                ]),
+                "timestamp": .number(1_744_876_805),
+            ]), sessionID: "cron_job-1_1744876800"),
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(2),
+                "session_id": .string("cron_job-1_1744876800"),
+                "role": .string("tool"),
+                "tool_call_id": .string("call_secret"),
+                "tool_name": .string("fetch_secret"),
+                "content": .string("TOP_SECRET_API_KEY_12345"),
+                "display_content": .string("[redacted by host]"),
+                "timestamp": .number(1_744_876_810),
+            ]), sessionID: "cron_job-1_1744876800"),
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(3),
+                "session_id": .string("cron_job-1_1744876800"),
+                "role": .string("assistant"),
+                "content": .string("Done."),
+                "timestamp": .number(1_744_876_820),
+            ]), sessionID: "cron_job-1_1744876800"),
+        ]
+        let result = try ScheduledTaskRunResult.project(
+            sessionID: "cron_job-1_1744876800",
+            agentID: "engineering",
+            detail: ["id": .string("cron_job-1_1744876800"), "status": .string("failed")],
+            rows: rows
+        )
+        #expect(result.status == .failed)
+        #expect(result.toolSteps.count == 1)
+        #expect(result.toolSteps[0].result == "[redacted by host]")
     }
 
     @Test func scriptOutputRunProjectsPreviewDirectly() {
@@ -91,8 +145,52 @@ struct ScheduledTaskRunResultTests {
         let result = ScheduledTaskRunResult.scriptOutput(from: run)
         #expect(result.runID == run.id)
         #expect(result.status == .completed)
+        #expect(result.isPartialOutput)
         #expect(result.output == "/dev/disk1s1 42% used")
         #expect(!result.hasCollapsibleDetails)
+    }
+
+    @Test func storeEvictsCachedTranscriptWhenRemovedOrDeniedOnRefresh() async {
+        let client = RunResultStubClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+
+        let expected = ScheduledTaskRunResult(
+            runID: "cron_job-1_100",
+            agentID: "finance",
+            title: "Morning brief",
+            status: .completed,
+            startedAt: Date(timeIntervalSince1970: 100),
+            completedAt: Date(timeIntervalSince1970: 120),
+            model: "claude-sonnet-4",
+            output: "Sensitive financial brief",
+            prompt: "Summarize Q2.",
+            messages: [],
+            toolSteps: [],
+            hasUnsupportedContent: false
+        )
+        client.results["finance:cron_job-1_100"] = .success(expected)
+        await store.loadRunResult(runID: "cron_job-1_100", agentID: "finance")
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == expected)
+
+        // When a refresh sees the run was pruned, the cached transcript is evicted.
+        client.results["finance:cron_job-1_100"] = .failure(ScheduledTaskRunLoadError.unavailable)
+        await store.loadRunResult(runID: "cron_job-1_100", agentID: "finance")
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == nil)
+        if case .unavailable = store.runResultLoadState(runID: "cron_job-1_100", agentID: "finance") {} else {
+            Issue.record("Expected unavailable state after removal")
+        }
+
+        // Reload then deny access -> cached transcript is evicted immediately.
+        client.results["finance:cron_job-1_100"] = .success(expected)
+        await store.loadRunResult(runID: "cron_job-1_100", agentID: "finance")
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == expected)
+
+        client.results["finance:cron_job-1_100"] = .failure(WorkspaceClientError.authenticationRequired)
+        await store.loadRunResult(runID: "cron_job-1_100", agentID: "finance")
+        #expect(store.runResult(runID: "cron_job-1_100", agentID: "finance") == nil)
+        if case .failed = store.runResultLoadState(runID: "cron_job-1_100", agentID: "finance") {} else {
+            Issue.record("Expected failed state after auth denial")
+        }
     }
 
     @Test func storeLoadsRunResultHandlesUnavailableAndClearsOnAccountBoundary() async {

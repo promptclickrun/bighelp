@@ -82,7 +82,7 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
     func runResult(sessionID: String, agentID: String) async throws -> ScheduledTaskRunResult {
         let profile = try DirectHermesCoreRequestScope.profile(agentID)
         let id = try DirectHermesCoreRequestScope.identifier(sessionID, maximum: 240)
-        try scope.require(.schedulesRead, profile: profile)
+        try scope.require(.sessionsRead, profile: profile)
 
         let detail: [String: BighelpJSONValue]
         do {
@@ -107,6 +107,9 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         var offset = 0
         var allRows: [DirectHermesHistoryRow] = []
         var seenRowIDs = Set<Int>()
+        var aggregateBytes = 0
+        var reachedEnd = false
+        let encoder = JSONEncoder()
         while offset < DirectHermesSessionValidation.maximumHistoryRows {
             let response: [String: BighelpJSONValue]
             do {
@@ -145,13 +148,29 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                 guard seenRowIDs.insert(row.id).inserted else {
                     throw WorkspaceClientError.invalidResponse
                 }
+                aggregateBytes += try encoder.encode(BighelpJSONValue.object(row.raw)).count
+                guard aggregateBytes <= DirectHermesSessionValidation.maximumHistoryBytes else {
+                    throw WorkspaceClientError.capacityExceeded
+                }
                 allRows.append(row)
                 guard allRows.count <= DirectHermesSessionValidation.maximumHistoryRows else {
                     throw WorkspaceClientError.capacityExceeded
                 }
             }
-            if pageRows.count < pageLimit { break }
+            let hasMore = pagination["has_more"]?.boolean
+            if hasMore == false || (hasMore == nil && pageRows.count < pageLimit) {
+                reachedEnd = true
+                break
+            }
+            if pageRows.isEmpty {
+                guard hasMore != true else { throw WorkspaceClientError.invalidResponse }
+                reachedEnd = true
+                break
+            }
             offset += pageRows.count
+        }
+        guard reachedEnd else {
+            throw WorkspaceClientError.capacityExceeded
         }
         return try ScheduledTaskRunResult.project(
             sessionID: id,

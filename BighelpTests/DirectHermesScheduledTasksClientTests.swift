@@ -365,8 +365,8 @@ struct DirectHermesScheduledTasksClientTests {
             "session_id": .string("cron_job-1_1744876800"),
             "profile": .string("research"),
             "messages": .array([
-                .object(["id": .integer(1), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
-                .object(["id": .integer(2), "role": .string("assistant"), "content": .string("## Daily Summary\n\nAll checks passed."), "timestamp": .number(1_744_876_825)]),
+                .object(["id": .integer(1), "session_id": .string("cron_job-1_1744876800"), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
+                .object(["id": .integer(2), "session_id": .string("cron_job-1_1744876800"), "role": .string("assistant"), "content": .string("## Daily Summary\n\nAll checks passed."), "timestamp": .number(1_744_876_825)]),
             ]),
             "pagination": .object(["offset": .integer(0), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(2)]),
         ])]
@@ -378,6 +378,46 @@ struct DirectHermesScheduledTasksClientTests {
         #expect(result.status == .completed)
         #expect(transport.calls.map(\.operation) == [.sessionDetail, .sessionHistory])
         #expect(!transport.calls.contains(where: { $0.operation == .scheduledTaskRun || $0.operation == .sessionResume }))
+    }
+
+    @Test func runResultRequiresSessionsReadCapability() async throws {
+        let transport = try SchedulerPerformer()
+        transport.allowSessionsRead = false
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        }
+        #expect(transport.calls.isEmpty)
+    }
+
+    @Test func http404SessionReadRefusalMapsToNotFoundAndUnavailable() throws {
+        let request = DirectHermesHTTPRequest(path: "/api/sessions/cron_job-1_pruned", method: .get)
+        let url = try #require(URL(string: "https://example.test/api/sessions/cron_job-1_pruned"))
+        let jsonHTTP = try #require(HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        ))
+        let jsonResponse = DirectHermesHTTP.Response(
+            http: jsonHTTP,
+            body: Data(#"{"detail":"Session not found"}"#.utf8)
+        )
+        let refusal = try #require(DirectHermesHTTP.sessionReadNotFound(request, jsonResponse))
+        let mapped = DirectHermesWorkspaceClient.workspaceError(refusal, for: .sessionDetail)
+        guard case WorkspaceClientError.rejected(code: "not_found", message: _) = mapped else {
+            Issue.record("Expected WorkspaceClientError.rejected(code: not_found), got \(mapped)")
+            return
+        }
+
+        // An HTML proxy/gate 404 page is NOT treated as a Hermes pruned-session refusal.
+        let htmlHTTP = try #require(HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/html"]
+        ))
+        let htmlResponse = DirectHermesHTTP.Response(http: htmlHTTP, body: Data("<html>404</html>".utf8))
+        #expect(DirectHermesHTTP.sessionReadNotFound(request, htmlResponse) == nil)
     }
 
     @Test func runResultMapsNotFoundToUnavailableError() async throws {
@@ -413,10 +453,16 @@ private final class SchedulerPerformer: WorkspaceOperationPerforming {
     struct Call { let operation: WorkspaceOperation; let payload: [String: BighelpJSONValue] }
     var owner: WorkspaceOwner?
     var allowMutations = true
+    var allowSessionsRead = true
     var replaceOwnerAfterResponse = false
     var capabilities: WorkspaceCapabilities {
-        .init(owner: owner, values: allowMutations
-              ? [.schedulesRead: .available, .schedulesEdit: .available, .schedulesRun: .available] : [:])
+        var values: [WorkspaceCapability: WorkspaceCapabilityState] = allowMutations
+            ? [.schedulesRead: .available, .schedulesEdit: .available, .schedulesRun: .available]
+            : [:]
+        if allowSessionsRead {
+            values[.sessionsRead] = .available
+        }
+        return .init(owner: owner, values: values)
     }
     var calls: [Call] = []
     var responses: [WorkspaceOperation: [Result<[String: BighelpJSONValue], WorkspaceClientError>]] = [:]

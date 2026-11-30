@@ -202,25 +202,57 @@ struct ScheduledAlertLinkTests {
         #expect(route.showsTaskLink)
     }
 
-    @Test func matchesCronRunIDToLongestOwningTaskInSameProfile() {
+    @Test func unverifiedEventNeverOpensSavedChatFromPushHint() {
+        let directChatRef = reference("juniper", "20261020_090000_ab12cd")
+        let destination = BighelpScheduledAlertLinks.resolveScheduledRun(
+            eventDetail: nil,
+            eventType: "scheduled.completed",
+            profileIDHint: "juniper",
+            sessionReference: directChatRef,
+            fallbackPreviewHint: "Untrusted push preview",
+            records: [chat],
+            tasks: tasks
+        )
+        guard case .runResult(let route) = destination else {
+            Issue.record("Expected unavailable runResult route, never an unverified deliveryChat")
+            return
+        }
+        #expect(route.runID == nil)
+        #expect(route.fallbackPreview == nil)
+        #expect(route.originChatSessionID == nil)
+        #expect(route.unavailableReason != nil)
+    }
+
+    @Test func matchesUniqueCronRunIDAndRejectsAmbiguousPrefixes() {
+        let distinct: [ScheduledTask] = [
+            .fixture(id: "morning-brief", agentID: "juniper", name: "Morning brief"),
+            .fixture(id: "nightly-review", agentID: "juniper", name: "Nightly review"),
+            .fixture(id: "morning-brief", agentID: "atlas", name: "Atlas brief"),
+        ]
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_morning-brief_1744876800",
+            profileID: "juniper",
+            in: distinct
+        )?.id == "morning-brief")
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_output:morning-brief:1744876800",
+            profileID: "juniper",
+            in: distinct
+        )?.id == "morning-brief")
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_morning-brief_1744876800",
+            profileID: "unknown",
+            in: distinct
+        ) == nil)
+
+        // Overlapping prefixes in the same profile are ambiguous and return nil instead of guessing.
         let overlapping: [ScheduledTask] = [
             .fixture(id: "brief", agentID: "juniper", name: "Brief"),
             .fixture(id: "brief_daily", agentID: "juniper", name: "Daily brief"),
-            .fixture(id: "brief_daily", agentID: "atlas", name: "Atlas brief"),
         ]
         #expect(BighelpScheduledAlertLinks.task(
             forCronRunID: "cron_brief_daily_1744876800",
             profileID: "juniper",
-            in: overlapping
-        )?.id == "brief_daily")
-        #expect(BighelpScheduledAlertLinks.task(
-            forCronRunID: "cron_output:brief:1744876800",
-            profileID: "juniper",
-            in: overlapping
-        )?.id == "brief")
-        #expect(BighelpScheduledAlertLinks.task(
-            forCronRunID: "cron_brief_daily_1744876800",
-            profileID: "unknown",
             in: overlapping
         ) == nil)
     }

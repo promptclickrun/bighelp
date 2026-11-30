@@ -199,6 +199,7 @@ final class ScheduledTasksStore {
                 runResultsByKey[key] = .scriptOutput(from: run)
                 runResultLoadStates[key] = .loaded
             } else {
+                runResultsByKey.removeValue(forKey: key)
                 runResultLoadStates[key] = .unavailable("This script run's output is no longer available.")
             }
             return
@@ -216,10 +217,28 @@ final class ScheduledTasksStore {
             runResultLoadStates[key] = .loaded
         } catch let error as ScheduledTaskRunLoadError {
             guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            runResultsByKey.removeValue(forKey: key)
             runResultLoadStates[key] = .unavailable(error.localizedDescription)
         } catch {
             guard generation == accountGeneration, runResultRequests[key] == request else { return }
+            if Self.isAuthoritativeDenial(error) {
+                runResultsByKey.removeValue(forKey: key)
+            }
             runResultLoadStates[key] = .failed(message(for: error))
+        }
+    }
+
+    private static func isAuthoritativeDenial(_ error: any Error) -> Bool {
+        guard let workspaceError = error as? WorkspaceClientError else { return false }
+        switch workspaceError {
+        case .authenticationRequired:
+            return true
+        case .rejected(let code, _):
+            guard let code else { return false }
+            return ["forbidden", "unauthorized", "access_denied", "permission_denied", "not_found"]
+                .contains(code.lowercased())
+        default:
+            return false
         }
     }
 

@@ -340,6 +340,8 @@ struct ScheduledTaskRunView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("scheduled-task.run-result.unavailable")
             if let verifiedNotificationPreview {
                 Divider()
                 VStack(alignment: .leading, spacing: BighelpTokens.space4) {
@@ -354,7 +356,6 @@ struct ScheduledTaskRunView: View {
             }
         }
         .padding(.vertical, BighelpTokens.space4)
-        .accessibilityIdentifier("scheduled-task.run-result.unavailable")
     }
 
     private func outputActionRow(_ text: String) -> some View {

@@ -1,3 +1,5 @@
+import AVFoundation
+import WebRTC
 import Foundation
 import Testing
 @testable import Bighelp
@@ -178,6 +180,118 @@ struct BighelpRealtimeAudioPeerTests {
         claim.release()
         #expect(session.calls == ["configure", "activate", "deactivate"])
     }
+
+    @Test func realtimePeerHandlesInterruptionBeganEndedWithAndWithoutResume() async throws {
+        let session = CountingAudioSession()
+        let coordinator = VoiceAudioSessionCoordinator(session: session)
+        let peer = BighelpRealtimeAudioPeer(captureEnabled: false, sessionCoordinator: coordinator)
+        defer { peer.close() }
+        _ = try await peer.makeOffer()
+
+        var interruptionEvents: [Bool] = []
+        var endedWithoutResumeCount = 0
+        peer.onInterruption = { interruptionEvents.append($0) }
+        peer.onInterruptionEndedWithoutResume = { endedWithoutResumeCount += 1 }
+
+        peer.handleInterruptionBegan()
+        #expect(peer.isInterrupted)
+        #expect(interruptionEvents == [true])
+        #expect(endedWithoutResumeCount == 0)
+
+        // Ending with shouldResume == true resumes audio without ending the call.
+        peer.handleInterruptionEnded(shouldResume: true)
+        #expect(!peer.isInterrupted)
+        #expect(interruptionEvents == [true, false])
+        #expect(endedWithoutResumeCount == 0)
+
+        // Ending with shouldResume == false signals the model to end the call cleanly.
+        peer.handleInterruptionBegan()
+        #expect(peer.isInterrupted)
+        peer.handleInterruptionEnded(shouldResume: false)
+        #expect(peer.isInterrupted)
+        #expect(interruptionEvents == [true, false, true])
+        #expect(endedWithoutResumeCount == 1)
+    }
+
+    @Test func realtimePeerOldDeviceUnavailableKeepsCallAliveOnReplacementRoute() async throws {
+        let session = CountingAudioSession()
+        let coordinator = VoiceAudioSessionCoordinator(session: session)
+        let peer = BighelpRealtimeAudioPeer(captureEnabled: false, sessionCoordinator: coordinator)
+        defer { peer.close() }
+        _ = try await peer.makeOffer()
+
+        var interruptionEvents: [Bool] = []
+        var endedWithoutResumeCount = 0
+        var routes: [String] = []
+        peer.onInterruption = { interruptionEvents.append($0) }
+        peer.onInterruptionEndedWithoutResume = { endedWithoutResumeCount += 1 }
+        peer.onAudioRoute = { routes.append($0) }
+
+        peer.handleRouteChange(reason: .oldDeviceUnavailable)
+        #expect(!peer.isInterrupted)
+        #expect(interruptionEvents == [false])
+        #expect(endedWithoutResumeCount == 0)
+        #expect(!routes.isEmpty)
+        #expect(peer.connectionState != .failed && peer.connectionState != .closed)
+    }
+
+    @Test func foregroundResumeRecoversWithoutSystemInterruptionEnded() {
+        var state = BighelpAudioRecoveryState()
+        state.beginInterruption()
+        #expect(state.isInterrupted)
+        let missingRoute = state.foregroundResume(hasValidInputRoute: false)
+        #expect(!missingRoute)
+        #expect(state.isInterrupted)
+        let recovered = state.foregroundResume(hasValidInputRoute: true)
+        #expect(recovered)
+        #expect(!state.isInterrupted)
+        #expect(state.shouldEnableCapture)
+    }
+
+    @Test func peerResourcesBalancesActivationCountAcrossReactivationAndTeardown() throws {
+        let driver = FakeRTCAudioSessionDriver()
+        let coordinator = VoiceAudioSessionCoordinator(session: CountingAudioSession())
+        let resources = LiveVoicePeerResources(audioDriver: driver)
+
+        try resources.acquireAudio(captureEnabled: true, coordinator: coordinator)
+        #expect(resources.activationCount == 1)
+        #expect(driver.rtcActiveCount == 1)
+        #expect(driver.avSessionReactivations == 0)
+
+        // When RTCAudioSession is still active, reactivation uses AVAudioSession directly
+        // without inflating activationCount.
+        try resources.reactivateAudioSession()
+        #expect(resources.activationCount == 1)
+        #expect(driver.rtcActiveCount == 1)
+        #expect(driver.avSessionReactivations == 1)
+
+        // Failed AVAudioSession reactivation propagates error without changing activationCount.
+        driver.failNextAVActivation = true
+        #expect(throws: FakeRTCAudioSessionDriver.Failure.self) {
+            try resources.reactivateAudioSession()
+        }
+        #expect(resources.activationCount == 1)
+
+        // When RTCAudioSession became inactive, reactivation re-acquires an RTC ref.
+        driver.simulatedIsActive = false
+        driver.failNextRTCActivation = true
+        #expect(throws: FakeRTCAudioSessionDriver.Failure.self) {
+            try resources.reactivateAudioSession()
+        }
+        #expect(resources.activationCount == 1)
+
+        driver.failNextRTCActivation = false
+        try resources.reactivateAudioSession()
+        #expect(resources.activationCount == 2)
+        #expect(driver.rtcActiveCount == 2)
+
+        // Closing unwinds every recorded activation so zero RTCAudioSession refs leak.
+        resources.close()
+        #expect(resources.activationCount == 0)
+        #expect(driver.rtcActiveCount == 0)
+        #expect(!driver.isAudioEnabled)
+    }
+
 }
 
 private final class CountingAudioSession: VoiceAudioSessionControlling, @unchecked Sendable {
@@ -186,4 +300,44 @@ private final class CountingAudioSession: VoiceAudioSessionControlling, @uncheck
     var calls: [String] { lock.withLock { recorded } }
     func configure(for use: VoiceAudioUse) throws { lock.withLock { recorded.append("configure") } }
     func setActive(_ active: Bool) throws { lock.withLock { recorded.append(active ? "activate" : "deactivate") } }
+}
+
+
+private final class FakeRTCAudioSessionDriver: LiveVoiceRTCAudioSessionDriver, @unchecked Sendable {
+    enum Failure: Error { case activationFailed }
+    var useManualAudio = false
+    var isAudioEnabled = false
+    var simulatedIsActive = false
+    var rtcActiveCount = 0
+    var avSessionReactivations = 0
+    var failNextRTCActivation = false
+    var failNextAVActivation = false
+    var isActive: Bool { simulatedIsActive }
+    func lockForConfiguration() {}
+    func unlockForConfiguration() {}
+    func setCategory(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
+                     options: AVAudioSession.CategoryOptions) throws {}
+    func setRTCActive(_ active: Bool) throws {
+        if active {
+            if failNextRTCActivation {
+                failNextRTCActivation = false
+                throw Failure.activationFailed
+            }
+            rtcActiveCount += 1
+            simulatedIsActive = true
+        } else {
+            rtcActiveCount -= 1
+            if rtcActiveCount <= 0 { simulatedIsActive = false }
+        }
+    }
+    func setAVSessionActive(_ active: Bool) throws {
+        if active {
+            if failNextAVActivation {
+                failNextAVActivation = false
+                throw Failure.activationFailed
+            }
+            avSessionReactivations += 1
+        }
+    }
+    func removeDelegate(_ delegate: any RTCAudioSessionDelegate) {}
 }

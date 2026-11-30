@@ -53,4 +53,61 @@ struct GeminiLivePlayerRestartTests {
         try await wait(for: 2, finished)
         #expect(finished.count == 2, "Audio scheduled after the restart plays")
     }
+
+    @Test func interruptionStateDefersConfigChangesUntilResume() {
+        var state = GeminiLiveInterruptionState()
+        #expect(!state.isSystemInterrupted)
+        let deferredBeforeInterruption = state.deferConfigurationChangeIfInterrupted()
+        #expect(!deferredBeforeInterruption)
+
+        state.beginInterruption()
+        #expect(state.isSystemInterrupted)
+        let deferredDuringInterruption = state.deferConfigurationChangeIfInterrupted()
+        #expect(deferredDuringInterruption)
+        #expect(state.needsEngineRebuild)
+
+        let rebuildOnResume = state.endInterruption(shouldResume: true)
+        #expect(rebuildOnResume)
+        #expect(!state.isSystemInterrupted)
+        #expect(!state.needsEngineRebuild)
+
+        state.beginInterruption()
+        let deferredBeforeDecline = state.deferConfigurationChangeIfInterrupted()
+        #expect(deferredBeforeDecline)
+        let rebuildOnDecline = state.endInterruption(shouldResume: false)
+        #expect(!rebuildOnDecline)
+        #expect(!state.isSystemInterrupted)
+        #expect(!state.needsEngineRebuild)
+    }
+
+    @Test func geminiPeerHandlesInterruptionWithoutResumeAndClearsCallbacksOnClose() {
+        let peer = GeminiLiveAudioPeer()
+        var interruptions: [Bool] = []
+        var endedWithoutResume = 0
+        var states: [BighelpRealtimeAudioPeer.ConnectionState] = []
+        peer.onInterruption = { interruptions.append($0) }
+        peer.onInterruptionEndedWithoutResume = { endedWithoutResume += 1 }
+        peer.onConnectionState = { states.append($0) }
+
+        peer.handleInterruptionBegan()
+        #expect(interruptions == [true])
+        #expect(peer.audioCounts.interruptions == 1)
+        #expect(endedWithoutResume == 0)
+
+        peer.handleInterruptionEnded(shouldResume: false)
+        #expect(endedWithoutResume == 1)
+        #expect(states.isEmpty)
+
+        peer.close()
+        #expect(peer.onInterruption == nil)
+        #expect(peer.onInterruptionEndedWithoutResume == nil)
+        #expect(peer.onConnectionState == nil)
+        #expect(peer.onAudioRoute == nil)
+        #expect(peer.onEvent == nil)
+
+        peer.handleInterruptionBegan()
+        peer.handleInterruptionEnded(shouldResume: false)
+        #expect(interruptions == [true])
+        #expect(endedWithoutResume == 1)
+    }
 }

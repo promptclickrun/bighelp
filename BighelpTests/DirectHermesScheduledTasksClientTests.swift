@@ -456,7 +456,7 @@ private final class SchedulerPerformer: WorkspaceOperationPerforming {
     var allowSessionsRead = true
     var replaceOwnerAfterResponse = false
     var capabilities: WorkspaceCapabilities {
-        var values: [WorkspaceCapability: WorkspaceCapabilityState] = allowMutations
+        var values: [WorkspaceCapability: WorkspaceAvailability] = allowMutations
             ? [.schedulesRead: .available, .schedulesEdit: .available, .schedulesRun: .available]
             : [:]
         if allowSessionsRead {

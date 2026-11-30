@@ -73,7 +73,7 @@ struct ScheduledTaskRunView: View {
     }
 
     private var resolvedTask: ScheduledTask? {
-        if let taskID = route.taskID ?? result?.taskID,
+        if let taskID = result?.taskID ?? route.taskID,
            let task = store.task(id: taskID, agentID: route.agentID) {
             return task
         }
@@ -132,16 +132,19 @@ struct ScheduledTaskRunView: View {
 
     private var effectiveStatus: ScheduledTaskRunStatus {
         if let result {
+            if result.status == .running { return .running }
             // Preserve an authoritative failure status from a verified `scheduled.failed`
-            // notification even after the session transcript loads, unless the run is still active.
-            if route.statusHint == .failed, result.status != .running {
+            // notification even after the session transcript loads.
+            if result.status == .failed || route.statusHint == .failed {
                 return .failed
             }
+            if result.status == .completed { return .completed }
+            if let hint = route.statusHint, hint != .unknown { return hint }
             return result.status
         }
         if let hint = route.statusHint { return hint }
         if let knownRun {
-            return knownRun.isActive ? .running : (knownRun.endedAt == nil ? .stopped : .completed)
+            return knownRun.isActive ? .running : (knownRun.endedAt == nil ? .stopped : .unknown)
         }
         return .unknown
     }
@@ -246,12 +249,12 @@ struct ScheduledTaskRunView: View {
                         .bighelpFont(.body)
                         .foregroundStyle(theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let fallbackPreviewText {
+                    if let verifiedNotificationPreview {
                         VStack(alignment: .leading, spacing: BighelpTokens.space4) {
                             Text("Notification summary")
                                 .bighelpFont(.metadata)
                                 .foregroundStyle(theme.secondaryText)
-                            MarkdownMessageView(document: MarkdownDocument(fallbackPreviewText))
+                            MarkdownMessageView(document: MarkdownDocument(verifiedNotificationPreview))
                         }
                     }
                     Button("Retry") {
@@ -596,10 +599,28 @@ struct ScheduledTaskRunView: View {
             await store.load()
         }
         guard let runID = route.runID, !route.agentID.isEmpty else { return }
-        if runID.hasPrefix("cron_output:"), knownRun == nil, let task = resolvedTask {
-            await store.loadRuns(id: task.id, agentID: task.agentID, limit: 100)
+        var runsLoadError: String?
+        var searchedRunLimit: Int?
+        if runID.hasPrefix("cron_output:"), knownRun == nil {
+            if let task = resolvedTask {
+                let lookupLimit = 100
+                await store.loadRuns(id: task.id, agentID: task.agentID, limit: lookupLimit)
+                if case .failed(let message) = store.runsLoadState(for: task) {
+                    runsLoadError = message
+                } else if store.runs(for: task).count >= lookupLimit {
+                    searchedRunLimit = lookupLimit
+                }
+            } else if case .failed(let message) = store.loadState {
+                runsLoadError = message
+            }
         }
-        await store.loadRunResult(runID: runID, agentID: route.agentID, knownRun: knownRun)
+        await store.loadRunResult(
+            runID: runID,
+            agentID: route.agentID,
+            knownRun: knownRun,
+            runsLoadError: runsLoadError,
+            searchedRunLimit: searchedRunLimit
+        )
     }
 
     @BighelpThemeReader private var theme

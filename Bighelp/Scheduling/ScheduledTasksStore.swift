@@ -188,7 +188,13 @@ final class ScheduledTasksStore {
     }
 
     /// Loads the full saved result of one specific scheduled task run without triggering a new run.
-    func loadRunResult(runID: String, agentID: String, knownRun: ScheduledTaskRun? = nil) async {
+    func loadRunResult(
+        runID: String,
+        agentID: String,
+        knownRun: ScheduledTaskRun? = nil,
+        runsLoadError: String? = nil,
+        searchedRunLimit: Int? = nil
+    ) async {
         let key = ScheduledTaskRunIdentity(profileID: agentID, runID: runID)
         let generation = accountGeneration
         let request = UUID()
@@ -200,7 +206,15 @@ final class ScheduledTasksStore {
                 runResultLoadStates[key] = .loaded
             } else {
                 runResultsByKey.removeValue(forKey: key)
-                runResultLoadStates[key] = .unavailable("This script run's output is no longer available.")
+                if let runsLoadError {
+                    runResultLoadStates[key] = .failed(runsLoadError)
+                } else if let searchedRunLimit {
+                    runResultLoadStates[key] = .unavailable(
+                        "This script run's summary is outside the latest \(searchedRunLimit) runs or is no longer stored on your computer."
+                    )
+                } else {
+                    runResultLoadStates[key] = .unavailable("This script run's output is no longer available.")
+                }
             }
             return
         }

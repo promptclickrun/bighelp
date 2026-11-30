@@ -171,8 +171,8 @@ extension RootShellView {
                         taskID: id,
                         taskNameHint: resolvedTask?.displayName,
                         occurredAtHint: run?.lastActiveAt ?? run?.startedAt,
-                        statusHint: run.map { $0.isActive ? .running : ($0.endedAt == nil ? .stopped : .completed) },
-                        fallbackPreview: run?.preview,
+                        statusHint: run.map { $0.isActive ? .running : ($0.endedAt == nil ? .stopped : .unknown) },
+                        fallbackPreview: nil,
                         showsTaskLink: false
                     ))
                 }

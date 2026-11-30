@@ -15,8 +15,8 @@ struct BighelpExternalSessionOpen: Equatable, Sendable {
         /// alert can name its job's chat or the job instead (`BighelpScheduledAlertLinks`).
         case reference(profileID: String, sessionReference: String, isScheduledRun: Bool)
         /// A scheduled task completion/failure alert that should open the specific run's result.
-        /// Production managed notifications supply `eventID` and verify the run coordinate with the
-        /// host; local demo/UI-test triggers may supply `knownRunID` / `knownTaskID` directly.
+        /// Production managed notifications verify `verifiedDetail` with the host before switching
+        /// hosts or opening; local demo/UI-test triggers may supply `knownRunID` / `knownTaskID` directly.
         case scheduledRun(
             hostID: UUID?,
             profileID: String?,
@@ -26,7 +26,8 @@ struct BighelpExternalSessionOpen: Equatable, Sendable {
             knownRunID: String? = nil,
             knownTaskID: String? = nil,
             fallbackPreview: String? = nil,
-            unavailableReason: String? = nil
+            unavailableReason: String? = nil,
+            verifiedDetail: BighelpManagedEventDetail? = nil
         )
     }
     /// The tap changed the computer in use to reach this chat. `from` is the one it left, nil when
@@ -95,6 +96,7 @@ final class BighelpExternalSessionOpenCenter {
         knownTaskID: String? = nil,
         fallbackPreview: String? = nil,
         unavailableReason: String? = nil,
+        verifiedDetail: BighelpManagedEventDetail? = nil,
         switchedHost: BighelpExternalSessionOpen.HostSwitch? = nil
     ) {
         pending = BighelpExternalSessionOpen(
@@ -107,7 +109,8 @@ final class BighelpExternalSessionOpenCenter {
                 knownRunID: knownRunID,
                 knownTaskID: knownTaskID,
                 fallbackPreview: fallbackPreview,
-                unavailableReason: unavailableReason
+                unavailableReason: unavailableReason,
+                verifiedDetail: verifiedDetail
             ),
             switchedHost: switchedHost
         )

@@ -252,6 +252,7 @@ struct RootShellView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             connectionKeeper.setActive(phase == .active)
+            if phase != .active { cancelPendingScheduledAlertOpen() }
             if phase == .background { rememberOpenChat() }
             if phase == .background, let store = nativeWorkspaceStore {
                 // Closed only if the app stays away; a Shortcut still running keeps it.
@@ -303,9 +304,7 @@ struct RootShellView: View {
             sessionRestoreTask?.cancel()
             sessionRestoreTask = nil
             sessionRestoreRequest = nil
-            scheduledAlertOpenTask?.cancel()
-            scheduledAlertOpenTask = nil
-            scheduledAlertOpenToken = nil
+            cancelPendingScheduledAlertOpen()
         }
         .onChange(of: scenePhase) { _, phase in
             // A quick trip away (the app switcher, a widget, a notification opened) keeps the phone tools,
@@ -1150,6 +1149,7 @@ struct RootShellView: View {
         // The way back from Shortcuts to a phone-tool call: not a screen to open.
         if DeviceToolHandoff.shared.handleCallback(url) { return }
         guard let route = BighelpIncomingURLRoute.parse(url) else { return }
+        cancelPendingScheduledAlertOpen()
         if holdsLinkForItsComputer(url) { return }
         // Opened while the app starts or comes back, a link found no workspace
         // ("host unavailable") or opened its chat under an alert. It waits for
@@ -1332,13 +1332,16 @@ struct RootShellView: View {
     func openExternalSession(_ open: BighelpExternalSessionOpen) {
         switch open.target {
         case .catalog(let sessionID):
+            cancelPendingScheduledAlertOpen()
             guard BighelpExternalSessionOpenCenter.shared.consume(open) else { return }
             handleIncomingURL(BighelpWidgetSnapshot.chatURL(sessionID))
             return
         case .reference(let profileID, let reference, let isScheduledRun):
+            cancelPendingScheduledAlertOpen()
             openNotifiedChat(open, profileID: profileID, reference: reference, isScheduledRun: isScheduledRun)
         case .scheduledRun(let hostID, let profileID, let eventID, let eventType, let sessionReference,
-                           let knownRunID, let knownTaskID, let fallbackPreview, let unavailableReason):
+                           let knownRunID, let knownTaskID, let fallbackPreview, let unavailableReason,
+                           let verifiedDetail):
             openNotifiedScheduledRun(
                 open,
                 hostID: hostID,
@@ -1349,9 +1352,11 @@ struct RootShellView: View {
                 knownRunID: knownRunID,
                 knownTaskID: knownTaskID,
                 fallbackPreview: fallbackPreview,
-                unavailableReason: unavailableReason
+                unavailableReason: unavailableReason,
+                verifiedDetail: verifiedDetail
             )
         case .stored(let hostID, let profileID, let storedSessionID):
+            cancelPendingScheduledAlertOpen()
             openStoredChat(open, hostID: hostID, profileID: profileID, storedSessionID: storedSessionID)
         }
     }
@@ -1520,6 +1525,7 @@ struct RootShellView: View {
     }
 
     func openSession(_ session: SessionSummary) {
+        cancelPendingScheduledAlertOpen()
         let route = AppRoute.chat(conversationID: session.id)
         // The island's Reply: this chat's message box takes the keyboard once it shows.
         if ChatReplyRequest.take() { appState.requestReply(in: session.id) }

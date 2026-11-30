@@ -245,15 +245,56 @@ struct ScheduledAlertLinkTests {
             in: distinct
         ) == nil)
 
-        // Overlapping prefixes in the same profile are ambiguous and return nil instead of guessing.
-        let overlapping: [ScheduledTask] = [
+        // Overlapping prefix where longer task was deleted: shorter "brief" cannot steal
+        // "cron_brief_daily_1744876800" because "daily_1744876800" is not a valid timestamp suffix.
+        let shorterOnly: [ScheduledTask] = [
+            .fixture(id: "brief", agentID: "juniper", name: "Brief"),
+        ]
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_daily_1744876800",
+            profileID: "juniper",
+            in: shorterOnly
+        ) == nil)
+
+        // When both tasks exist, only "brief_daily" has a valid timestamp suffix.
+        let distinctSuffixes: [ScheduledTask] = [
             .fixture(id: "brief", agentID: "juniper", name: "Brief"),
             .fixture(id: "brief_daily", agentID: "juniper", name: "Daily brief"),
         ]
         #expect(BighelpScheduledAlertLinks.task(
             forCronRunID: "cron_brief_daily_1744876800",
             profileID: "juniper",
-            in: overlapping
+            in: distinctSuffixes
+        )?.id == "brief_daily")
+
+        // Truly ambiguous numeric-segment overlap returns nil instead of guessing.
+        let numericOverlap: [ScheduledTask] = [
+            .fixture(id: "brief", agentID: "juniper", name: "Brief"),
+            .fixture(id: "brief_2026", agentID: "juniper", name: "Brief 2026"),
+        ]
+        #expect(BighelpScheduledAlertLinks.task(
+            forCronRunID: "cron_brief_2026_1744876800",
+            profileID: "juniper",
+            in: numericOverlap
         ) == nil)
+    }
+
+    @Test func classifiesOnlyExplicitMissingEventPluginErrorsAsUnavailable() {
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 410, code: "gone")
+        ))
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "event_not_found")
+        ))
+        #expect(BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "event_expired")
+        ))
+        // Inactive or missing enrollment 404 is NOT an expired/deleted scheduled run.
+        #expect(!BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "enrollment_not_found")
+        ))
+        #expect(!BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(
+            DirectHostNotificationError.rejected(status: 404, code: "not_found")
+        ))
     }
 }

@@ -121,7 +121,7 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
     }
 
     static func scriptOutput(from run: ScheduledTaskRun) -> ScheduledTaskRunResult {
-        let status: ScheduledTaskRunStatus = run.isActive ? .running : (run.endedAt == nil ? .stopped : .completed)
+        let status: ScheduledTaskRunStatus = run.isActive ? .running : (run.endedAt == nil ? .stopped : .unknown)
         let text = run.preview?.trimmingCharacters(in: .whitespacesAndNewlines)
         let output = (text?.isEmpty == false) ? run.preview : nil
         return ScheduledTaskRunResult(
@@ -233,10 +233,15 @@ struct ScheduledTaskRunResult: Equatable, Sendable {
             status = .running
         } else if detailStatus == "failed" || detailStatus == "error" || detailHasError {
             status = .failed
-        } else if endedAt != nil || output != nil {
+        } else if detailStatus == "completed" || detailStatus == "ok" || detailStatus == "success" || detailStatus == "succeeded" {
             status = .completed
-        } else {
+        } else if detailStatus == "stopped" || detailStatus == "cancelled" || detailStatus == "canceled" {
             status = .stopped
+        } else {
+            // Hermes session detail does not guarantee success vs failure unless `status` or
+            // `error` is present; show neutral `.unknown` ("Finished") unless a verified alert
+            // supplies an authoritative status hint.
+            status = .unknown
         }
 
         return ScheduledTaskRunResult(

@@ -43,6 +43,7 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
     }
 
     private(set) var integration: BighelpManagedNotificationIntegration?
+    private var activeManagedOpenID = UUID()
     private(set) var constructionAttemptCount = 0
     private(set) var automaticAttemptCount = 0
     private(set) var rootHookInstallationCount = 0
@@ -368,25 +369,56 @@ final class BighelpManagedNotificationComposition: HostNotificationSetupServing 
             registry?.notificationSetupError = "This managed notification did not contain a valid event type. No conversation was opened."
             return
         }
+        let openID = UUID()
+        activeManagedOpenID = openID
         // Scheduled task notifications carry an event ID whose verified event detail names the
-        // exact cron run session (or a `delivery.` chat notification). Route them through the
-        // scheduled-run handler so tapping opens that specific run's full result rather than the
-        // task configuration or originating chat.
-        if BighelpScheduledAlertLinks.isScheduledRun(type),
-           let host = integration.service.host(forEvent: open.eventID, eventType: type), let registry {
-            let previous = registry.selectedHostID
-            if previous != host.id { registry.select(host.id) }
-            if registry.selectedHostID == host.id {
-                BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
-                    hostID: host.id,
-                    profileID: open.agentID,
+        // exact cron run session (or a `delivery.` chat notification). Verify the event with its
+        // host BEFORE switching `registry.selectedHostID` so spoofed, stale, or failed pushes
+        // never switch the user's active computer.
+        if BighelpScheduledAlertLinks.isScheduledRun(type) {
+            guard let registry else { return }
+            do {
+                let verified = try await integration.service.fetchVerifiedEvent(
                     eventID: open.eventID,
-                    eventType: type,
-                    sessionReference: open.sessionReference,
-                    switchedHost: previous == host.id ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
-                )
+                    eventType: type
+                ) { !Task.isCancelled && self.isCurrent(owner) && self.activeManagedOpenID == openID }
+                guard self.isCurrent(owner), self.activeManagedOpenID == openID else { return }
+                let previous = registry.selectedHostID
+                if previous != verified.hostID { registry.select(verified.hostID) }
+                if registry.selectedHostID == verified.hostID {
+                    BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                        hostID: verified.hostID,
+                        profileID: verified.profile,
+                        eventID: open.eventID,
+                        eventType: type,
+                        sessionReference: open.sessionReference,
+                        verifiedDetail: verified.detail,
+                        switchedHost: previous == verified.hostID ? nil : BighelpExternalSessionOpen.HostSwitch(from: previous)
+                    )
+                }
+            } catch is CancellationError {
                 return
+            } catch DirectHermesError.secureStorageChanged {
+                return
+            } catch {
+                guard self.isCurrent(owner), self.activeManagedOpenID == openID else { return }
+                if BighelpScheduledAlertLinks.isAuthoritativeMissingEvent(error) {
+                    BighelpExternalSessionOpenCenter.shared.requestScheduledRun(
+                        hostID: registry.selectedHostID,
+                        profileID: nil,
+                        eventID: nil,
+                        eventType: "scheduled.unknown",
+                        sessionReference: nil,
+                        knownRunID: nil,
+                        knownTaskID: nil,
+                        fallbackPreview: nil,
+                        unavailableReason: "This notification's details could not be loaded from your computer."
+                    )
+                } else {
+                    registry.notificationSetupError = "This scheduled task alert couldn't be verified right now. Check your connection and try again."
+                }
             }
+            return
         }
         // Straight to the chat: the alert names its computer (its grant), agent and chat, and the
         // phone already has that chat saved. Asking the host first took seconds and failed whenever

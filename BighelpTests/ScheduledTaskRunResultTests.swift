@@ -53,6 +53,7 @@ struct ScheduledTaskRunResultTests {
             "source": .string("cron"),
             "title": .string("Release blocker scan"),
             "model": .string("claude-sonnet-4"),
+            "status": .string("ok"),
             "started_at": .number(1_744_876_800),
             "ended_at": .number(1_744_876_820),
             "is_active": .boolean(false),
@@ -144,10 +145,70 @@ struct ScheduledTaskRunResultTests {
 
         let result = ScheduledTaskRunResult.scriptOutput(from: run)
         #expect(result.runID == run.id)
-        #expect(result.status == .completed)
+        #expect(result.status == .unknown)
         #expect(result.isPartialOutput)
         #expect(result.output == "/dev/disk1s1 42% used")
         #expect(!result.hasCollapsibleDetails)
+    }
+
+    @Test func omittedHostStatusProjectsAsUnknownInsteadOfAssumingCompleted() throws {
+        let rows: [DirectHermesHistoryRow] = [
+            try DirectHermesHistoryRow(.object([
+                "id": .integer(1),
+                "session_id": .string("cron_job-1_1744876800"),
+                "role": .string("assistant"),
+                "content": .string("Task aborted halfway."),
+                "timestamp": .number(1_744_876_820),
+            ]), sessionID: "cron_job-1_1744876800"),
+        ]
+        let detail: [String: BighelpJSONValue] = [
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("engineering"),
+            "ended_at": .number(1_744_876_820),
+            "is_active": .boolean(false),
+        ]
+        let result = try ScheduledTaskRunResult.project(
+            sessionID: "cron_job-1_1744876800",
+            agentID: "engineering",
+            detail: detail,
+            rows: rows
+        )
+        #expect(result.status == .unknown)
+    }
+
+    @Test func cloudflareAccessDenialMapsToAuthenticationRequired() {
+        #expect(
+            DirectHermesWorkspaceClient.workspaceError(DirectHermesError.cloudflareAccessDenied, for: .sessionDetail)
+                as? WorkspaceClientError == .authenticationRequired
+        )
+        #expect(
+            DirectHermesWorkspaceClient.workspaceError(DirectHermesError.invalidAccessCredentials, for: .sessionDetail)
+                as? WorkspaceClientError == .authenticationRequired
+        )
+    }
+
+    @Test func scriptOutputLookupFailureRemainsRetryableInsteadOfUnavailable() async {
+        let client = RunResultStubClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "ops")
+        await store.loadRunResult(
+            runID: "cron_output:job-1:1744876800",
+            agentID: "ops",
+            knownRun: nil,
+            runsLoadError: "Couldn't reach host."
+        )
+        #expect(store.runResultLoadState(runID: "cron_output:job-1:1744876800", agentID: "ops") == .failed("Couldn't reach host."))
+
+        await store.loadRunResult(
+            runID: "cron_output:job-1:1744876800",
+            agentID: "ops",
+            knownRun: nil,
+            searchedRunLimit: 100
+        )
+        if case .unavailable(let reason) = store.runResultLoadState(runID: "cron_output:job-1:1744876800", agentID: "ops") {
+            #expect(reason.contains("100"))
+        } else {
+            Issue.record("Expected unavailable state mentioning the 100-run window")
+        }
     }
 
     @Test func storeEvictsCachedTranscriptWhenRemovedOrDeniedOnRefresh() async {

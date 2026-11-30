@@ -105,16 +105,18 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
 
         let pageLimit = 100
         var offset = 0
+        var resolvedHistorySessionID: String?
         var allRows: [DirectHermesHistoryRow] = []
         var seenRowIDs = Set<Int>()
         var aggregateBytes = 0
         var reachedEnd = false
         let encoder = JSONEncoder()
         while offset < DirectHermesSessionValidation.maximumHistoryRows {
+            let querySessionID = resolvedHistorySessionID ?? id
             let response: [String: BighelpJSONValue]
             do {
                 response = try await scope.perform(.sessionHistory, [
-                    "session_id": .string(id),
+                    "session_id": .string(querySessionID),
                     "profile": .string(profile),
                     "limit": .integer(pageLimit),
                     "offset": .integer(offset),
@@ -125,8 +127,14 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                 throw ScheduledTaskRunLoadError.unavailable
             }
             let stored = try DirectHermesSessionValidation.string(response["session_id"])
-            guard DirectHermesSessionValidation.same(stored, id) else {
-                throw WorkspaceClientError.invalidResponse
+            if let expectedStored = resolvedHistorySessionID {
+                guard DirectHermesSessionValidation.same(stored, expectedStored) else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+            } else {
+                // Hermes may resolve a compacted session ID to its successor on the first history
+                // page; adopt the validated returned session ID for subsequent pages.
+                resolvedHistorySessionID = stored
             }
             if let returnedProfile = response["profile"] {
                 guard let returnedProfile = returnedProfile.string,

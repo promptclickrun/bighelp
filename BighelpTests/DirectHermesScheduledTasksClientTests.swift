@@ -357,6 +357,7 @@ struct DirectHermesScheduledTasksClientTests {
             "source": .string("cron"),
             "title": .string("Morning brief"),
             "model": .string("claude-sonnet-4"),
+            "status": .string("completed"),
             "started_at": .number(1_744_876_800),
             "ended_at": .number(1_744_876_825),
             "is_active": .boolean(false),
@@ -378,6 +379,45 @@ struct DirectHermesScheduledTasksClientTests {
         #expect(result.status == .completed)
         #expect(transport.calls.map(\.operation) == [.sessionDetail, .sessionHistory])
         #expect(!transport.calls.contains(where: { $0.operation == .scheduledTaskRun || $0.operation == .sessionResume }))
+    }
+
+    @Test func runResultAdoptsCompactionSuccessorSessionIDAcrossHistoryPages() async throws {
+        let transport = try SchedulerPerformer()
+        transport.responses[.sessionDetail] = [.success([
+            "id": .string("cron_job-1_1744876800"),
+            "profile": .string("research"),
+            "source": .string("cron"),
+            "status": .string("completed"),
+            "started_at": .number(1_744_876_800),
+            "ended_at": .number(1_744_876_825),
+            "is_active": .boolean(false),
+        ])]
+        transport.responses[.sessionHistory] = [
+            .success([
+                "session_id": .string("cron_job-1_1744876800_compacted"),
+                "profile": .string("research"),
+                "messages": .array([
+                    .object(["id": .integer(1), "session_id": .string("cron_job-1_1744876800_compacted"), "role": .string("user"), "content": .string("Summarize the day."), "timestamp": .number(1_744_876_800)]),
+                ]),
+                "pagination": .object(["offset": .integer(0), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(1), "has_more": .boolean(true)]),
+            ]),
+            .success([
+                "session_id": .string("cron_job-1_1744876800_compacted"),
+                "profile": .string("research"),
+                "messages": .array([
+                    .object(["id": .integer(2), "session_id": .string("cron_job-1_1744876800_compacted"), "role": .string("assistant"), "content": .string("Compacted summary ready."), "timestamp": .number(1_744_876_825)]),
+                ]),
+                "pagination": .object(["offset": .integer(1), "limit": .integer(100), "order": .string("oldest"), "returned": .integer(1), "has_more": .boolean(false)]),
+            ]),
+        ]
+
+        let result = try await client(transport).runResult(sessionID: "cron_job-1_1744876800", agentID: "research")
+        #expect(result.runID == "cron_job-1_1744876800")
+        #expect(result.output == "Compacted summary ready.")
+        let historyCalls = transport.calls.filter { $0.operation == .sessionHistory }
+        #expect(historyCalls.count == 2)
+        #expect(historyCalls[0].payload["session_id"] == .string("cron_job-1_1744876800"))
+        #expect(historyCalls[1].payload["session_id"] == .string("cron_job-1_1744876800_compacted"))
     }
 
     @Test func runResultRequiresSessionsReadCapability() async throws {

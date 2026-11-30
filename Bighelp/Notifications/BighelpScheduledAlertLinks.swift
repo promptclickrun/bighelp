@@ -41,27 +41,55 @@ enum BighelpScheduledAlertLinks {
 
     /// Finds the agent's task whose ID is encoded in a Hermes cron run session ID
     /// (`cron_<jobID>_<timestamp>` or `cron_output:<jobID>:<timestamp>`).
-    /// Returns nil when more than one task matches so overlapping task ID prefixes never guess.
+    /// Validates the trailing run-suffix format and returns nil when ambiguous so overlapping or
+    /// deleted task ID prefixes never steal another task's run.
     static func task(forCronRunID runID: String, profileID: String, in tasks: [ScheduledTask]) -> ScheduledTask? {
         let profileTasks = tasks.filter { $0.agentID.utf8.elementsEqual(profileID.utf8) }
         guard !profileTasks.isEmpty else { return nil }
 
         let matches: [ScheduledTask]
         if runID.hasPrefix("cron_output:") {
-            matches = profileTasks.filter { task in
-                let prefix = "cron_output:\(task.id):"
-                return runID.hasPrefix(prefix) && runID.count > prefix.count
+            let parts = runID.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[0] == "cron_output", !parts[1].isEmpty, !parts[2].isEmpty else {
+                return nil
             }
+            let jobID = String(parts[1])
+            matches = profileTasks.filter { $0.id.utf8.elementsEqual(jobID.utf8) }
         } else if runID.hasPrefix("cron_") {
             matches = profileTasks.filter { task in
                 let prefix = "cron_\(task.id)_"
-                return runID.hasPrefix(prefix) && runID.count > prefix.count
+                guard runID.hasPrefix(prefix), runID.count > prefix.count else { return false }
+                let suffix = runID.dropFirst(prefix.count)
+                return isValidCronRunSuffix(suffix)
             }
         } else {
             return nil
         }
 
         return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// Accepts Hermes cron timestamp suffixes (`20260417_070000`, `1744876800`, `20260417_070000_123456`)
+    /// and demo/test run suffixes (`run-...`), while rejecting suffixes that still contain another
+    /// job's name segment (e.g. `daily_1744876800` when matching shorter prefix `brief`).
+    private static func isValidCronRunSuffix(_ suffix: Substring) -> Bool {
+        guard !suffix.isEmpty else { return false }
+        if suffix.hasPrefix("run-") {
+            return suffix.count > 4
+        }
+        guard let first = suffix.first, first.isASCII, first.isNumber else { return false }
+        return suffix.allSatisfy { ($0.isASCII && $0.isNumber) || $0 == "_" }
+    }
+
+    /// True only when the host notification plugin explicitly reported that the specific event
+    /// expired or is no longer present — NOT for inactive/missing enrollment, auth, or transport errors.
+    static func isAuthoritativeMissingEvent(_ error: any Error) -> Bool {
+        guard let hostError = error as? DirectHostNotificationError else { return false }
+        if case .rejected(let status, let code) = hostError {
+            if status == 410 { return true }
+            return ["event_not_found", "event_expired"].contains(code.lowercased())
+        }
+        return false
     }
 
     /// Resolves where a tapped scheduled-task notification should navigate.
@@ -79,7 +107,11 @@ enum BighelpScheduledAlertLinks {
         records: [SessionRecord],
         tasks: [ScheduledTask]
     ) -> ScheduledRunDestination {
-        let statusHint: ScheduledTaskRunStatus = eventType == "scheduled.failed" ? .failed : .completed
+        let statusHint: ScheduledTaskRunStatus = switch eventType {
+        case "scheduled.failed": .failed
+        case "scheduled.completed": .completed
+        default: .unknown
+        }
 
         if let detail = eventDetail {
             if isDeliveryNotification(turnID: detail.turnId) {

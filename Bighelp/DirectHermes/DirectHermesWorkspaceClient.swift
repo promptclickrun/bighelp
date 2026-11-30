@@ -861,7 +861,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         guard let direct = error as? DirectHermesError else { return WorkspaceClientError.transportUnavailable }
         if direct.outcomeIsUnknown { return WorkspaceClientError.outcomeUnknown }
         switch direct {
-        case .invalidCredentials, .authenticationRequired: return WorkspaceClientError.authenticationRequired
+        case .invalidCredentials, .authenticationRequired, .invalidAccessCredentials, .cloudflareAccessDenied:
+            return WorkspaceClientError.authenticationRequired
         case .rpcRejected(let code, _) where code == -32601: return WorkspaceClientError.unavailable(.unsupportedOperation)
         case .rpcRejected(_, let message): return WorkspaceClientError.rejected(code: nil, message: message)
         case .invalidResponse: return WorkspaceClientError.invalidResponse

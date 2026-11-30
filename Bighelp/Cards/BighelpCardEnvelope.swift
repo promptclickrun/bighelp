@@ -96,11 +96,11 @@ extension BighelpCardEnvelope {
     var spokenText: String {
         switch self {
         case .card(let card):
-            let summary = card.spokenSummary
-            return summary.isEmpty ? card.title : summary
+            let summary = card.spokenSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+            return summary.isEmpty ? card.title.trimmingCharacters(in: .whitespacesAndNewlines) : summary
         case .legacy(let card):
             return [card.title, card.subtitle ?? ""]
-                .map { MarkdownDocument($0).visiblePlainText }
+                .map { MarkdownDocument($0).visiblePlainText.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: ". ")
         }

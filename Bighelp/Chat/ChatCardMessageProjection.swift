@@ -120,27 +120,22 @@ struct ChatCardMessageProjection: Equatable, Sendable {
                 index += 1
                 // A card shown inside an ordinary code example is not a card
                 // instruction. Consume the outer Markdown fence as one block.
-                if indentation <= 3, let marker = trimmed.first, marker == "`" || marker == "~" {
-                    let fenceLength = trimmed.prefix(while: { $0 == marker }).count
-                    if fenceLength >= 3 {
-                        while index < lines.count {
-                            let candidate = lines[index]
-                            markdownLines.append(candidate)
-                            index += 1
-                            let closing = candidate.drop(while: { $0 == " " })
-                            let count = closing.prefix(while: { $0 == marker }).count
-                            if candidate.count - closing.count <= 3, count >= fenceLength,
-                               closing.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty { break }
-                        }
+                if let fence = MarkdownCodeFence.opening(line) {
+                    while index < lines.count {
+                        let candidate = lines[index]
+                        markdownLines.append(candidate)
+                        index += 1
+                        if fence.isClosing(candidate) { break }
                     }
                 }
                 continue
             }
 
             var closingIndex: Int?
+            let cardFence = MarkdownCodeFence(marker: "`", length: 3, language: Self.fenceLanguage)
             var cursor = index + 1
             while cursor < lines.count {
-                if lines[cursor].trimmingCharacters(in: .whitespaces) == "```" {
+                if cardFence.isClosing(lines[cursor]) {
                     closingIndex = cursor
                     break
                 }
@@ -189,8 +184,15 @@ extension ChatCardMessageProjection {
             switch segment {
             case .markdown(let document):
                 let words = document.blocks.filter { block in
-                    if case .code = block { return false }
-                    return true
+                    switch block {
+                    case .code:
+                        return false
+                    case .paragraph(let markdown):
+                        let firstLine = markdown.prefix { $0 != "\n" }
+                        return MarkdownCodeFence.opening(String(firstLine)) == nil
+                    default:
+                        return true
+                    }
                 }
                 spoken = MarkdownDocument(blocks: words).visiblePlainText
             case .table(let table):

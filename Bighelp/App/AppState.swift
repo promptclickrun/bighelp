@@ -29,12 +29,19 @@ final class AppState {
     var path: [AppRoute] = []
     /// The chat last opened (`activateConversation`).
     private var activatedConversationID: String?
-    /// The chat the person opened last, while it is still on the stack. Back, a tab or anything
-    /// else that takes it off ends it: it once kept naming a chat that had closed, and the phone
-    /// tools and Needs you went on treating that chat as the open one.
+    /// The chat the person opened last, while it is still on the stack, else the topmost chat
+    /// still on the stack (for example after returning from a chat pushed out of Sessions or a
+    /// fork). Back, a tab or anything else that takes every chat off ends it: it once kept naming
+    /// a chat that had closed, and the phone tools and Needs you went on treating that chat as the
+    /// open one.
     var activeConversationID: String? {
-        guard let id = activatedConversationID, path.contains(.chat(conversationID: id)) else { return nil }
-        return id
+        if let id = activatedConversationID, path.contains(.chat(conversationID: id)) {
+            return id
+        }
+        return path.reversed().lazy.compactMap { route -> String? in
+            if case .chat(let id) = route { return id }
+            return nil
+        }.first
     }
     /// The chat whose bot reaches this phone's tools: the chat opened last, also after Back to a list
     /// while that bot still works. A bot that goes on working must not lose the phone's tools
@@ -102,6 +109,17 @@ final class AppState {
 
     func open(_ route: AppRoute) {
         path.append(route)
+    }
+
+    /// Opens `route`, or returns to the copy already on the stack so a shared-model page never
+    /// stacks on itself when reached again (for example, swiping to This computer's chats from a
+    /// chat opened out of it).
+    func openOrReturn(to route: AppRoute) {
+        if let open = path.lastIndex(of: route) {
+            path.removeSubrange(path.index(after: open)...)
+        } else {
+            path.append(route)
+        }
     }
 
     /// Switches to `tab` and opens `routes` on it. On the Mac they open a moment

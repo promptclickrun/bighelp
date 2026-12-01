@@ -102,6 +102,7 @@ struct HomeSettingsMigrationTests {
             #expect(Migration.remapped(mode, edgeDefault: .newChat) == .newChat, "\(mode) on the right")
         }
         #expect(Migration.remapped("inbox", edgeDefault: .sessions) == .home)
+        #expect(Migration.remapped("sessionsPage", edgeDefault: .sessions) == .sessionsPage)
         #expect(Migration.remapped("quickWorkspace", edgeDefault: .sessions) == .quickWorkspace)
         #expect(Migration.remapped("none", edgeDefault: .newChat) == WorkspaceSwipeAction.none)
         #expect(Migration.remapped(nil, edgeDefault: .newChat) == .newChat)

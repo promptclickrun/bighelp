@@ -148,6 +148,44 @@ struct AppStateTests {
         #expect(state.path == [.sessions, .chat(conversationID: "current")])
     }
 
+    /// Swiping back to This computer's chats from a chat opened out of it returns to that single
+    /// Sessions copy instead of stacking duplicates over the same model, while swiping from a chat
+    /// opened elsewhere still pushes over it so Back returns to that chat.
+    @Test func returningToSessionsKeepsOneCopyAndClearsTheClosedChat() {
+        let state = AppState()
+        state.openOrReturn(to: .sessions)
+        #expect(state.path == [.sessions])
+
+        state.openOrReturn(to: .sessions)
+        #expect(state.path == [.sessions])
+
+        state.activateConversation(id: "first", source: .sessions)
+        #expect(state.path == [.sessions, .chat(conversationID: "first")])
+        #expect(state.activeConversationID == "first")
+
+        state.openOrReturn(to: .sessions)
+        #expect(state.path == [.sessions])
+        #expect(state.activeConversationID == nil)
+
+        state.path = []
+        state.activateConversation(id: "origin", source: .sessions)
+        state.openOrReturn(to: .sessions)
+        #expect(state.path == [.chat(conversationID: "origin"), .sessions])
+        #expect(state.activeConversationID == "origin")
+
+        state.activateConversation(id: "next", source: .sessions)
+        #expect(state.path == [.chat(conversationID: "origin"), .sessions, .chat(conversationID: "next")])
+        #expect(state.activeConversationID == "next")
+
+        state.openOrReturn(to: .sessions)
+        #expect(state.path == [.chat(conversationID: "origin"), .sessions])
+        #expect(state.activeConversationID == "origin")
+
+        state.path.removeLast()
+        #expect(state.path == [.chat(conversationID: "origin")])
+        #expect(state.activeConversationID == "origin")
+    }
+
     /// A tab is a root: picking one (the bar, the sidebar, ⌘1–⌘3) closes whatever was pushed.
     @Test func selectingATabClosesWhatWasPushed() {
         let state = AppState()

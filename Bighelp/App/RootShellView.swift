@@ -726,6 +726,10 @@ struct RootShellView: View {
             openNewChat()
         case .sessions:
             appState.select(.chats)
+        case .sessionsPage:
+            // The computer in use's own list, pushed where the person is, so Back returns to it.
+            // Same page as Chats › More › This computer (`ChatsInboxContext.onOpenThisComputer`).
+            openSessions(filteredTo: nil)
         case .agents:
             appState.select(.bots)
         case .home:
@@ -1086,7 +1090,7 @@ struct RootShellView: View {
     /// The computer in use's Sessions page over where the person is; `agentID` shows one bot's chats.
     func openSessions(filteredTo agentID: String?) {
         guard featureStore.prepareSessions(filteredTo: agentID) else { return }
-        if appState.path.last != .sessions { appState.open(.sessions) }
+        appState.openOrReturn(to: .sessions)
     }
 
     /// Scheduled tasks over where the person is; `agentID` shows one bot's routines.

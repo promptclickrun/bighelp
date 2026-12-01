@@ -716,6 +716,21 @@ struct SettingsStoreTests {
         #expect(settings.rightEdgeSwipeAction == .newChat)
     }
 
+    @Test func theComputersOwnChatListCanBeAnEdgeSwipe() {
+        let suiteName = #function
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = SettingsStore(defaults: defaults)
+        settings.leftEdgeSwipeAction = .sessionsPage
+
+        #expect(WorkspaceSwipeAction.allCases.contains(.sessionsPage), "offered in the picker")
+        #expect(!WorkspaceSwipeAction.retiredRawValues.contains(WorkspaceSwipeAction.sessionsPage.rawValue))
+        #expect(defaults.string(forKey: "loopdy.workspace.leftEdgeSwipeAction") == "sessionsPage")
+        #expect(SettingsStore(defaults: defaults).leftEdgeSwipeAction == .sessionsPage)
+    }
+
     @Test func explicitlySavedEdgeSwipeChoicesAreNeverReplacedByNewDefaults() {
         let suiteName = #function
         let defaults = UserDefaults(suiteName: suiteName)!

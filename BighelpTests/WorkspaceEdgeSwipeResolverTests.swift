@@ -46,5 +46,21 @@ struct WorkspaceEdgeSwipeResolverTests {
             leftAction: .quickWorkspace,
             rightAction: .none
         ) == nil)
+
+        #expect(WorkspaceEdgeSwipeResolver.resolve(
+            start: CGPoint(x: 12, y: 220),
+            translation: CGSize(width: 88, height: 10),
+            containerWidth: 390,
+            leftAction: .sessionsPage,
+            rightAction: .newChat
+        ) == .sessionsPage)
+
+        #expect(WorkspaceEdgeSwipeResolver.resolve(
+            start: CGPoint(x: 382, y: 220),
+            translation: CGSize(width: -90, height: 8),
+            containerWidth: 390,
+            leftAction: .sessions,
+            rightAction: .sessionsPage
+        ) == .sessionsPage)
     }
 }

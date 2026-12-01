@@ -266,6 +266,15 @@ struct ScreenPostureTests {
         #expect(ChatImageStackStart(index: 1, screen: BighelpScreenGeometry(posture: .open)).presentsFullScreen)
     }
 
+    @Test func aChatReachedThroughThisComputersChatsStillSplitsToday() {
+        #expect(!RootShellView.showsChatOverPage(in: []))
+        #expect(!RootShellView.showsChatOverPage(in: [.sessions]))
+        #expect(RootShellView.showsChatOverPage(in: [.chat(conversationID: "a")]))
+        #expect(RootShellView.showsChatOverPage(in: [.codeBatch(id: UUID())]))
+        #expect(RootShellView.showsChatOverPage(in: [.sessions, .chat(conversationID: "a")]))
+        #expect(RootShellView.showsChatOverPage(in: [.chat(conversationID: "a"), .sessions]))
+    }
+
     @Test func theSwitcherSettingStartsOnForPhonesAndKeepsTheChoice() {
         let name = "chat-switcher-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!

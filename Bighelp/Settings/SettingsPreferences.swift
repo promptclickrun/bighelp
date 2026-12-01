@@ -332,16 +332,22 @@ enum ChatReasoningPlacement: String, CaseIterable, Identifiable, Sendable {
 enum WorkspaceSwipeAction: String, CaseIterable, Identifiable, Sendable {
     case quickWorkspace
     case newChat
+    /// The Chats view: every chat on every computer, under one row of chips.
     case sessions
+    /// The computer in use's own Sessions page, the same one Chats › More › This computer opens:
+    /// projects, the chats still in Codex or Claude Code, and the filters (Type, Bot, Project,
+    /// Started in).
+    case sessionsPage
     case agents
     case home
     case profile
     case none
 
     /// In the picker's order. "Bot page or Settings" is this bot's page in a chat and Settings elsewhere;
-    /// "Sidebar" opens it where there is one, else Chats.
+    /// "Sidebar" opens it where there is one, else Chats. "This computer's chats" is named after the
+    /// row it mirrors on Chats, so the swipes read as the same destinations the lists offer.
     static let allCases: [WorkspaceSwipeAction] = [
-        .newChat, .sessions, .agents, .home, .profile, .quickWorkspace, .none,
+        .newChat, .sessions, .sessionsPage, .agents, .home, .profile, .quickWorkspace, .none,
     ]
 
     /// Saved values no action has any more: Inbox, and the swipes that switched between the three modes.
@@ -364,6 +370,7 @@ enum WorkspaceSwipeAction: String, CaseIterable, Identifiable, Sendable {
         case .quickWorkspace: String(localized: "Sidebar")
         case .newChat: String(localized: "New chat")
         case .sessions: String(localized: "Chats")
+        case .sessionsPage: String(localized: "This computer's chats")
         case .agents: String(localized: "Bots")
         case .home: String(localized: "Home")
         case .profile: String(localized: "Bot page or Settings")
@@ -376,6 +383,7 @@ enum WorkspaceSwipeAction: String, CaseIterable, Identifiable, Sendable {
         case .quickWorkspace: "sidebar.left"
         case .newChat: "square.and.pencil"
         case .sessions: "clock.arrow.circlepath"
+        case .sessionsPage: "desktopcomputer"
         case .agents: "person.2"
         case .home: "house"
         case .profile: "person.crop.circle"

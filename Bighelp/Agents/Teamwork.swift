@@ -17,12 +17,40 @@ struct TeamworkStatus: Equatable, Sendable {
         let agents: [String]
 
         /// The words the person reads: the name the computer was linked with, else its id.
-        var title: String { note.isEmpty ? name.capitalized : note }
+        var title: String {
+            let cleaned = Self.cleanNote(note)
+            return cleaned.isEmpty ? name.capitalized : cleaned
+        }
 
         /// The agents it serves, as a person says them, or that it has a main one.
         var agentsText: String {
             agents.isEmpty ? String(localized: "its main agent")
                 : agents.map(\.capitalized).joined(separator: ", ")
+        }
+
+        /// Strips control/bidi characters, collapses line breaks and repeated whitespace, and caps length.
+        static func cleanNote(_ raw: String) -> String {
+            var collapsed = ""
+            var lastWasSpace = true
+            for scalar in raw.unicodeScalars.prefix(1024) {
+                let value = scalar.value
+                if value == 0x061C || (0x200E...0x200F).contains(value)
+                    || (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value) {
+                    continue
+                }
+                if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                    if !lastWasSpace {
+                        collapsed.append(" ")
+                        lastWasSpace = true
+                    }
+                    continue
+                }
+                if CharacterSet.controlCharacters.contains(scalar) { continue }
+                collapsed.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            }
+            if collapsed.hasSuffix(" ") { collapsed.removeLast() }
+            return String(collapsed.prefix(200))
         }
     }
 
@@ -59,13 +87,26 @@ struct TeamworkStatus: Equatable, Sendable {
         failed = ids("failed")
         // A computer linked to none sends no `peers`, and one whose entry lists no agents still
         // counts: its main agent answers to the peer's own name.
-        peers = (json["peers"]?.array ?? []).prefix(8).compactMap { value in
-            guard let row = value.object, let name = row["name"]?.string,
-                  AgentTalkIdentity.agentID(fromHandle: name) != nil else { return nil }
-            let listed = (row["agents"]?.array ?? []).prefix(32).compactMap { $0.string }
-            let agents = listed.compactMap { AgentTalkIdentity.agentID(fromHandle: $0) }
-            return Peer(name: name, note: String((row["note"]?.string ?? "").prefix(200)), agents: agents)
+        var seenPeers: Set<String> = []
+        var parsedPeers: [Peer] = []
+        for value in (json["peers"]?.array ?? []).prefix(64) {
+            guard parsedPeers.count < 8 else { break }
+            guard let row = value.object, let rawName = row["name"]?.string else { continue }
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard AgentTalkIdentity.isProfileID(name), seenPeers.insert(name).inserted else { continue }
+            var seenAgents: Set<String> = []
+            var peerAgents: [String] = []
+            for item in (row["agents"]?.array ?? []).prefix(64) {
+                guard peerAgents.count < 32 else { break }
+                guard let rawAgent = item.string else { continue }
+                let agent = rawAgent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard AgentTalkIdentity.isProfileID(agent), seenAgents.insert(agent).inserted else { continue }
+                peerAgents.append(agent)
+            }
+            let note = Peer.cleanNote(row["note"]?.string ?? "")
+            parsedPeers.append(Peer(name: name, note: note, agents: peerAgents))
         }
+        peers = parsedPeers
     }
 }
 

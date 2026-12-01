@@ -44,8 +44,9 @@ extension SettingsView {
                 // linked on their own computer, not from here.
                 if let peers = teamworkModel.peerSummary {
                     rowLabel(String(localized: "Other computers"), detail: peers, symbol: "network",
-                             showsChevron: false)
+                             showsChevron: false, detailLineLimit: nil)
                         .bighelpSettingsRowInsets()
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("settings.teamwork.peers")
                 }
             }
@@ -99,7 +100,7 @@ extension SettingsView {
 
     /// A root row: its icon tile, its title and, when it has one, its value under it.
     func rowLabel(_ title: String, detail: String? = nil, symbol: String, tint: Color? = nil,
-                  showsChevron: Bool = true) -> some View {
+                  showsChevron: Bool = true, detailLineLimit: Int? = 1) -> some View {
         HStack(spacing: BighelpTokens.space12) {
             BighelpIconTile(systemName: symbol, tint: tint)
             VStack(alignment: .leading, spacing: 2) {
@@ -110,7 +111,7 @@ extension SettingsView {
                     Text(detail)
                         .bighelpFont(.metadata)
                         .foregroundStyle(theme.secondaryText)
-                        .lineLimit(1)
+                        .lineLimit(detailLineLimit)
                 }
             }
             Spacer(minLength: BighelpTokens.space8)
@@ -121,6 +122,7 @@ extension SettingsView {
                     .accessibilityHidden(true)
             }
         }
+        .padding(.vertical, detailLineLimit == nil ? BighelpTokens.space8 : 0)
         .frame(minHeight: 52)
         .contentShape(.rect)
         .padding(.horizontal, BighelpMenuRowLayout.labelInset)

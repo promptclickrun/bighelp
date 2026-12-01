@@ -299,14 +299,25 @@ struct TeamworkTests {
     @Test func otherComputersAreReadLeniently() throws {
         let status = try TeamworkStatus(json: [
             "enabled": .boolean(true), "agents": .array([]), "reached": .array([]), "failed": .array([]),
-            "peers": .array([.object(["name": .string("family"), "note": .string("the family computer"),
-                                      "agents": .array([.string("eva"), .string("Bad Id!")])]),
-                             .object(["name": .string("no url?")]),
-                             .object(["name": .string("Bad Name!")])]),
+            "peers": .array([
+                .object(["name": .string(" Family "), "note": .string("  the \u{202E}family\ncomputer\u{0007}  "),
+                         "agents": .array([.string("Eva"), .string("EVA"), .string("hermes"), .string("default"),
+                                           .string("Bad Id!"), .string("other/eva"), .string("@eva")])]),
+                .object(["name": .string("family"), "note": .string("duplicate"), "agents": .array([.string("sage")])]),
+                .object(["name": .string("no url?")]),
+                .object(["name": .string("Bad Name!")]),
+                .object(["name": .string("@prefixed")]),
+                .object(["name": .string("peer/nested")]),
+                .object(["name": .string("peer.local")]),
+                .object(["name": .string("studio"), "note": .string("   \n\t "), "agents": .array([])]),
+            ]),
         ])
-        #expect(status.peers.map(\.name) == ["family"])
-        #expect(status.peers.first?.title == "the family computer")
-        #expect(status.peers.first?.agents == ["eva"])
+        #expect(status.peers.map(\.name) == ["family", "studio"])
+        #expect(status.peers[0].title == "the family computer")
+        #expect(status.peers[0].agents == ["eva", "hermes", "default"])
+        #expect(status.peers[0].agentsText == "Eva, Hermes, Default")
+        #expect(status.peers[1].title == "Studio")
+        #expect(status.peers[1].agentsText == "its main agent")
         // A computer linked to none sends no key at all, and reads as none rather than failing.
         #expect(try TeamworkStatus(json: ["enabled": .boolean(true)]).peers.isEmpty)
     }
@@ -317,9 +328,26 @@ struct TeamworkTests {
         #expect(model.peerSummary == "the cabin computer: Ada")
     }
 
+    @Test func multipleOtherComputersJoinIntoSummary() async {
+        let status = TeamworkStatus(
+            enabled: true, agents: [], reached: [], failed: [],
+            peers: [
+                TeamworkStatus.Peer(name: "cabin", note: "the cabin computer", agents: ["ada"]),
+                TeamworkStatus.Peer(name: "family", note: "   ", agents: ["eva", "sage"]),
+                TeamworkStatus.Peer(name: "studio", note: "", agents: []),
+            ]
+        )
+        let model = TeamworkModel(client: StaticTeamworkClient(status: status))
+        await model.refresh()
+        #expect(model.peerSummary == "the cabin computer: Ada · Family: Eva, Sage · Studio: its main agent")
+    }
+
     @Test func aPeerWithNoListedAgentsSaysItHasAMainOne() {
         let peer = TeamworkStatus.Peer(name: "family", note: "", agents: [])
         #expect(peer.agentsText == "its main agent")
+        #expect(peer.title == "Family")
+        let blankNote = TeamworkStatus.Peer(name: "family", note: "  \n ", agents: [])
+        #expect(blankNote.title == "Family")
     }
 
     @Test func switchSaysWhatItDoes() async {
@@ -345,6 +373,13 @@ struct TeamworkTests {
         await model.set(true)
         #expect(model.detail == "The computer didn't save it for Nova. Try again.")
     }
+}
+
+@MainActor
+private final class StaticTeamworkClient: TeamworkClient {
+    let status: TeamworkStatus
+    init(status: TeamworkStatus) { self.status = status }
+    func team(enabled: Bool?) async throws -> TeamworkStatus { status }
 }
 
 @MainActor

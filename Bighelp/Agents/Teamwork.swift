@@ -10,18 +10,37 @@ struct TeamworkStatus: Equatable, Sendable {
         let role: String
     }
 
+    /// Another computer whose agents this one can message (Hermes `hermes peer`).
+    struct Peer: Equatable, Sendable {
+        let name: String
+        let note: String
+        let agents: [String]
+
+        /// The words the person reads: the name the computer was linked with, else its id.
+        var title: String { note.isEmpty ? name.capitalized : note }
+
+        /// The agents it serves, as a person says them, or that it has a main one.
+        var agentsText: String {
+            agents.isEmpty ? String(localized: "its main agent")
+                : agents.map(\.capitalized).joined(separator: ", ")
+        }
+    }
+
     let enabled: Bool
     let agents: [Agent]
     /// Agents whose instructions carry the team brief now.
     let reached: [String]
     /// Agents the computer didn't save it for.
     let failed: [String]
+    /// Other computers this one can message; empty when it's linked to none.
+    let peers: [Peer]
 
-    init(enabled: Bool, agents: [Agent], reached: [String], failed: [String]) {
+    init(enabled: Bool, agents: [Agent], reached: [String], failed: [String], peers: [Peer] = []) {
         self.enabled = enabled
         self.agents = agents
         self.reached = reached
         self.failed = failed
+        self.peers = peers
     }
 
     /// Read leniently: an unknown key is ignored, a bad agent is skipped.
@@ -38,6 +57,15 @@ struct TeamworkStatus: Equatable, Sendable {
         }
         reached = ids("reached")
         failed = ids("failed")
+        // A computer linked to none sends no `peers`, and one whose entry lists no agents still
+        // counts: its main agent answers to the peer's own name.
+        peers = (json["peers"]?.array ?? []).prefix(8).compactMap { value in
+            guard let row = value.object, let name = row["name"]?.string,
+                  AgentTalkIdentity.agentID(fromHandle: name) != nil else { return nil }
+            let listed = (row["agents"]?.array ?? []).prefix(32).compactMap { $0.string }
+            let agents = listed.compactMap { AgentTalkIdentity.agentID(fromHandle: $0) }
+            return Peer(name: name, note: String((row["note"]?.string ?? "").prefix(200)), agents: agents)
+        }
     }
 }
 
@@ -84,8 +112,10 @@ final class DemoTeamworkClient: TeamworkClient {
         let agents = [TeamworkStatus.Agent(id: "finance", name: "Avery Park", role: "Finance agent"),
                       .init(id: "travel", name: "Mina Shah", role: "Travel agent"),
                       .init(id: "home", name: "Jordan Lee", role: "Home agent")]
+        // One other computer, so the row under the switch has something to show in demo.
+        let peers = [TeamworkStatus.Peer(name: "cabin", note: "the cabin computer", agents: ["ada"])]
         return TeamworkStatus(enabled: self.enabled, agents: agents,
-                              reached: self.enabled ? agents.map(\.id) : [], failed: [])
+                              reached: self.enabled ? agents.map(\.id) : [], failed: [], peers: peers)
     }
 }
 
@@ -139,6 +169,12 @@ final class TeamworkModel {
             errorMessage = enabled == nil ? nil
                 : String(localized: "The computer didn't save that. Try again in a moment.")
         }
+    }
+
+    /// The other computers this one's agents can message, as one line, or nil when there are none.
+    var peerSummary: String? {
+        guard let peers = status?.peers, !peers.isEmpty else { return nil }
+        return peers.map { "\($0.title): \($0.agentsText)" }.joined(separator: " · ")
     }
 
     /// The line under the switch: what it does, or why it can't change now.

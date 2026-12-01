@@ -40,6 +40,14 @@ extension SettingsView {
                              showsChevron: false)
                 }
                 .bighelpSettingsRowInsets()
+                // The other computers its agents can message (Hermes peers). Read only: they are
+                // linked on their own computer, not from here.
+                if let peers = teamworkModel.peerSummary {
+                    rowLabel(String(localized: "Other computers"), detail: peers, symbol: "network",
+                             showsChevron: false)
+                        .bighelpSettingsRowInsets()
+                        .accessibilityIdentifier("settings.teamwork.peers")
+                }
             }
         } header: {
             Text("Your bots")

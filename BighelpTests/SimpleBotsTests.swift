@@ -296,6 +296,32 @@ struct TeamworkTests {
         #expect(throws: WorkspaceClientError.self) { try TeamworkStatus(json: ["agents": .array([])]) }
     }
 
+    @Test func otherComputersAreReadLeniently() throws {
+        let status = try TeamworkStatus(json: [
+            "enabled": .boolean(true), "agents": .array([]), "reached": .array([]), "failed": .array([]),
+            "peers": .array([.object(["name": .string("family"), "note": .string("the family computer"),
+                                      "agents": .array([.string("eva"), .string("Bad Id!")])]),
+                             .object(["name": .string("no url?")]),
+                             .object(["name": .string("Bad Name!")])]),
+        ])
+        #expect(status.peers.map(\.name) == ["family"])
+        #expect(status.peers.first?.title == "the family computer")
+        #expect(status.peers.first?.agents == ["eva"])
+        // A computer linked to none sends no key at all, and reads as none rather than failing.
+        #expect(try TeamworkStatus(json: ["enabled": .boolean(true)]).peers.isEmpty)
+    }
+
+    @Test func otherComputersShowUnderTheSwitch() async {
+        let model = TeamworkModel(client: DemoTeamworkClientForTests())
+        await model.refresh()
+        #expect(model.peerSummary == "the cabin computer: Ada")
+    }
+
+    @Test func aPeerWithNoListedAgentsSaysItHasAMainOne() {
+        let peer = TeamworkStatus.Peer(name: "family", note: "", agents: [])
+        #expect(peer.agentsText == "its main agent")
+    }
+
     @Test func switchSaysWhatItDoes() async {
         let model = TeamworkModel(client: DemoTeamworkClientForTests())
         await model.refresh()

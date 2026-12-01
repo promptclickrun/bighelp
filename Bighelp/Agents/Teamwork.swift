@@ -10,18 +10,65 @@ struct TeamworkStatus: Equatable, Sendable {
         let role: String
     }
 
+    /// Another computer whose agents this one can message (Hermes `hermes peer`).
+    struct Peer: Equatable, Sendable {
+        let name: String
+        let note: String
+        let agents: [String]
+
+        /// The words the person reads: the name the computer was linked with, else its id.
+        var title: String {
+            let cleaned = Self.cleanNote(note)
+            return cleaned.isEmpty ? name.capitalized : cleaned
+        }
+
+        /// The agents it serves, as a person says them, or that it has a main one.
+        var agentsText: String {
+            agents.isEmpty ? String(localized: "its main agent")
+                : agents.map(\.capitalized).joined(separator: ", ")
+        }
+
+        /// Strips control/bidi characters, collapses line breaks and repeated whitespace, and caps length.
+        static func cleanNote(_ raw: String) -> String {
+            var collapsed = ""
+            var lastWasSpace = true
+            for scalar in raw.unicodeScalars.prefix(1024) {
+                let value = scalar.value
+                if value == 0x061C || (0x200E...0x200F).contains(value)
+                    || (0x202A...0x202E).contains(value) || (0x2066...0x2069).contains(value) {
+                    continue
+                }
+                if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                    if !lastWasSpace {
+                        collapsed.append(" ")
+                        lastWasSpace = true
+                    }
+                    continue
+                }
+                if CharacterSet.controlCharacters.contains(scalar) { continue }
+                collapsed.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            }
+            if collapsed.hasSuffix(" ") { collapsed.removeLast() }
+            return String(collapsed.prefix(200))
+        }
+    }
+
     let enabled: Bool
     let agents: [Agent]
     /// Agents whose instructions carry the team brief now.
     let reached: [String]
     /// Agents the computer didn't save it for.
     let failed: [String]
+    /// Other computers this one can message; empty when it's linked to none.
+    let peers: [Peer]
 
-    init(enabled: Bool, agents: [Agent], reached: [String], failed: [String]) {
+    init(enabled: Bool, agents: [Agent], reached: [String], failed: [String], peers: [Peer] = []) {
         self.enabled = enabled
         self.agents = agents
         self.reached = reached
         self.failed = failed
+        self.peers = peers
     }
 
     /// Read leniently: an unknown key is ignored, a bad agent is skipped.
@@ -38,6 +85,28 @@ struct TeamworkStatus: Equatable, Sendable {
         }
         reached = ids("reached")
         failed = ids("failed")
+        // A computer linked to none sends no `peers`, and one whose entry lists no agents still
+        // counts: its main agent answers to the peer's own name.
+        var seenPeers: Set<String> = []
+        var parsedPeers: [Peer] = []
+        for value in (json["peers"]?.array ?? []).prefix(64) {
+            guard parsedPeers.count < 8 else { break }
+            guard let row = value.object, let rawName = row["name"]?.string else { continue }
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard AgentTalkIdentity.isProfileID(name), seenPeers.insert(name).inserted else { continue }
+            var seenAgents: Set<String> = []
+            var peerAgents: [String] = []
+            for item in (row["agents"]?.array ?? []).prefix(64) {
+                guard peerAgents.count < 32 else { break }
+                guard let rawAgent = item.string else { continue }
+                let agent = rawAgent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard AgentTalkIdentity.isProfileID(agent), seenAgents.insert(agent).inserted else { continue }
+                peerAgents.append(agent)
+            }
+            let note = Peer.cleanNote(row["note"]?.string ?? "")
+            parsedPeers.append(Peer(name: name, note: note, agents: peerAgents))
+        }
+        peers = parsedPeers
     }
 }
 
@@ -84,8 +153,10 @@ final class DemoTeamworkClient: TeamworkClient {
         let agents = [TeamworkStatus.Agent(id: "finance", name: "Avery Park", role: "Finance agent"),
                       .init(id: "travel", name: "Mina Shah", role: "Travel agent"),
                       .init(id: "home", name: "Jordan Lee", role: "Home agent")]
+        // One other computer, so the row under the switch has something to show in demo.
+        let peers = [TeamworkStatus.Peer(name: "cabin", note: "the cabin computer", agents: ["ada"])]
         return TeamworkStatus(enabled: self.enabled, agents: agents,
-                              reached: self.enabled ? agents.map(\.id) : [], failed: [])
+                              reached: self.enabled ? agents.map(\.id) : [], failed: [], peers: peers)
     }
 }
 
@@ -139,6 +210,12 @@ final class TeamworkModel {
             errorMessage = enabled == nil ? nil
                 : String(localized: "The computer didn't save that. Try again in a moment.")
         }
+    }
+
+    /// The other computers this one's agents can message, as one line, or nil when there are none.
+    var peerSummary: String? {
+        guard let peers = status?.peers, !peers.isEmpty else { return nil }
+        return peers.map { "\($0.title): \($0.agentsText)" }.joined(separator: " · ")
     }
 
     /// The line under the switch: what it does, or why it can't change now.

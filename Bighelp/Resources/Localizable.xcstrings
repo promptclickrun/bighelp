@@ -13297,6 +13297,29 @@
         }
       }
     },
+    "its main agent": {
+      "comment": "Settings › Your bots › Other computers: shown when a peer lists no named agents (#1114). Drafts; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "sein Hauptagent"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "its main agent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "其主智能体"
+          }
+        }
+      }
+    },
     "Its ongoing chat": {
       "comment": "Simplified Chinese draft for Settings in named groups (#974); fluent-speaker review pending.",
       "localizations": {
@@ -19178,6 +19201,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "其他渠道"
+          }
+        }
+      }
+    },
+    "Other computers": {
+      "comment": "Settings › Your bots › Teamwork: linked peer computers row title (#1114). Drafts; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Andere Computer"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other computers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "其他电脑"
           }
         }
       }

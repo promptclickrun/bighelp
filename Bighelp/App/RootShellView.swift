@@ -726,6 +726,10 @@ struct RootShellView: View {
             openNewChat()
         case .sessions:
             appState.select(.chats)
+        case .sessionsPage:
+            // The computer in use's own list, pushed where the person is, so Back returns to it.
+            // Same page as Chats › More › This computer (`ChatsInboxContext.onOpenThisComputer`).
+            openSessions(filteredTo: nil)
         case .agents:
             appState.select(.bots)
         case .home:

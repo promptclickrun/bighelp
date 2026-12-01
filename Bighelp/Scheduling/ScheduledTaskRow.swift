@@ -91,11 +91,19 @@ enum ScheduledTaskCopy {
         return String(description.dropLast(suffix.count))
     }
 
-    /// Single-line detail shown for a routine on a bot's profile. Completed routines read
-    /// "Completed" instead of their original schedule so finished one-shots don't look active.
+    /// Single-line detail shown for a routine on a bot's profile. Non-active routines lead with
+    /// their status so completed, paused, or failed jobs never look like they are still running.
     static func routineDetail(_ task: ScheduledTask) -> String {
-        if task.status == .completed { return "Completed" }
-        return friendlySchedule(task)
+        switch task.status {
+        case .active:
+            return friendlySchedule(task)
+        case .completed:
+            return "Completed"
+        case .paused:
+            return "Paused · \(friendlySchedule(task))"
+        case .failed:
+            return "Needs a look · \(friendlySchedule(task))"
+        }
     }
 
     /// Compact next-run line, e.g. "Next: Tue 8:00 AM".

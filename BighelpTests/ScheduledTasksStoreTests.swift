@@ -169,6 +169,36 @@ struct ScheduledTasksStoreTests {
         #expect(store.tasks.isEmpty)
     }
 
+    @Test func reloadPreservesExistingTasksWhileLoadingAndUpdatesCompletedStatus() async {
+        let client = DeferredScheduledTasksClient()
+        let store = ScheduledTasksStore(client: client, initialAgentID: "finance")
+
+        let first = Task { await store.load() }
+        await client.waitUntilListStarts(count: 1)
+        client.resumeList(with: [
+            .fixture(id: "job-1", agentID: "finance", status: .active, repeatLimit: 1),
+            .fixture(id: "job-2", agentID: "finance", status: .active, repeatLimit: 1)
+        ])
+        await first.value
+        #expect(store.tasks.map(\.id) == ["job-1", "job-2"])
+        #expect(store.loadState == .loaded)
+
+        let second = Task { await store.load() }
+        await client.waitUntilListStarts(count: 2)
+        // Reloading keeps the existing rows visible until the refresh settles.
+        #expect(store.loadState == .loading)
+        #expect(store.tasks.map(\.id) == ["job-1", "job-2"])
+
+        client.resumeList(with: [
+            .fixture(id: "job-1", agentID: "finance", status: .completed, repeatLimit: 1)
+        ])
+        await second.value
+        #expect(store.tasks.map(\.id) == ["job-1"])
+        #expect(store.tasks.first?.status == .completed)
+        #expect(store.loadState == .loaded)
+        #expect(client.listCalls == 2)
+    }
+
     private static let fixtureDate = Date(timeIntervalSinceReferenceDate: 777_600_000)
 }
 

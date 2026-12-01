@@ -344,7 +344,7 @@ extension RootShellView {
         if let kanbanModel {
             if kanbanModel.snapshot == nil { await kanbanModel.start() } else { await kanbanModel.refresh() }
         }
-        if let schedules = featureStore.scheduledTasks, schedules.loadState == .idle { await schedules.load() }
+        await featureStore.scheduledTasks?.load()
         await nativeRuntime?.refreshActiveSessions()
     }
 

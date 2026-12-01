@@ -241,4 +241,56 @@ struct ScheduledTaskPresentationTests {
         #expect(ScheduledTaskCopy.friendlySchedule(multiRun) == "Every minute")
         #expect(ScheduledTaskCopy.routineDetail(multiRun) == "Every minute")
     }
+
+    @Test func routineDetailLeadsWithStatusForPausedAndFailedRoutines() {
+        let pausedRecurring = ScheduledTask(
+            id: "paused-recurring",
+            agentID: "operator",
+            name: "Heartbeat",
+            instructions: "Ping",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: nil,
+            status: .paused,
+            lastResult: nil,
+            repeatLimit: nil
+        )
+        #expect(ScheduledTaskCopy.routineDetail(pausedRecurring) == "Paused · Every minute")
+
+        let pausedOneShot = ScheduledTask(
+            id: "paused-oneshot",
+            agentID: "operator",
+            name: "One-shot check",
+            instructions: "Ping once",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: nil,
+            status: .paused,
+            lastResult: nil,
+            repeatLimit: 1
+        )
+        #expect(ScheduledTaskCopy.routineDetail(pausedOneShot) == "Paused · Once")
+
+        let failed = ScheduledTask(
+            id: "failed-routine",
+            agentID: "operator",
+            name: "Broken check",
+            instructions: "Ping",
+            schedule: .hermes(request: "every 1m", display: "Every minute", timeZoneID: TimeZone.current.identifier),
+            scheduleDescription: "Every minute",
+            nextRun: nil,
+            status: .failed,
+            lastResult: "Error",
+            repeatLimit: nil
+        )
+        #expect(ScheduledTaskCopy.routineDetail(failed) == "Needs a look · Every minute")
+    }
+
+    @Test func displayNameStripsBotPrefixForRoutineRows() {
+        let prefixed = ScheduledTask.fixture(id: "prefixed", agentID: "operator", name: "[bot:operator] Morning brief")
+        let plain = ScheduledTask.fixture(id: "plain", agentID: "operator", name: "Morning brief")
+
+        #expect(prefixed.displayName == "Morning brief")
+        #expect(plain.displayName == "Morning brief")
+    }
 }

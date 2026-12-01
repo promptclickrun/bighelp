@@ -28,12 +28,19 @@ extension RootShellView {
         }
     }
 
-    /// A chat (or Code's batch chat) is open over a page.
-    private var showsChatOverPage: Bool {
-        switch appState.path.first {
-        case .chat?, .codeBatch?: true
-        default: false
+    /// A chat (or Code's batch chat) is open over a page, even when reached through a pushed list
+    /// like This computer's chats.
+    nonisolated static func showsChatOverPage(in path: [AppRoute]) -> Bool {
+        path.contains { route in
+            switch route {
+            case .chat, .codeBatch: true
+            default: false
+            }
         }
+    }
+
+    private var showsChatOverPage: Bool {
+        Self.showsChatOverPage(in: appState.path)
     }
 
     /// Changes when another list, or another computer's, should show.

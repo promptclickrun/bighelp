@@ -1090,7 +1090,7 @@ struct RootShellView: View {
     /// The computer in use's Sessions page over where the person is; `agentID` shows one bot's chats.
     func openSessions(filteredTo agentID: String?) {
         guard featureStore.prepareSessions(filteredTo: agentID) else { return }
-        if appState.path.last != .sessions { appState.open(.sessions) }
+        appState.openOrReturn(to: .sessions)
     }
 
     /// Scheduled tasks over where the person is; `agentID` shows one bot's routines.

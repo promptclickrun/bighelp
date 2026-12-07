@@ -1076,6 +1076,38 @@ import UserNotifications
         #expect(!fixture.account.requests.contains { $0.contains("socket") || $0.contains("pairing") })
     }
 
+    @Test func settingsEnrollsSecondaryProfilesWithoutOpeningAChat() async throws {
+        let fixture = try Fixture(enrollmentProfiles: ["default", "second", "second"])
+        defer { fixture.cleanup() }
+        fixture.hostAPI.peerChatPreference = true
+        let result = try await fixture.service.enroll(host: fixture.host, connection: fixture.connection, isCurrent: { true })
+        #expect(result == .enabled)
+        #expect(fixture.account.postBodies.count == 2)
+        var grants = Set<String>()
+        for profile in ["default", "second"] {
+            let record = try #require(fixture.ledger.record(host: fixture.host, profile: profile))
+            let grant = try #require(record.grant)
+            #expect(record.enabled && grant.profile == profile && record.subscriptions.isEmpty)
+            grants.insert(grant.grantId)
+        }
+        #expect(grants.count == 2)
+        #expect(fixture.ledger.record(host: fixture.host, profile: "second")?.peerChatsAlert == BighelpPeerChatAlerts.isOn)
+    }
+
+    @Test func removedProfileDoesNotInheritSettingsEnrollment() async throws {
+        var reads = 0
+        let fixture = try Fixture(readProfiles: {
+            reads += 1
+            return reads == 1 ? ["default", "second"] : ["default"]
+        })
+        defer { fixture.cleanup() }
+        await #expect(throws: (any Error).self) {
+            _ = try await fixture.service.enroll(host: fixture.host, connection: fixture.connection, isCurrent: { true })
+        }
+        #expect(fixture.account.postBodies.count == 1)
+        #expect(fixture.ledger.record(host: fixture.host, profile: "second") == nil)
+    }
+
     @Test func approvalCapableHostRequestsAndPinsExplicitApprovalAuthority() async throws {
         let fixture = try Fixture(approvalSupported: true)
         defer { fixture.cleanup() }
@@ -1616,7 +1648,8 @@ import UserNotifications
             if method == "POST" {
                 postBodies.append(try #require(body))
                 let intent = try JSONDecoder().decode(BighelpManagedGrantIntent.self, from: #require(body))
-                grant = BighelpManagedGrant(grantId: template.grantId, instanceId: template.instanceId, hostKeyId: template.hostKeyId, hostPublicKey: template.hostPublicKey,
+                let id = intent.profile == template.profile ? template.grantId : UUID().uuidString.lowercased()
+                grant = BighelpManagedGrant(grantId: id, instanceId: template.instanceId, hostKeyId: template.hostKeyId, hostPublicKey: template.hostPublicKey,
                     authorizationEpoch: template.authorizationEpoch, profile: intent.profile, eventTypes: eventTypesOverride ?? template.eventTypes,
                     createdAt: intent.expiresAt - 2_592_000, expiresAt: intent.expiresAt, revision: 1,
                     provider: "buzzkit", subscriberScope: template.subscriberScope, state: "active")
@@ -1752,7 +1785,11 @@ import UserNotifications
             if suffix.hasSuffix("/sessions"), let body {
                 let profile = try #require(body["profile"]?.string)
                 let session = try #require(body["sessionId"]?.string)
-                return .object(["version":.integer(1),"grantId":.string(account.template.grantId),
+                let grant = try #require(account.grant)
+                guard grant.profile == profile, suffix == "/enrollments/\(grant.grantId)/sessions" else {
+                    throw DirectHostNotificationError.rejected(status: 403, code: "notification_scope_forbidden")
+                }
+                return .object(["version":.integer(1),"grantId":.string(grant.grantId),
                     "profile":.string(profile),"sessionId":.string(session),"enabled":.boolean(true),
                     "sessionReference":.string(ManagedNotificationValidation.sessionReference(profile:profile,session:session))])
             }
@@ -1939,7 +1976,8 @@ import UserNotifications
         let provider = Provider()
         init(approvalSupported: Bool = false, independent: Bool = false, dashboard: Bool = false,
              permissionGranted: Bool = true, notificationDeviceID: String? = nil,
-             providerOverride: (any BighelpManagedNotificationProvider)? = nil) throws {
+             providerOverride: (any BighelpManagedNotificationProvider)? = nil, enrollmentProfiles: [String] = [],
+             readProfiles: (@MainActor () -> [String])? = nil) throws {
             root=FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             let suite = "bighelp.test.notifications." + UUID().uuidString
             defaultsSuite = suite
@@ -1989,7 +2027,8 @@ import UserNotifications
             let identity = BighelpNotificationIdentityCoordinator(vault: identityVault, broker: broker)
             service=BighelpManagedNotificationService(identity:identity,api:account,requestPermission:{permissionGranted},registry:registry,ledger:ledger,
                 activityKeys:BighelpManagedActivityKeychain(service:"app.loopdy.test.activities."+UUID().uuidString),hostClient:{_, profile in hostClient.profiles.append(profile); return hostClient},now:{Date(timeIntervalSince1970:1_800_000_100)},buzzKit:providerOverride ?? provider,
-                sealedRecipientKeys:sealedKeys,sealedSenders:sealedSenders,defaults:defaults)
+                sealedRecipientKeys:sealedKeys,sealedSenders:sealedSenders,defaults:defaults,
+                enrollmentProfiles: { _ in readProfiles?() ?? enrollmentProfiles })
         }
         /// A Live Activity's owner as the registrar saves it when the activity starts.
         @discardableResult

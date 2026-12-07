@@ -83,6 +83,7 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
     let activityKeys: BighelpManagedActivityKeychain
 
     private let hostClient: HostClientFactory
+    private let enrollmentProfiles: @MainActor (BighelpConfiguredHost) -> [String]
     private let now: () -> Date
     private let sealedRecipientKeys: BighelpNotificationRecipientKeyStore
     private let sealedSenders: BighelpSealedAlertSenderStore
@@ -111,7 +112,9 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
          buzzKit: any BighelpManagedNotificationProvider = BighelpBuzzKitRuntime.shared,
          sealedRecipientKeys: BighelpNotificationRecipientKeyStore = BighelpSealedAlertRecipient.store,
          sealedSenders: BighelpSealedAlertSenderStore = BighelpSealedAlertSenderStore(),
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         enrollmentProfiles: (@MainActor (BighelpConfiguredHost) -> [String])? = nil) {
+        self.enrollmentProfiles = enrollmentProfiles ?? { registry.workspace(for: $0).profiles.map(\.id) }
         self.buzzKit = buzzKit
         self.defaults = defaults
         self.sealedRecipientKeys = sealedRecipientKeys; self.sealedSenders = sealedSenders
@@ -123,7 +126,36 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
 
     func enroll(host: BighelpConfiguredHost, connection: DirectHermesSavedConnection,
                 isCurrent: @escaping @MainActor () -> Bool) async throws -> HostNotificationSetupResult {
-        try await enroll(host: host, connection: connection, agent: nil, isCurrent: isCurrent)
+        let selected = registry.workspace(for: host).selectedProfile
+        let profiles = Set(enrollmentProfiles(host)).subtracting([selected]).sorted()
+        let result = try await enroll(host: host, connection: connection, agent: nil) {
+            isCurrent() && self.registry.workspace(for: host).selectedProfile == selected
+        }
+        guard result == .enabled, !profiles.isEmpty else { return result }
+        guard let bound = registry.hosts.first(where: { $0.id == host.id && $0.principalIdentity == host.principalIdentity }),
+              let primary = ledger.record(host: bound, profile: selected)?.grant else {
+            throw DirectHermesError.secureStorageChanged
+        }
+        for profile in profiles {
+            guard ManagedNotificationValidation.profile(profile) else { throw DirectHermesError.invalidResponse }
+            // Recheck the same opt-in across every await. A reset, removal, profile switch or
+            // sign-out while another agent is enrolling must not authorize the rest of the list.
+            @MainActor func current() -> Bool {
+                guard isCurrent(), !turnOffPending, (try? credentials(for: bound)) != nil,
+                      registry.workspace(for: bound).selectedProfile == selected,
+                      enrollmentProfiles(bound).contains(profile),
+                      let owner = ledger.record(host: bound, profile: selected), owner.enabled, !owner.revokePending,
+                      owner.grant == primary, primary.state == "active", primary.expiresAt > timestamp else { return false }
+                return true
+            }
+            guard current(), ledger.record(host: bound, profile: profile)?.revokePending != true else {
+                throw DirectHermesError.secureStorageChanged
+            }
+            let next = try await enroll(host: bound, connection: connection, agent: profile, isCurrent: current)
+            guard current() else { throw DirectHermesError.secureStorageChanged }
+            guard next == .enabled else { return next }
+        }
+        return .enabled
     }
 
     /// Sets up notifications for one agent on `host`: the agent in use, or `agent` when the phone
@@ -132,7 +164,9 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
                 isCurrent: @escaping @MainActor () -> Bool) async throws -> HostNotificationSetupResult {
         var host = host
         // Turning notifications on again replaces an unfinished turn-off.
-        defaults.removeObject(forKey: Self.turnOffPendingKey)
+        guard isCurrent() else { throw DirectHermesError.secureStorageChanged }
+        if agent == nil { defaults.removeObject(forKey: Self.turnOffPendingKey) }
+        guard !turnOffPending else { throw DirectHermesError.secureStorageChanged }
         var credentials = try await during(.serviceSignUp) { try await identity.resolveForEnrollment() }
         guard isCurrent(), registry.accountScope == host.accountScope,
               let current = registry.hosts.first(where: { $0.id == host.id }),
@@ -183,7 +217,7 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
             do {
                 try await buzzKit.identify(accountAPI: api, credentials: credentials)
             } catch let error as BighelpManagedNotificationSetupError
-                where error.stage == .providerIdentity && error.code == "notification_credentials_revoked" {
+                where agent == nil && error.stage == .providerIdentity && error.code == "notification_credentials_revoked" {
                 credentials = try await during(.serviceSignUp) {
                     try await identity.replaceRevokedForEnrollment(expected: credentials)
                 }
@@ -385,10 +419,14 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
         grant = observed; record.grant = grant; record.enabled = true
         record.creationBody = nil
         try at(.savingSetup) { try ledger.save(record) }
-        if capabilities.supportsSealedAlerts {
+        if agent != nil, capabilities.supportsPeerChatPreference {
+            // This profile may never open a chat. Apply its phone's channel and alert choices
+            // before registering the content key that makes delivery possible.
             try await during(.computerEnroll) {
-                try await registerSealedRecipient(host: host, profile: profile, grant: grant, client: client,
-                                                  isCurrent: { (try? check()) != nil })
+                try await syncAlertPreferences(host: host, profile: profile, grant: grant, client: client,
+                    workflows: capabilities.supportsWorkflowAlertPreferences, scheduledLinks: capabilities.supportsScheduledAlertLinks,
+                    channels: capabilities.supportsChannelPreferences, kinds: capabilities.supportsAlertKinds,
+                    isCurrent: { (try? check()) != nil })
             }
             try check()
         }
@@ -397,6 +435,13 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
         _ = try? await syncQuietHours(host: host, profile: profile, grant: grant, client: client,
                                       isCurrent: { (try? check()) != nil })
         try check()
+        if capabilities.supportsSealedAlerts {
+            try await during(.computerEnroll) {
+                try await registerSealedRecipient(host: host, profile: profile, grant: grant, client: client,
+                                                  isCurrent: { (try? check()) != nil })
+            }
+            try check()
+        }
         // Enrollment from Settings can occur after the selected chat was already
         // opened. Subscribe that exact authenticated session now; later chats use
         // the normal onChatOpened hook, which also subscribes the chat that set up `agent`.

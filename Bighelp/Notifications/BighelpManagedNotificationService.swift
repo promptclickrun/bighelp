@@ -83,6 +83,7 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
     let activityKeys: BighelpManagedActivityKeychain
 
     private let hostClient: HostClientFactory
+    private let refreshEnrollmentProfiles: @MainActor (BighelpConfiguredHost) async throws -> Void
     private let enrollmentProfiles: @MainActor (BighelpConfiguredHost) -> [String]
     private let now: () -> Date
     private let sealedRecipientKeys: BighelpNotificationRecipientKeyStore
@@ -113,7 +114,9 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
          sealedRecipientKeys: BighelpNotificationRecipientKeyStore = BighelpSealedAlertRecipient.store,
          sealedSenders: BighelpSealedAlertSenderStore = BighelpSealedAlertSenderStore(),
          defaults: UserDefaults = .standard,
+         refreshEnrollmentProfiles: (@MainActor (BighelpConfiguredHost) async throws -> Void)? = nil,
          enrollmentProfiles: (@MainActor (BighelpConfiguredHost) -> [String])? = nil) {
+        self.refreshEnrollmentProfiles = refreshEnrollmentProfiles ?? { try await registry.workspace(for: $0).refreshEnrollmentProfiles() }
         self.enrollmentProfiles = enrollmentProfiles ?? { registry.workspace(for: $0).profiles.map(\.id) }
         self.buzzKit = buzzKit
         self.defaults = defaults
@@ -126,22 +129,27 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
 
     func enroll(host: BighelpConfiguredHost, connection: DirectHermesSavedConnection,
                 isCurrent: @escaping @MainActor () -> Bool) async throws -> HostNotificationSetupResult {
-        let selected = registry.workspace(for: host).selectedProfile
-        let profiles = Set(enrollmentProfiles(host)).subtracting([selected]).sorted()
-        let result = try await enroll(host: host, connection: connection, agent: nil) {
-            isCurrent() && self.registry.workspace(for: host).selectedProfile == selected
+        let workspace = registry.workspace(for: host)
+        let selected = workspace.selectedProfile, generation = workspace.connectionGeneration
+        let stillCurrent: @MainActor () -> Bool = {
+            isCurrent() && workspace.connectionGeneration == generation && workspace.selectedProfile == selected
         }
-        guard result == .enabled, !profiles.isEmpty else { return result }
+        guard stillCurrent() else { throw DirectHermesError.secureStorageChanged }
+        try await refreshEnrollmentProfiles(host)
+        guard stillCurrent() else { throw DirectHermesError.secureStorageChanged }
+        var listed = Set(enrollmentProfiles(host)).subtracting([selected])
+        let result = try await enroll(host: host, connection: connection, agent: nil, isCurrent: stillCurrent)
+        guard result == .enabled else { return result }
         guard let bound = registry.hosts.first(where: { $0.id == host.id && $0.principalIdentity == host.principalIdentity }),
               let primary = ledger.record(host: bound, profile: selected)?.grant else {
             throw DirectHermesError.secureStorageChanged
         }
-        for profile in profiles {
+        @MainActor func enrollSecondary(_ profile: String) async throws -> HostNotificationSetupResult {
             guard ManagedNotificationValidation.profile(profile) else { throw DirectHermesError.invalidResponse }
             // Recheck the same opt-in across every await. A reset, removal, profile switch or
             // sign-out while another agent is enrolling must not authorize the rest of the list.
             @MainActor func current() -> Bool {
-                guard isCurrent(), !turnOffPending, (try? credentials(for: bound)) != nil,
+                guard stillCurrent(), !turnOffPending, (try? credentials(for: bound)) != nil,
                       registry.workspace(for: bound).selectedProfile == selected,
                       enrollmentProfiles(bound).contains(profile),
                       let owner = ledger.record(host: bound, profile: selected), owner.enabled, !owner.revokePending,
@@ -153,9 +161,37 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
             }
             let next = try await enroll(host: bound, connection: connection, agent: profile, isCurrent: current)
             guard current() else { throw DirectHermesError.secureStorageChanged }
-            guard next == .enabled else { return next }
+            return next
         }
-        return .enabled
+        var completed = Set<String>(), newGrantIDs: [String: String] = [:]
+        // A new agent may appear while grants are being registered. Bound retries if the host keeps changing.
+        for _ in 0..<3 {
+            for profile in listed.subtracting(completed).sorted() {
+                let previous = ledger.record(host: bound, profile: profile)?.grant?.grantId
+                let next = try await enrollSecondary(profile)
+                guard next == .enabled else { return next }
+                if let id = ledger.record(host: bound, profile: profile)?.grant?.grantId, id != previous { newGrantIDs[profile] = id }
+                completed.insert(profile)
+            }
+            try await refreshEnrollmentProfiles(bound)
+            guard stillCurrent(), !turnOffPending, let owner = ledger.record(host: bound, profile: selected),
+                  owner.enabled, !owner.revokePending, owner.grant == primary else { throw DirectHermesError.secureStorageChanged }
+            listed = Set(enrollmentProfiles(bound)).subtracting([selected])
+            let removed = completed.subtracting(listed)
+            if !removed.isEmpty {
+                // Only roll back grants created by this run, never a pre-existing or replacement grant.
+                for profile in removed {
+                    guard let id = newGrantIDs[profile], var record = ledger.record(host: bound, profile: profile),
+                          record.grant?.grantId == id else { continue }
+                    record.enabled = false; record.revokePending = true
+                    try ledger.save(record)
+                }
+                try await reconcilePendingRevocations()
+                throw DirectHermesError.secureStorageChanged
+            }
+            if listed == completed { return .enabled }
+        }
+        throw DirectHermesError.secureStorageChanged
     }
 
     /// Sets up notifications for one agent on `host`: the agent in use, or `agent` when the phone

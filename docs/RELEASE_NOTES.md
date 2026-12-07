@@ -3,6 +3,14 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.99
+
+- **Chat history:** If a scheduled task sends a reply to your chat, you can still see your original answer when you open the chat again. Board notices that Hermes marks as hidden stay hidden when the app reconnects.
+- **Agent notifications:** When you turn on notifications for a computer, Bighelp checks its current list of agents and sets up each agent separately.
+- **Voice:** Live voice stays connected when you lock your iPhone. When you ask the app to read a card aloud, it reads the content instead of the code.
+- **Scheduled work:** Open a scheduled task notification to see that run’s result. The Routines list refreshes when you open it and shows one-time, paused and failed jobs.
+- **Navigation:** Swipe from the edge to open this computer’s chats. In Settings, you can see which other computers a bot’s team can message.
+
 ## 2.6.98
 
 ### Fixed

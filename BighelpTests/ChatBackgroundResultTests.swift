@@ -163,6 +163,22 @@ struct ChatBackgroundResultTests {
         #expect(result.tasks.count == 3)
     }
 
+    @Test func typedBoardWakeIsNotMyMessageOnReconnect() {
+        let text = "Task moved to Done"
+        for kind in ["hidden", "internal_notification", nil] as [String?] {
+            var projection = DirectHermesProjection(conversationID: "chat", profile: "default", storedID: "s", epoch: "e")
+            var input: [String: BighelpJSONValue] = ["user": .string(text)]
+            var row: [String: BighelpJSONValue] = ["role": .string("user"), "text": .string(text), "row_id": .integer(7)]
+            if let kind { input["display_kind"] = .string(kind); row["display_kind"] = .string(kind) }
+            let seeded = projection.seedLiveReplayHistory(["messages": .array([]), "inflight": .object(input)], epoch: "e")
+            #expect(seeded)
+            #expect(projection.items.filter { $0.role == .human }.count == (kind == nil ? 1 : 0))
+            projection.seedHistory([.object(row), .object(["role": .string("assistant"), "text": .string("Finished"), "row_id": .integer(8)])])
+            #expect(projection.items.filter { $0.role == .human }.count == (kind == nil ? 1 : 0))
+            #expect(projection.items.last?.role == .assistant)
+        }
+    }
+
     /// A chat list preview may cut the report short, so it names the result without counting.
     @Test func listPreviewNamesTheResult() {
         #expect(SessionPreviewText.plain(Self.batch) == "Helpers reported back")

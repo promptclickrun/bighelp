@@ -425,7 +425,7 @@ struct DirectHermesProjection {
         historyAliases = [:]
         seedHistory(currentUser.map { Array(messages.prefix($0 + 1)) } ?? messages)
         if currentUser == nil, let inflight = snapshot["inflight"]?.object, let user = inflight["user"]?.string,
-           !user.isEmpty {
+           !user.isEmpty, DirectHermesHistoryRow.isVisible(role: "user", displayKind: inflight["display_kind"]?.string, text: user) {
             // Timestamp-free legacy history may already contain the current
             // user. Keep that source in detail instead of guessing by text.
             let trailingUser = messages.last?.object?["role"]?.string == "user"
@@ -546,6 +546,7 @@ struct DirectHermesProjection {
             let scopedID = "\(storedID):\(id)"
             let raw = row["text"]?.string ?? ""
             if role == "user" { historyTurn = scopedID }
+            guard DirectHermesHistoryRow.isVisible(role: role, displayKind: row["display_kind"]?.string, text: raw) else { continue }
             if role == "user", let result = ChatBackgroundResult(
                 displayKind: row["display_kind"]?.string, metadata: row["display_metadata"]?.object, text: raw) {
                 arrival += 1

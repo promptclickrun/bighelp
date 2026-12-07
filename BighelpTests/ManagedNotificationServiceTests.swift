@@ -1094,6 +1094,20 @@ import UserNotifications
         #expect(fixture.ledger.record(host: fixture.host, profile: "second")?.peerChatsAlert == BighelpPeerChatAlerts.isOn)
     }
 
+    @Test func settingsRefreshesStaleRosterAndEnrollsAnAgentAddedDuringSetup() async throws {
+        var listed = ["default"], refreshes = 0
+        let fixture = try Fixture(refreshProfiles: {
+            refreshes += 1
+            if refreshes == 1 { listed.append("after-connection") }
+            if refreshes == 2 { listed.append("during-setup") }
+        }, readProfiles: { listed })
+        defer { fixture.cleanup() }
+        let result = try await fixture.service.enroll(host: fixture.host, connection: fixture.connection, isCurrent: { true })
+        #expect(result == .enabled && refreshes == 3)
+        #expect(fixture.account.postBodies.count == 3)
+        for profile in listed { #expect(fixture.ledger.record(host: fixture.host, profile: profile)?.enabled == true) }
+    }
+
     @Test func removedProfileDoesNotInheritSettingsEnrollment() async throws {
         var reads = 0
         let fixture = try Fixture(readProfiles: {
@@ -1977,6 +1991,7 @@ import UserNotifications
         init(approvalSupported: Bool = false, independent: Bool = false, dashboard: Bool = false,
              permissionGranted: Bool = true, notificationDeviceID: String? = nil,
              providerOverride: (any BighelpManagedNotificationProvider)? = nil, enrollmentProfiles: [String] = [],
+             refreshProfiles: @escaping @MainActor () async throws -> Void = {},
              readProfiles: (@MainActor () -> [String])? = nil) throws {
             root=FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
             let suite = "bighelp.test.notifications." + UUID().uuidString
@@ -2028,6 +2043,7 @@ import UserNotifications
             service=BighelpManagedNotificationService(identity:identity,api:account,requestPermission:{permissionGranted},registry:registry,ledger:ledger,
                 activityKeys:BighelpManagedActivityKeychain(service:"app.loopdy.test.activities."+UUID().uuidString),hostClient:{_, profile in hostClient.profiles.append(profile); return hostClient},now:{Date(timeIntervalSince1970:1_800_000_100)},buzzKit:providerOverride ?? provider,
                 sealedRecipientKeys:sealedKeys,sealedSenders:sealedSenders,defaults:defaults,
+                refreshEnrollmentProfiles: { _ in try await refreshProfiles() },
                 enrollmentProfiles: { _ in readProfiles?() ?? enrollmentProfiles })
         }
         /// A Live Activity's owner as the registrar saves it when the activity starts.

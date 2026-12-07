@@ -910,6 +910,20 @@ final class DirectHermesWorkspaceStore {
             && Data(transport.savedConnection.identity.utf8) == context.principalIdentity
     }
 
+    /// Read the roster on this same authenticated connection without switching profiles or loading chats.
+    func refreshEnrollmentProfiles() async throws {
+        let owner = generation
+        guard let transport = nativeClient else { throw DirectHermesError.notConnected }
+        let result = try await transport.request("profiles.list", params: ["include_sessions": .boolean(false)])
+        guard generation == owner, nativeClient === transport else { throw WorkspaceClientError.ownerChanged }
+        guard let rows = result.object?["profiles"]?.array else { throw DirectHermesError.invalidResponse }
+        let listed = rows.compactMap(DirectHermesProfile.init)
+        guard listed.count == rows.count, listed.contains(where: { $0.id == selectedProfile }) else {
+            throw DirectHermesError.invalidResponse
+        }
+        profiles = listed
+    }
+
     private func discoverProfiles(owner: UUID) async throws {
         guard let client else { throw DirectHermesError.notConnected }
         let result = try await client.request("profiles.list", params: ["include_sessions": .boolean(false)])

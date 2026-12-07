@@ -67,6 +67,68 @@ struct ChatSilentReplyTests {
         #expect(ChatSilentReply.presentation(of: Self.message(.assistant, "Sure", streaming: true), after: person, lane: .chat) == .show)
     }
 
+    @Test func savedCronTurnKeepsBothAnswersAndOwnsItsWork() throws {
+        let values = [Self.row(1, "user", "Question"), Self.row(2, "assistant", "Original answer"),
+                      Self.row(3, "user", "Private cron input", displayKind: "internal_notification"),
+                      Self.row(4, "tool", "Result"), Self.row(5, "assistant", "Edited cron answer")]
+        let rows = try values.map { try DirectHermesHistoryRow($0, sessionID: "tip") }
+        let history = try DirectHermesHistoryProjection(rows: rows, appID: "chat", profileID: "bot", source: nil,
+                                                       sourceOrderBase: 0)
+        let events = history.activityEvents(sessionID: "chat")
+        #expect(events.map(\.turnID) == ["chat:history-row:3"])
+        for showTools in [true, false] {
+            let entries = ChatTranscriptProjection.entries(items: history.messages, activityEvents: events,
+                visibility: .init(showReasoning: false, showToolCalls: showTools), isBotMode: false)
+            let turns = ChatTranscriptTurn.split(entries)
+            #expect(turns.count == 2)
+            let marked = ChatInterimReplies.marking(entries, isSending: false, isBotMode: false, activityEvents: events)
+            let display = ChatCompletedTurnProjection.rows(from: marked, isSending: false, enabled: true,
+                activityEvents: events, interimReplies: .hidden, style: .card)
+            #expect(display.compactMap { row -> String? in
+                guard case .entry(.message(let item)) = row else { return nil }; return Self.text(item)
+            } == ["Question", "Original answer", "Edited cron answer"])
+        }
+    }
+
+    @Test func consecutiveHiddenTurnsStaySeparateAfterSavingTheChat() throws {
+        let values = [Self.row(1, "user", "Question"), Self.row(2, "assistant", "Original"),
+                      Self.row(3, "user", "Cron one", displayKind: "internal_notification"), Self.row(4, "assistant", "OK"),
+                      Self.row(5, "user", "Cron two", displayKind: "internal_notification"), Self.row(6, "assistant", "OK"),
+                      Self.row(7, "user", "Next question"), Self.row(8, "assistant", "Next answer")]
+        let rows = try values.map { try DirectHermesHistoryRow($0, sessionID: "tip") }
+        let history = try DirectHermesHistoryProjection(rows: rows, appID: "chat", profileID: "bot", source: nil,
+                                                       sourceOrderBase: -values.count)
+        let reopened = try JSONDecoder().decode([TimelineItem].self, from: JSONEncoder().encode(history.messages))
+        let entries = reopened.map(ChatTranscriptEntry.message)
+        #expect(ChatTranscriptTurn.split(entries).map(\.range) == [0..<2, 2..<3, 3..<4, 4..<6])
+        #expect(reopened.map(Self.text) == ["Question", "Original", "OK", "OK", "Next question", "Next answer"])
+    }
+
+    @Test func liveCronAnswerAdoptsEditedHistoryWithoutExposingThePrompt() {
+        func message(_ id: Int, _ role: String, _ text: String, kind: String? = nil) -> BighelpJSONValue {
+            var row: [String: BighelpJSONValue] = ["row_id": .integer(id), "role": .string(role), "text": .string(text)]
+            if let kind { row["display_kind"] = .string(kind) }
+            return .object(row)
+        }
+        let first = [message(1, "user", "Question"), message(2, "assistant", "Original answer")]
+        let saved = first + [message(3, "user", "Private cron input", kind: "internal_notification"),
+                             message(4, "assistant", "Edited cron answer")]
+        var live = DirectHermesProjection(conversationID: "chat", profile: "bot", storedID: "tip", epoch: "epoch")
+        live.reconcileHistory(first)
+        _ = live.accept(.init(type: "message.start", sessionID: "chat", payload: [:], sequence: 1))
+        _ = live.accept(.init(type: "message.complete", sessionID: "chat", payload: ["text": .string("Streamed")], sequence: 2))
+        let liveIDs = live.items.map(\.id)
+        live.reconcileHistory(saved)
+        #expect(live.items.map(\.id) == liveIDs)
+        #expect(live.items.map(Self.text) == ["Question", "Original answer", "Edited cron answer"])
+        var reopened = DirectHermesProjection(conversationID: "chat", profile: "bot", storedID: "tip", epoch: "next")
+        reopened.seedHistory(saved)
+        #expect(reopened.items.map(Self.text) == ["Question", "Original answer", "Edited cron answer"])
+        for items in [live.items, reopened.items] {
+            #expect(ChatTranscriptTurn.split(items.map(ChatTranscriptEntry.message)).map(\.range) == [0..<2, 2..<3])
+        }
+    }
+
     @Test func savedHistoryUsesEachTurnsRealKind() throws {
         let rows = try [
             Self.row(1, "user", "Tell me a joke"),

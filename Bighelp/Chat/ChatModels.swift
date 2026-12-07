@@ -130,6 +130,8 @@ struct TimelineMetadata: Codable, Equatable, Sendable {
     /// sequence. This is presentation metadata only; it never replaces the
     /// message identity used for reconciliation.
     private(set) var sourceOrder: Int?
+    /// A hidden prompt still starts a turn. Retain its position, never its text.
+    let hiddenPromptOrder: Int?
     let platformMessageID: String?
     /// Missing in legacy snapshots and complete rows; absence is not a fetch hint.
     private(set) var contentReference: CanonicalContentReference?
@@ -164,7 +166,7 @@ struct TimelineMetadata: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case source, freshness, delivery, timestamp, turnDurationMilliseconds, sourceOrder,
-             platformMessageID, contentReference, reactions
+             platformMessageID, contentReference, reactions, hiddenPromptOrder
         case recordedTurnEnd = "endsTurn"
     }
 
@@ -174,12 +176,14 @@ struct TimelineMetadata: Codable, Equatable, Sendable {
         delivery: String? = nil,
         timestamp: Date? = nil,
         sourceOrder: Int? = nil,
+        hiddenPromptOrder: Int? = nil,
         platformMessageID: String? = nil,
         turnDurationMilliseconds: Int? = nil,
         contentReference: CanonicalContentReference? = nil,
         endsTurn: Bool = false,
         reactions: [NativeMessageReaction]? = nil
     ) {
+        self.hiddenPromptOrder = hiddenPromptOrder
         self.recordedTurnEnd = endsTurn ? true : nil
         self.reactions = reactions?.isEmpty == false ? reactions : nil
         self.contentReference = contentReference

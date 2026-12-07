@@ -389,7 +389,8 @@ struct DirectHermesProjection {
             }(), human: old.role == .human, delivery: "Saved", order: old.metadata.sourceOrder ?? 0,
                 timestamp: row.metadata.timestamp?.timeIntervalSince1970 ?? old.metadata.timestamp?.timeIntervalSince1970,
                 turnDurationMilliseconds: row.metadata.turnDurationMilliseconds
-                    ?? old.metadata.turnDurationMilliseconds, endsTurn: old.metadata.endsTurn)
+                    ?? old.metadata.turnDurationMilliseconds, endsTurn: old.metadata.endsTurn,
+                hiddenPromptOrder: row.metadata.hiddenPromptOrder)
         }
     }
 
@@ -540,13 +541,20 @@ struct DirectHermesProjection {
         activities = []
         arrival = 0
         var historyTurn = "history"
+        var hiddenPromptOrder: Int?
         for (index, value) in messages.enumerated() {
             guard let row = value.object, let role = row["role"]?.string else { continue }
             let id = row["row_id"]?.integer.map { "row:\($0)" } ?? "position:\(index)"
             let scopedID = "\(storedID):\(id)"
             let raw = row["text"]?.string ?? ""
-            if role == "user" { historyTurn = scopedID }
-            guard DirectHermesHistoryRow.isVisible(role: role, displayKind: row["display_kind"]?.string, text: raw) else { continue }
+            let kind = row["display_kind"]?.string
+            let visible = DirectHermesHistoryRow.isVisible(role: role, displayKind: kind, text: raw)
+            if role == "user", kind != "model_switch" {
+                historyTurn = scopedID
+                if !visible { arrival += 1 }
+                hiddenPromptOrder = visible ? nil : arrival
+            }
+            guard visible else { continue }
             if role == "user", let result = ChatBackgroundResult(
                 displayKind: row["display_kind"]?.string, metadata: row["display_metadata"]?.object, text: raw) {
                 arrival += 1
@@ -565,7 +573,7 @@ struct DirectHermesProjection {
                     lifecycle: .succeeded, title: row["name"]?.string ?? "Tool",
                     summary: row["context"]?.string, detail: nil, occurredAt: 0,
                     toolName: row["name"]?.string, arguments: Self.jsonText(row["args"]),
-                    sourceOrder: arrival))
+                    sourceOrder: arrival, hiddenPromptOrder: hiddenPromptOrder))
                 continue
             }
             guard role == "user" || role == "assistant" else { continue }
@@ -576,13 +584,13 @@ struct DirectHermesProjection {
                 activities.append(ChatActivityEvent(eventID: scopedID + ":reasoning",
                     sessionID: conversationID, turnID: historyTurn, kind: .reasoning,
                     lifecycle: .succeeded, title: "Reasoning", summary: nil,
-                    detail: detail, occurredAt: 0, sourceOrder: arrival))
+                    detail: detail, occurredAt: 0, sourceOrder: arrival, hiddenPromptOrder: hiddenPromptOrder))
             }
             if !body.isEmpty {
                 arrival += 1
                 items.append(item(id: scopedID, text: body, human: role == "user", delivery: "Saved",
                     order: arrival, timestamp: row["timestamp"]?.number,
-                    turnDurationMilliseconds: Self.durationMilliseconds(row["turn_duration_ms"])))
+                    turnDurationMilliseconds: Self.durationMilliseconds(row["turn_duration_ms"]), hiddenPromptOrder: hiddenPromptOrder))
             }
         }
     }
@@ -1066,12 +1074,13 @@ struct DirectHermesProjection {
     }
 
     private func item(id: String, text: String, human: Bool, delivery: String, order: Int,
-        timestamp: Double? = nil, turnDurationMilliseconds: Int? = nil, endsTurn: Bool = false) -> TimelineItem {
+        timestamp: Double? = nil, turnDurationMilliseconds: Int? = nil, endsTurn: Bool = false,
+        hiddenPromptOrder: Int? = nil) -> TimelineItem {
         TimelineItem(id: id, role: human ? .human : .assistant,
             sender: human ? .user(snapshot: .init(name: "You")) : .agent(id: profile, snapshot: .init(name: "Hermes")),
             content: .message(text), metadata: .init(source: "Direct Hermes", delivery: delivery,
                 timestamp: timestamp.map { Date(timeIntervalSince1970: $0) }, sourceOrder: order,
-                turnDurationMilliseconds: turnDurationMilliseconds, endsTurn: endsTurn))
+                hiddenPromptOrder: hiddenPromptOrder, turnDurationMilliseconds: turnDurationMilliseconds, endsTurn: endsTurn))
     }
 
     /// The message this turn sealed with `message.interim`, made the turn's answer, when it says
@@ -1093,7 +1102,7 @@ struct DirectHermesProjection {
         TimelineItem(id: item.id, role: item.role, sender: item.sender, content: item.content,
             metadata: TimelineMetadata(source: item.metadata.source, freshness: item.metadata.freshness,
                 delivery: item.metadata.delivery, timestamp: timestamp ?? item.metadata.timestamp,
-                sourceOrder: item.metadata.sourceOrder,
+                sourceOrder: item.metadata.sourceOrder, hiddenPromptOrder: item.metadata.hiddenPromptOrder,
                 platformMessageID: item.metadata.platformMessageID,
                 turnDurationMilliseconds: turnDurationMilliseconds ?? item.metadata.turnDurationMilliseconds,
                 contentReference: item.metadata.contentReference, endsTurn: item.metadata.endsTurn,

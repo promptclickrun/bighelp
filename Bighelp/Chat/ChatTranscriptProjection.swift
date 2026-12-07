@@ -73,13 +73,31 @@ struct ChatTranscriptTurn: Equatable {
         return false
     }
 
+    static func hiddenPromptOrder(of entry: ChatTranscriptEntry) -> Int? {
+        switch entry {
+        case .message(let item): item.metadata.hiddenPromptOrder
+        case .activity(let turn): turn.events.first?.hiddenPromptOrder
+        }
+    }
+
+    static func promptOrder(of entry: ChatTranscriptEntry) -> Int? {
+        if case .message(let item) = entry, item.role == .human { return item.metadata.sourceOrder }
+        return hiddenPromptOrder(of: entry)
+    }
+
     static func split(_ entries: [ChatTranscriptEntry]) -> [ChatTranscriptTurn] {
-        var starts = entries.indices.filter { $0 == 0 || isQuestion(entries[$0]) }
+        var hiddenOrder: Int?
+        var starts: [Int] = []
+        for index in entries.indices {
+            let entry = entries[index]
+            let order = hiddenPromptOrder(of: entry)
+            if index == 0 || isQuestion(entry) || (order != nil && order != hiddenOrder) { starts.append(index) }
+            if isQuestion(entry) || order != nil { hiddenOrder = order }
+        }
         starts.append(entries.count)
         return zip(starts, starts.dropFirst()).map { start, end in
             let isLast = end == entries.count
-            var nextOrder: Int?
-            if !isLast, case .message(let question) = entries[end] { nextOrder = question.metadata.sourceOrder }
+            let nextOrder = isLast ? nil : promptOrder(of: entries[end])
             return ChatTranscriptTurn(range: start..<end, nextQuestionOrder: nextOrder, isLast: isLast)
         }
     }

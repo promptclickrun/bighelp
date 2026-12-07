@@ -39,7 +39,7 @@ enum ChatInterimReplies {
     ) -> [ChatTranscriptEntry] {
         var result = Array(entries)
         let asks = result.first.map(ChatTranscriptTurn.isQuestion) ?? false
-        let lower = asks ? order(of: result[0]) : nil
+        let lower = result.first.flatMap(ChatTranscriptTurn.promptOrder)
         let hiddenWork = lastOrder(in: workOrders, after: lower, before: nextQuestionOrder)
         markTurn(&result, range: (asks ? 1 : 0)..<result.count, inFlight: inFlight, lastHiddenWork: hiddenWork)
         return result

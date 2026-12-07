@@ -2297,6 +2297,39 @@ struct ShellFeatureStoreTests {
         #expect(model.items.map(\.id) == ["row-1", "row-2", "row-3", "row-4"])
     }
 
+    @Test func hostRefreshReplacesStreamedCronTextWithItsStoredRow() async throws {
+        let id = "session_bot_chat_0001"
+        let values: [(String, String, String?)] = [("user", "Question", nil), ("assistant", "Original", nil),
+            ("user", "Private cron input", "internal_notification"), ("tool", "Result", nil),
+            ("assistant", "Stored by output transform", nil)]
+        let rows = try values.enumerated().map { offset, value in
+            var fields: [String: BighelpJSONValue] = ["id": .integer(offset + 1), "session_id": .string("tip"),
+                "role": .string(value.0), "content": .string(value.1)]
+            if let kind = value.2 { fields["display_kind"] = .string(kind) }
+            return try DirectHermesHistoryRow(.object(fields), sessionID: "tip")
+        }
+        let history = try DirectHermesHistoryProjection(rows: rows, appID: id, profileID: "finance", source: nil,
+                                                       sourceOrderBase: -rows.count)
+        let saved = SessionRecord(id: id, kind: .direct, agentIDs: ["finance"], title: "Chat", items: history.messages,
+                                  activityEvents: history.activityEvents(sessionID: id))
+        var listed = saved
+        listed.items = Array(saved.items.prefix(2))
+        listed.activityEvents = []
+        let catalog = SessionCatalogStore(client: SavedHistoryCatalogClient(listed: listed, saved: saved), records: [listed])
+        let store = ShellFeatureStore(timing: .immediate, catalog: catalog)
+        let route = AppRoute.chat(conversationID: id)
+        #expect(store.prepare(route))
+        guard case .chat(let model) = store.preparedModel(for: route) else { Issue.record("Chat not prepared"); return }
+        model.acceptExternal([TimelineItem(id: "live:cron", role: .assistant,
+            sender: .agent(id: "finance", snapshot: .init(name: "Bot")), content: .message("Streamed before transform"),
+            metadata: .init(delivery: "Received"))])
+        #expect(model.items.last?.content == .message("Streamed before transform"))
+        let refresh = try #require(model.hostHistoryRefresh)
+        try await refresh()
+        #expect(model.items.map(\.content) == [.message("Question"), .message("Original"), .message("Stored by output transform")])
+        #expect(ChatTranscriptTurn.split(model.transcriptEntries).count == 2)
+    }
+
     private func makeStore(
         records: [SessionRecord],
         holdMusic: (any VoiceHoldMusicPlaying)? = nil,

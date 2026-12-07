@@ -196,47 +196,43 @@ struct DirectHermesHistoryProjection: Equatable, Sendable {
     let unsupportedContentRowIDs: [Int]
     let sourceOrderBase: Int
 
+    private struct Prompt: Equatable, Sendable {
+        let rowID: Int
+        let hiddenOrder: Int?
+    }
+    private let promptByRowID: [Int: Prompt]
+
     func activityEvents(sessionID: String) -> [ChatActivityEvent] {
         let counts = Dictionary(grouping: tools.compactMap(\.toolCallID), by: DirectHermesSessionIdentity.key).mapValues(\.count)
-        // History stores a tool request and its result as separate rows. The
-        // request/result pair remains two source rows, but one logical turn
-        // owns both. Bind each row to the nearest preceding visible user row
-        // so reopening a chat preserves the live turn grouping.
-        var turnByRowID: [Int: String] = [:]
-        var currentTurnID: String?
-        for row in rows where row.isVisible {
-            if row.role == "user", row.displayKind != "model_switch" {
-                currentTurnID = "\(sessionID):history-row:\(row.id)"
-            }
-            if let currentTurnID { turnByRowID[row.id] = currentTurnID }
-        }
-        func turnID(requestRowID: Int?, resultRowID: Int?) -> String {
-            if let requestRowID, let turnID = turnByRowID[requestRowID] { return turnID }
-            if let resultRowID, let turnID = turnByRowID[resultRowID] { return turnID }
-            return "\(sessionID):history-row:\(requestRowID ?? resultRowID ?? 0)"
+        // The request owns a joined tool result, even if the result arrives after another prompt.
+        func owner(_ request: Int?, _ result: Int?) -> Prompt {
+            request.flatMap { promptByRowID[$0] } ?? result.flatMap { promptByRowID[$0] }
+                ?? Prompt(rowID: request ?? result ?? 0, hiddenOrder: nil)
         }
         var events = tools.map { tool in
             let uniqueCallID = tool.toolCallID.flatMap {
                 counts[DirectHermesSessionIdentity.key($0)] == 1 ? $0 : nil
             }
+            let prompt = owner(tool.requestRowID, tool.resultRowID)
             return ChatActivityEvent(
                 eventID: tool.id, sessionID: sessionID,
-                turnID: turnID(requestRowID: tool.requestRowID, resultRowID: tool.resultRowID),
+                turnID: "\(sessionID):history-row:\(prompt.rowID)",
                 kind: .tool, lifecycle: .recorded, title: tool.name ?? "Recorded tool",
                 summary: "Recorded history; execution outcome not classified.", detail: nil,
                 occurredAt: tool.timestamp.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0,
                 toolCallID: uniqueCallID, toolName: tool.name, arguments: tool.arguments,
-                result: tool.result, sourceOrder: tool.sourceOrder
+                result: tool.result, sourceOrder: tool.sourceOrder, hiddenPromptOrder: prompt.hiddenOrder
             )
         }
         for (index, row) in rows.enumerated() where row.isVisible {
             guard let reasoning = row.reasoning, !reasoning.isEmpty else { continue }
+            let prompt = owner(row.id, nil)
             events.append(ChatActivityEvent(
                 eventID: "\(sessionID):reasoning-row:\(row.id)", sessionID: sessionID,
-                turnID: turnID(requestRowID: row.id, resultRowID: nil), kind: .reasoning, lifecycle: .recorded,
+                turnID: "\(sessionID):history-row:\(prompt.rowID)", kind: .reasoning, lifecycle: .recorded,
                 title: "Recorded reasoning", summary: reasoning, detail: nil,
                 occurredAt: row.timestamp.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0,
-                sourceOrder: sourceOrderBase + index
+                sourceOrder: sourceOrderBase + index, hiddenPromptOrder: prompt.hiddenOrder
             ))
         }
         return events.sorted { ($0.sourceOrder ?? 0) < ($1.sourceOrder ?? 0) }
@@ -264,12 +260,19 @@ struct DirectHermesHistoryProjection: Equatable, Sendable {
         var joinedResultIDs = Set<Int>()
         let isScheduled = ["cron", "webhook"].contains { source?.caseInsensitiveCompare($0) == .orderedSame }
         var turnPrompt: DirectHermesHistoryRow?
+        var prompt: Prompt?
+        var owners: [Int: Prompt] = [:]
         for (index, row) in rows.enumerated() {
-            // Hidden rows still own their turn: an off-screen note may be answered with silence.
-            if row.role == "user" { turnPrompt = row }
-            guard row.isVisible else { continue }
             let order = sourceOrderBase.addingReportingOverflow(index)
             guard !order.overflow else { throw WorkspaceClientError.capacityExceeded }
+            if row.role == "user", row.displayKind != "model_switch" {
+                turnPrompt = row
+                prompt = Prompt(rowID: row.id, hiddenOrder: row.isVisible ? nil : order.partialValue)
+            }
+            guard row.isVisible else { continue }
+            if !row.toolCalls.isEmpty || row.role == "tool" || row.reasoning?.isEmpty == false {
+                owners[row.id] = prompt
+            }
             if row.hasUnsupportedContent { unsupported.append(row.id) }
             // Helpers or a background command reporting back: a card, still the turn's opening row.
             if row.role == "user", let result = ChatBackgroundResult(
@@ -308,7 +311,7 @@ struct DirectHermesHistoryProjection: Equatable, Sendable {
                         source: source.map { "Hermes · \($0)" } ?? "Hermes",
                         freshness: row.hasUnsupportedContent ? "Contains native non-text content" : nil,
                         delivery: "Saved", timestamp: row.timestamp, sourceOrder: order.partialValue,
-                        platformMessageID: row.platformMessageID,
+                        hiddenPromptOrder: prompt?.hiddenOrder, platformMessageID: row.platformMessageID,
                         turnDurationMilliseconds: row.turnDurationMilliseconds,
                         reactions: isModelSwitch ? nil : row.savedReactions
                     )
@@ -337,6 +340,7 @@ struct DirectHermesHistoryProjection: Equatable, Sendable {
                 timestamp: row.timestamp, sourceOrder: sourceOrderBase + index
             ))
         }
+        self.promptByRowID = owners
         self.messages = messages
         self.tools = tools.sorted { $0.sourceOrder < $1.sourceOrder }
         unsupportedContentRowIDs = unsupported

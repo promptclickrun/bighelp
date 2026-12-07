@@ -286,10 +286,7 @@ final class ChatTranscriptCanvasCache {
         var turnIDs = Set<String>()
         for case .activity(let activity) in entries { activity.events.forEach { turnIDs.insert($0.turnID) } }
         // A question without an order (or the start of the chat) reads work from the beginning.
-        var startOrder = Int.min
-        if case .message(let question)? = entries.first, question.role == .human {
-            startOrder = question.metadata.sourceOrder ?? Int.min
-        }
+        let startOrder = entries.first.flatMap(ChatTranscriptTurn.promptOrder) ?? Int.min
         let all = ledger(activityEvents).all
         return all.events(inTurns: turnIDs, startOrder: startOrder, endOrder: turn.nextQuestionOrder)
     }

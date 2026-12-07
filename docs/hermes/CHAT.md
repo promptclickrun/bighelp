@@ -541,7 +541,7 @@ Representative response (rows are already in display chronology):
 |---|---|
 | `content` | Preserve raw JSON. String renders verbatim; null is empty. Array supports `{type:"text"\|"input_text"\|"output_text",text:string}` parts joined with newline. Other parts remain raw and mark unsupported non-text content; do not fabricate attachments. |
 | `display_content` | Optional display override; use for rendered text while retaining physical `content`. |
-| `display_kind` | `hidden` / `internal_notification` do not render. `model_switch` renders as system metadata even if its physical role is `user`. Do not recognize model switches from marker-like text alone. |
+| `display_kind` | A hidden user row still starts a turn. Its work and visible replies belong to that turn. An `internal_notification` prompt stays off screen unless it is a recognized message from another agent. `model_switch` renders as system metadata even if its physical role is `user`. Do not recognize model switches from marker-like text alone. |
 | `reasoning_content`, `reasoning` | First present non-null of those keys, as string. Recorded reasoning activity, not a running or proven successful phase. |
 | `tool_calls` | Absent/null/empty string or array ≤128 of `{id?,function:{name?,arguments?}}`. Preserve argument string verbatim, or encode actual JSON without inventing arguments. |
 | `tool_call_id`, `tool_name` | Tool-result coordinates. Join only an exactly unique request ID to exactly one result ID in the retained window. Missing/duplicate IDs remain separate recorded evidence. |

@@ -48,6 +48,8 @@ struct ChatActivityEvent: Identifiable, Codable, Equatable, Sendable {
     /// The first authenticated arrival position for live activity, or the
     /// canonical Hermes history row when restored.
     private(set) var sourceOrder: Int?
+    /// The order of the hidden prompt that owns this work, if one was recorded.
+    let hiddenPromptOrder: Int?
     /// The result/source row is a preview until explicitly read and verified.
     private(set) var contentReference: CanonicalContentReference?
 
@@ -304,6 +306,7 @@ struct ChatActivityEvent: Identifiable, Codable, Equatable, Sendable {
         memberID: String? = nil,
         fromMemberID: String? = nil,
         sourceOrder: Int? = nil,
+        hiddenPromptOrder: Int? = nil,
         contentReference: CanonicalContentReference? = nil
     ) {
         self.contentReference = contentReference
@@ -327,6 +330,7 @@ struct ChatActivityEvent: Identifiable, Codable, Equatable, Sendable {
         self.memberID = memberID
         self.fromMemberID = fromMemberID
         self.sourceOrder = sourceOrder
+        self.hiddenPromptOrder = hiddenPromptOrder
     }
 
     func updating(

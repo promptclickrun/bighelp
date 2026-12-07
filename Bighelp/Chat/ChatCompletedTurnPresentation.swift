@@ -167,15 +167,14 @@ enum ChatCompletedTurnProjection {
         var rows: [ChatTurnDisplayRow] = []
         var work = presentableEntries[...]
         var startedAt: Date?
-        var startOrder: Int?
+        let startOrder = work.first.flatMap(ChatTranscriptTurn.promptOrder)
         if case .message(let item)? = work.first, item.role == .human {
             rows.append(.entry(.message(item)))
             startedAt = item.metadata.timestamp
-            startOrder = item.metadata.sourceOrder
             work = work.dropFirst()
         }
-        // A turn with no question of its own (the chat's first, or one Hermes ran) is only ever the last.
-        let anchorID = rows.first?.id ?? "turn"
+        // Several host turns can have no visible question. Each needs its own disclosure identity.
+        let anchorID = rows.first?.id ?? work.first?.id ?? "turn"
         // The turn's time is read from all of its work, its thinking too.
         let timed = Array(work)
         var steps = timed

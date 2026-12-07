@@ -1108,6 +1108,22 @@ import UserNotifications
         for profile in listed { #expect(fixture.ledger.record(host: fixture.host, profile: profile)?.enabled == true) }
     }
 
+    @Test func removalAfterEnrollmentRevokesOnlyTheNewSecondaryGrant() async throws {
+        var listed = ["default", "second"], refreshes = 0
+        let fixture = try Fixture(refreshProfiles: {
+            refreshes += 1
+            if refreshes == 2 { listed = ["default"] }
+        }, readProfiles: { listed })
+        defer { fixture.cleanup() }
+        await #expect(throws: (any Error).self) {
+            _ = try await fixture.service.enroll(host: fixture.host, connection: fixture.connection, isCurrent: { true })
+        }
+        let record = try #require(fixture.ledger.record(host: fixture.host, profile: "second"))
+        #expect(!record.enabled && !record.revokePending && record.grant?.state == "revoked")
+        #expect(fixture.account.grant?.profile == "second" && fixture.account.grant?.state == "revoked")
+        #expect(fixture.ledger.record(host: fixture.host, profile: "default")?.enabled == true)
+    }
+
     @Test func removedProfileDoesNotInheritSettingsEnrollment() async throws {
         var reads = 0
         let fixture = try Fixture(readProfiles: {

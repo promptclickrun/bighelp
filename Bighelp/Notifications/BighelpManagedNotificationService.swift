@@ -163,19 +163,32 @@ final class BighelpManagedNotificationService: HostNotificationSetupServing {
             guard current() else { throw DirectHermesError.secureStorageChanged }
             return next
         }
-        var completed = Set<String>()
+        var completed = Set<String>(), newGrantIDs: [String: String] = [:]
         // A new agent may appear while grants are being registered. Bound retries if the host keeps changing.
         for _ in 0..<3 {
             for profile in listed.subtracting(completed).sorted() {
+                let previous = ledger.record(host: bound, profile: profile)?.grant?.grantId
                 let next = try await enrollSecondary(profile)
                 guard next == .enabled else { return next }
+                if let id = ledger.record(host: bound, profile: profile)?.grant?.grantId, id != previous { newGrantIDs[profile] = id }
                 completed.insert(profile)
             }
             try await refreshEnrollmentProfiles(bound)
             guard stillCurrent(), !turnOffPending, let owner = ledger.record(host: bound, profile: selected),
                   owner.enabled, !owner.revokePending, owner.grant == primary else { throw DirectHermesError.secureStorageChanged }
             listed = Set(enrollmentProfiles(bound)).subtracting([selected])
-            guard completed.isSubset(of: listed) else { throw DirectHermesError.secureStorageChanged }
+            let removed = completed.subtracting(listed)
+            if !removed.isEmpty {
+                // Only roll back grants created by this run, never a pre-existing or replacement grant.
+                for profile in removed {
+                    guard let id = newGrantIDs[profile], var record = ledger.record(host: bound, profile: profile),
+                          record.grant?.grantId == id else { continue }
+                    record.enabled = false; record.revokePending = true
+                    try ledger.save(record)
+                }
+                try await reconcilePendingRevocations()
+                throw DirectHermesError.secureStorageChanged
+            }
             if listed == completed { return .enabled }
         }
         throw DirectHermesError.secureStorageChanged

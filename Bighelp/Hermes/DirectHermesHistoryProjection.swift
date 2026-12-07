@@ -24,7 +24,10 @@ struct DirectHermesHistoryRow: Equatable, Sendable {
     let displayKind: String?
     let raw: [String: BighelpJSONValue]
 
-    var isVisible: Bool {
+    var isVisible: Bool { Self.isVisible(role: role, displayKind: displayKind, text: text) }
+
+    /// Both the stored transcript and a reconnect snapshot carry Hermes' display kind.
+    static func isVisible(role: String, displayKind: String?, text: String) -> Bool {
         switch displayKind {
         case "hidden": false
         // Hermes 0.23 saves another agent's `message_agent` message as an internal notification. It is still

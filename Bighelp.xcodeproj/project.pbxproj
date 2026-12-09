@@ -1864,6 +1864,7 @@
 		DCB92022DECE6F6EFCD9D0E4 /* AvatarFaceStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2A0A50A767F97777ED5B33F /* AvatarFaceStudio.swift */; };
 		DCE2AEF72BAD507D236E11A5 /* AdvancedOptionsPages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E19430B8201A8AC2B59ADC /* AdvancedOptionsPages.swift */; };
 		DCEAA98BEEBAAD8DBE293509 /* ChatBigFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7331363D50D07F9DA343C07 /* ChatBigFile.swift */; };
+		DD0FD86443953D372C25F3F2 /* GeminiLiveUplinkChannelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B901D6A1ADADF8D742EE489B /* GeminiLiveUplinkChannelTests.swift */; };
 		DD197ACC9BA172200E9E5472 /* BotChatActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30032BB7A11575E32DECD170 /* BotChatActivityTests.swift */; };
 		DD3C714309567DDD3A92CC46 /* TelemetryTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A48681DBB3045BCA4DA5EA /* TelemetryTransport.swift */; };
 		DD5E51846C0D4324833F5691 /* RootSimpleBots.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA81A7BA5D2897087FB2DF79 /* RootSimpleBots.swift */; };
@@ -3839,6 +3840,7 @@
 		B897D6B1FF7D4359BA874D89 /* ImageDraftLocalFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageDraftLocalFile.swift; sourceTree = "<group>"; };
 		B8DA0185E6E99ACE4FACF1F5 /* ImageDraftsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageDraftsUITests.swift; sourceTree = "<group>"; };
 		B8FE80355509F8B363965132 /* DirectHermesSessionCatalogClient+ListRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DirectHermesSessionCatalogClient+ListRequest.swift"; sourceTree = "<group>"; };
+		B901D6A1ADADF8D742EE489B /* GeminiLiveUplinkChannelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiLiveUplinkChannelTests.swift; sourceTree = "<group>"; };
 		B91881A6573A7A65075C53EE /* BighelpApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpApp.swift; sourceTree = "<group>"; };
 		B91ABB8C2C1BF7387E5890E0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B92A64B932A98ACC81A60866 /* HermesShapeFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesShapeFace.swift; sourceTree = "<group>"; };
@@ -5937,6 +5939,7 @@
 				C1AEC5E55113E285DDB16191 /* GeminiLiveEchoGateTests.swift */,
 				CB545DEB88099F0D05789AF1 /* GeminiLivePlayerRestartTests.swift */,
 				D51F66A3393E8DF152C00E0D /* GeminiLiveRealServiceTests.swift */,
+				B901D6A1ADADF8D742EE489B /* GeminiLiveUplinkChannelTests.swift */,
 				299C6D9E931A8B3364430E01 /* GeminiLiveWireTests.swift */,
 				F0BEC630295845F372BFA4B4 /* GeneratedMediaLifecycleTests.swift */,
 				458AECEE1D05EA55E6476DDE /* GeneratedMediaProjectionTests.swift */,
@@ -7871,16 +7874,16 @@
 			projectRoot = "";
 			targets = (
 				7CE09B77A448A8E7D15C0A23 /* Bighelp */,
-				A66FE6642245F7E09F86421A /* BighelpLiveActivity */,
-				2136C8E00479F350BF823226 /* BighelpMac */,
-				21DF24D438EDB555CB66254C /* BighelpMacTests */,
-				D17D965678E81BFD18979A98 /* BighelpMacUpdater */,
+				C114D08ED479D2C418AD1539 /* BighelpWatch */,
 				7C1FA35F1F84117EC6A80A31 /* BighelpNotificationService */,
 				D7EC3066BBDA37D406DA0F6B /* BighelpShare */,
+				A66FE6642245F7E09F86421A /* BighelpLiveActivity */,
+				D17D965678E81BFD18979A98 /* BighelpMacUpdater */,
+				2136C8E00479F350BF823226 /* BighelpMac */,
+				21DF24D438EDB555CB66254C /* BighelpMacTests */,
 				6030931B97EA021016557A7B /* BighelpTests */,
 				A3EAA77788E8D84CF0437C12 /* BighelpUITests */,
 				D6857BF3EF7434B1CC635174 /* BighelpVisionUITests */,
-				C114D08ED479D2C418AD1539 /* BighelpWatch */,
 				31936358D8184A143F70128E /* BighelpWatchUITests */,
 			);
 		};
@@ -9760,6 +9763,7 @@
 				B93DF21E1572E52310E43529 /* GeminiLiveEchoGateTests.swift in Sources */,
 				D03E70D2E968432CAB945230 /* GeminiLivePlayerRestartTests.swift in Sources */,
 				7B5233398F218FC389E7E087 /* GeminiLiveRealServiceTests.swift in Sources */,
+				DD0FD86443953D372C25F3F2 /* GeminiLiveUplinkChannelTests.swift in Sources */,
 				F19AF7B46B46105CDBFCABF2 /* GeminiLiveWireTests.swift in Sources */,
 				C263D09076A2146A67329700 /* GeneratedMediaLifecycleTests.swift in Sources */,
 				DE205DF7F6F0287FD70D5DA5 /* GeneratedMediaProjectionTests.swift in Sources */,

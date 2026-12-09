@@ -363,7 +363,7 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
             observeSession()
             try startEngine()
         } catch {
-            diagnostics.event("audio couldn't start")
+            diagnostics.event("audio couldn't start: \((error as NSError).domain) \((error as NSError).code)")
             stopAudio()
             throw BighelpRealtimeAudioPeer.Failure.audioUnavailable
         }
@@ -382,6 +382,14 @@ final class GeminiLiveAudioPeer: LiveVoiceAudioPeer, LiveVoiceLocalSession, Live
         let mixer = engine.mainMixerNode
         mixer.removeTap(onBus: 0)
         mixer.installTap(onBus: 0, bufferSize: 4_096, format: nil, block: GeminiLiveAudioDiagnostics.mixerTap(diagnostics))
+        if BighelpPlatform.isMac {
+            // A Mac's voice processing refuses to start (-10875, "client-side input and output formats do
+            // not match") on the speaker side the engine connects by itself: give it the microphone's rate.
+            let speakers = engine.outputNode.inputFormat(forBus: 0).channelCount
+            if let toSpeakers = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: max(speakers, 1)) {
+                engine.connect(mixer, to: engine.outputNode, format: toSpeakers)
+            }
+        }
         engine.prepare()
         try engine.start()
         player.play()
@@ -725,15 +733,25 @@ final class GeminiLiveUplink: @unchecked Sendable {
     }
 
     func prepare(from format: AVAudioFormat) throws {
-        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: GeminiLiveWire.inputSampleRate,
-                                         channels: 1, interleaved: true),
-              let converter = AVAudioConverter(from: format, to: target) else {
+        guard let converter = Self.converter(from: format) else {
             throw BighelpRealtimeAudioPeer.Failure.audioUnavailable
         }
+        let target = converter.outputFormat
         lock.lock()
         defer { lock.unlock() }
         self.target = target
         self.converter = converter
+    }
+
+    /// The microphone's format to Gemini's: 16 kHz, 16-bit mono.
+    static func converter(from format: AVAudioFormat) -> AVAudioConverter? {
+        guard let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: GeminiLiveWire.inputSampleRate,
+                                         channels: 1, interleaved: true),
+              let converter = AVAudioConverter(from: format, to: target) else { return nil }
+        // A Mac's voice-processed microphone comes as nine discrete channels, which the converter maps
+        // to nothing (`[-1]`): Gemini got silence. The first channel is the processed voice.
+        if converter.channelMap.contains(-1) { converter.channelMap = [0] }
+        return converter
     }
 
     func attach(_ socket: URLSessionWebSocketTask) {

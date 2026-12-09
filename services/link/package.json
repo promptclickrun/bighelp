@@ -19,12 +19,12 @@
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.22.0",
     "typescript": "^5.9.2",
-    "vitest": "4.1.11",
+    "vitest": "4.1.12",
     "wrangler": "4.127.0"
   },
   "pnpm": {
     "overrides": {
-      "sharp": "0.35.4",
+      "sharp": "0.35.6",
       "undici": "7.29.1"
     }
   }

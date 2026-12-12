@@ -52,13 +52,16 @@ uses `session.create`, persists the title through `session.title`, requires
 `pending:false`, and reads the registry back. A title-conflict winner is adopted from that registry.
 No introductory prompt or other model call is submitted.
 
-Native creation is not atomic. Every `session.create` sends the creation
-record's `intentID` as `idempotency_key` (#440). Hermes keeps that key for about
-5 minutes and answers a retry with the same session; a Hermes without the key
-ignores it. So an unfinished first Bot Chat creates again under the same key, or
-resumes the session Hermes made and asks for its title again. It never blocks
-New Chat. An unknown title outcome stays guarded and is not blindly retried. A vanished
-unpersisted draft may remain unresolvable without a separate human decision.
+Native creation is not atomic. Older Hermes hosts receive the creation record's
+`intentID` as `idempotency_key`; when Hermes v1 rejects that legacy request as
+`invalid_params`, the app retries once with canonical source `gui`,
+`request_id`, `reasoning` and `service_tier` names. Hermes keeps either key for
+its retry window and answers a retry with the same session, so a lost response
+does not create a duplicate. An unfinished first Bot Chat creates again under
+the same key, or resumes the session Hermes made and asks for its title again.
+It never blocks New Chat. An unknown title outcome stays guarded and is not
+blindly retried. A vanished unpersisted draft may remain unresolvable without a
+separate human decision.
 Creation receipts and the eventual canonical winner are retained as different
 facts, rather than relabeling a losing draft.
 
@@ -135,9 +138,12 @@ another agent sent an agent replaced its Bot Chat.
   without the route gets the socket's `session.create`, as before.
 - **New Bot Chat** stays: the open Bot Chat is renamed `Bot Chat · <date>` first, which frees the title, and the
   plugin makes the next one.
-- **Source label.** Hermes stores its own chats as `local`; the app's resume stamps `bighelp`, which gives the
-  agent bighelp's brief. Identity checks treat those two labels as one (`DirectHermesIdentity.sameSessionSource`),
-  and the app resumes a `local` chat whose ID starts with `local-`. Every other label still has to match exactly.
+- **Source label.** Older app socket creates use `bighelp`; Hermes v1 canonical creates use `gui` and can list that
+  row as `desktop`, while Hermes' own Bot Chat rows may be `local` (and older CLI rows `cli`). Resume omits a
+  source override so the host's stored source remains authoritative. Native resume/list identity treats the
+  canonical-create spellings `bighelp`, `gui` and `desktop` as one lineage, while retaining the older
+  `local`/`cli` Bot Chat transitions (`DirectHermesIdentity.sameSessionSource`); exact profile/stored/session IDs
+  are still required, and unrelated `desktop` rows do not get folded into the `local`/`cli` lineage.
 - **Chats moved aside before this** keep their history. The catalog shows a non-canonical `bighelp` or `local`
   chat titled exactly `Bot Chat (<label> <id>)` as an ordinary chat named like a retired Bot Chat; the host title
   isn't rewritten.

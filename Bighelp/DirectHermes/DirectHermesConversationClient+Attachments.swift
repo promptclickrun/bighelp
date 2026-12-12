@@ -139,11 +139,11 @@ extension DirectHermesConversationClient {
             if queued {
                 try Task.checkCancellation()
                 didDispatchQueuedPrompt = true
-                let accepted = try await rpc.request("prompt.submit", params: [
+                let accepted = try await requestPromptSubmit([
                     "session_id": .string(target.runtimeID),
                     "text": .string(text),
                     "queued": .boolean(true),
-                ])
+                ], submissionID: entry.id)
                 guard connected, owner == generation, currentPDFAttachmentTarget == target else {
                     throw DirectHermesError.disconnected(outcomeUnknown: true)
                 }
@@ -251,9 +251,9 @@ extension DirectHermesConversationClient {
             if queued {
                 try Task.checkCancellation()
                 didDispatchQueuedPrompt = true
-                let receipt = try await rpc.request("prompt.submit", params: [
+                let receipt = try await requestPromptSubmit([
                     "session_id": .string(runtimeID), "text": .string(text), "queued": .boolean(true)
-                ])
+                ], submissionID: entry.id)
                 guard owner == generation, connected else { throw DirectHermesError.disconnected(outcomeUnknown: true) }
                 guard ["queued", "streaming"].contains(receipt.object?["status"]?.string ?? "") else {
                     throw DirectHermesError.invalidResponse

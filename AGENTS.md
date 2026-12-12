@@ -375,11 +375,15 @@ change in both repos.
   handlers are registered and again after each reconnect. Without it, Hermes answers clarify, approval, secret and
   sudo requests itself, with blanks, and the prompts never show. `advertiseServerRequests()` in
   `DirectHermesNetworking.swift` does this.
-- **Session source:** every `session.create` and `session.resume` sends `source: "bighelp"`
-  (`DirectHermesReleaseContract.sessionSource`). Hermes words the agent's instructions by it: left out, the chat
-  counts as its terminal UI (no files, cards or reminders), and `"desktop"` promises Hermes Desktop's own tools.
-  The plugin (2.20.0+) adds bighelp's brief for this source. The request filter in `DirectHermesWorkspaceClient`
-  must list every field the app sends, or the app refuses the request itself.
+- **Session source:** legacy `session.create` requests use `source: "bighelp"`
+  (`DirectHermesReleaseContract.sessionSource`) so older Hermes hosts retain the plugin brief. Hermes v1's
+  canonical gateway accepts only its finite source vocabulary, so an `invalid_params` create is retried once with
+  `source: "gui"`, `request_id`, and the canonical model/context option names. Canonical `session.resume` omits
+  `source` and `close_on_disconnect`; the host resumes the stored session's own source. Both `bighelp` and `gui`
+  are native resumable sources; Hermes v1 may list a GUI-created row as `desktop`, and the identity checks also
+  accept Hermes' `local`/`cli` transitions. The request
+  filter in `DirectHermesWorkspaceClient` must list every field each app-facing path sends, or the app refuses the
+  request itself.
 - **Who is sending:** before each new turn, `DirectHermesChatSpeakerNote` posts `people/speaking` (plugin
   `native-people-v1`): the chat's stored session ID, a person ID from iCloud Keychain (`BighelpPersonID`, one per
   Apple ID) and the name the person saved. The plugin puts the name in the chat brief and, once a chat has had two
@@ -390,10 +394,10 @@ change in both repos.
   stored session on this connection (`notedSpeaker`); later turns read the note when they reach the model, so they
   go at once. `UserIdentity.name` is empty until someone saves one; "You" is an on-screen placeholder
   (`displayName`) and must never be sent. Names are at most 40 characters.
-- **A lost create never locks an agent out:** every `session.create` sends the creation record's `intentID` as
-  `idempotency_key` (Hermes keeps it 5 minutes and answers a retry with the same session). An unfinished first Bot
-  Chat retries under that key, or resumes the session Hermes made and asks for its title again; it never blocks
-  New Chat (#440).
+- **A lost create never locks an agent out:** catalog `session.create` sends the creation record's `intentID` as
+  `idempotency_key` to older Hermes hosts and maps it to canonical `request_id` on the v1 fallback. Hermes keeps
+  either key for its retry window and answers a retry with the same session. An unfinished first Bot Chat retries
+  under that key, or resumes the session Hermes made and asks for its title again; it never blocks New Chat (#440).
 - **A turn stays pending while it streams:** after `prompt.submit` returns `streaming`, the chat isn't "ready for a
   new turn" until the turn ends. A mid-turn Send must go through the steer/queue path (`sendMidSession`). Steer is
   the default.
@@ -477,12 +481,15 @@ change in both repos.
   (`room.assignment`, `room.routed`) and paused discussions (`room.activity` `bounded`, Continue through
   `groups.continue`) are lines in the chat, kept in `nativeNotices` (docs/HERMES_BOT_MODE.md › Group settings).
 - **Hermes makes every Bot Chat:** Hermes delivers other agents' messages into the chat titled "Bot Chat" and
-  takes over only its own native chat (`local-…`); a Bot Chat made over the app's socket (source `bighelp`) got
-  renamed `Bot Chat (bighelp <id>)` and replaced, context and all, the first time another agent wrote. So the first
-  Bot Chat and New Bot Chat's next one come from the plugin's `bot-chat/create` (`native-bot-chat-v1`), which has
-  the agent's gateway make it; the socket's `session.create` is only the fallback for older plugins. Hermes stores
-  these chats as `local` and the app's resume stamps `bighelp`: identity treats the two as one
-  (`DirectHermesIdentity.sameSessionSource`). docs/DIRECT_HERMES_SESSIONS.md › Bot Chats are Hermes' own.
+  takes over only its own native chat (`local-…`); a Bot Chat made over the app's legacy socket source (`bighelp`)
+  got renamed `Bot Chat (bighelp <id>)` and replaced, context and all, the first time another agent wrote. So the
+  first Bot Chat and New Bot Chat's next one come from the plugin's `bot-chat/create` (`native-bot-chat-v1`), which
+  has the agent's gateway make it; the socket's `session.create` is only the fallback for older plugins. Hermes v1's
+  canonical socket create uses source `gui` and is listed by Hermes v1 as `desktop`; the app recognizes `bighelp`,
+  `gui` and the v1 listing spelling `desktop` as the same native-create lineage (and retains the older
+  `local`/`cli` Bot Chat transitions) for resume/list visibility (`DirectHermesIdentity.sameSessionSource`).
+  docs/DIRECT_HERMES_SESSIONS.md ›
+  Bot Chats are Hermes' own.
 - **Bot Chats can be hidden in Hermes:** the app's used to be (Hermes' own are visible, and the catalog folds
   them into the Bot Chat), and `GET /api/sessions` never returns hidden ones; the catalog list adds each agent's
   (`canonical_session`, `canonicalBotChat`) so a refresh can't drop it. Hermes names it only when
@@ -782,8 +789,9 @@ Code mode.
 - Hermes puts worktrees in `<repo>/.worktrees/`, which the main checkout sees as an untracked folder (git names
   it `.worktrees/`, trailing slash and all). Changes and Ship leave it out, so a commit never takes the worktrees.
 - The model chip (model, reasoning, fast mode) rides in `session.create` (`model`, `provider`, `reasoning_effort`,
-  `fast`), so even the first message runs on it; the app checks the session reports that model. A brand-new
-  session's own controls can't change it yet (Hermes hasn't built the agent before its first turn).
+  `fast`), so even the first message runs on it; when Hermes v1 rejects the legacy request, the app retries with
+  canonical `reasoning` and `service_tier` (`priority`/`normal`) names and checks the session reports that model.
+  A brand-new session's own controls can't change it yet (Hermes hasn't built the agent before its first turn).
 - Back-to-back sends make their folders and sessions one at a time (`CodeHomeStore.setupTail`): Hermes starts one
   new chat per agent at a time, and each worktree changes the repository the next send reads. Sending and the
   agents' work still run side by side.

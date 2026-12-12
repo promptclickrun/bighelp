@@ -247,7 +247,7 @@ final class DirectHermesWorkspaceStore {
         // Resume every retained durable coordinate before asking its adapter to
         // replay or activate a runtime that belonged to the retired socket.
         let retained = Array(chats.values)
-        var rebound: [(chat: DirectHermesChat, resumed: DirectHermesReleaseContract.ResumedSession)] = []
+        var rebound: [(chat: DirectHermesChat, resumed: DirectHermesReleaseContract.ResumedSession, epoch: String)] = []
         for chat in retained {
             guard owner == generation else { return }
             let priorRuntimeID = chat.client.runtimeID
@@ -276,12 +276,10 @@ final class DirectHermesWorkspaceStore {
                     transport: connection
                 )
                 boundRuntimeIDs.append(priorRuntimeID)
-                let snapshot = try await connection.request(
-                    "session.resume",
-                    params: DirectHermesReleaseContract.resumeParameters(
-                        profile: chat.client.profile,
-                        storedID: chat.client.storedID
-                    )
+                let snapshot = try await DirectHermesReleaseContract.resume(
+                    profile: chat.client.profile,
+                    storedID: chat.client.storedID,
+                    request: { try await connection.request("session.resume", params: $0) }
                 )
                 guard owner == generation else { throw WorkspaceClientError.ownerChanged }
                 let resumed = try DirectHermesReleaseContract.decodeResumedSession(
@@ -305,7 +303,7 @@ final class DirectHermesWorkspaceStore {
                 try chat.client.adoptStandaloneRuntimeID(resumed.runtimeID)
                 chat.client.rebind(connection, openRequestRecovery: resumedBinding.recovery)
                 retainedRuntimeID = resumed.runtimeID
-                rebound.append((chat, resumed))
+                rebound.append((chat, resumed, snapshot.object?["replay_epoch"]?.string ?? epoch))
             } catch {
                 chat.client.suspend()
             }
@@ -314,7 +312,7 @@ final class DirectHermesWorkspaceStore {
             guard owner == generation else { return }
             let chat = recovery.chat
             do {
-                try await chat.client.recover(epoch: epoch)
+                try await chat.client.recover(epoch: recovery.epoch)
                 guard DirectHermesSessionValidation.same(chat.client.runtimeID, recovery.resumed.runtimeID),
                       DirectHermesSessionValidation.same(chat.client.storedID, recovery.resumed.storedID) else {
                     throw WorkspaceClientError.invalidResponse
@@ -552,7 +550,14 @@ final class DirectHermesWorkspaceStore {
         isLoadingSessions = true
         defer { if request == catalogGeneration { isLoadingSessions = false } }
         do {
-            let result = try await client.request("session.list", params: ["profile": .string(profile), "limit": .integer(200)])
+            var params: [String: BighelpJSONValue] = ["profile": .string(profile), "limit": .integer(200)]
+            var result = try await client.request("session.list", params: params)
+            // The v1 default is the live runtime inventory. Saved chats live in the stored list.
+            if result.object?["scope"]?.string == "live" {
+                guard owner == generation, request == catalogGeneration, profile == selectedProfile else { return }
+                params["scope"] = .string("stored")
+                result = try await client.request("session.list", params: params)
+            }
             guard owner == generation, request == catalogGeneration, profile == selectedProfile else { return }
             guard let values = result.object?["sessions"]?.array else { throw DirectHermesError.invalidResponse }
             sessions = values.compactMap { DirectHermesSessionSummary($0, profile: profile) }
@@ -584,18 +589,40 @@ final class DirectHermesWorkspaceStore {
         do {
             let value: BighelpJSONValue
             if let summary {
-                value = try await client.request("session.resume", params: [
-                    "session_id": .string(summary.storedID), "profile": .string(profile),
-                    "source": .string(DirectHermesReleaseContract.sessionSource), "close_on_disconnect": .boolean(false)])
+                value = try await DirectHermesReleaseContract.resume(
+                    profile: profile,
+                    storedID: summary.storedID,
+                    request: { try await client.request("session.resume", params: $0) }
+                )
             } else {
-                value = try await client.request("session.create", params: [
-                    "profile": .string(profile), "source": .string(DirectHermesReleaseContract.sessionSource), "close_on_disconnect": .boolean(false)])
+                // Keep one intent across the legacy request and the canonical
+                // retry. A lost create receipt must never turn New Chat into a
+                // second empty Hermes session.
+                let intentID = UUID().uuidString.lowercased()
+                let parameters: [String: BighelpJSONValue] = [
+                    "profile": .string(profile), "source": .string(DirectHermesReleaseContract.sessionSource),
+                    "close_on_disconnect": .boolean(false), "idempotency_key": .string(intentID)]
+                do {
+                    value = try await client.request("session.create", params: parameters)
+                } catch let error as DirectHermesError
+                    where DirectHermesReleaseContract.isInvalidRPCParameters(error) {
+                    // Hermes 1.0 uses the canonical gateway contract. Keep the
+                    // legacy request for older hosts, then retry once with the
+                    // finite source vocabulary and request_id that contract
+                    // accepts. No create was admitted when invalid_params was
+                    // returned, so this cannot duplicate a chat.
+                    value = try await client.request(
+                        "session.create",
+                        params: DirectHermesReleaseContract.canonicalSessionCreateParameters(parameters)
+                    )
+                }
             }
             guard owner == generation, navigation == navigationGeneration, profile == selectedProfile else { return }
-            guard let object = value.object, let runtime = object["session_id"]?.string,
-                  let stored = object["stored_session_id"]?.string ?? object["session_key"]?.string ?? object["resumed"]?.string else {
-                throw DirectHermesError.invalidResponse
-            }
+            let resumed = try DirectHermesReleaseContract.decodeResumedSession(value, profile: profile)
+            guard let object = value.object else { throw DirectHermesError.invalidResponse }
+            let runtime = resumed.runtimeID
+            let stored = resumed.storedID
+            let sessionEpoch = object["replay_epoch"]?.string ?? epoch
             // Reuse by exact host-auth/profile/durable coordinates, never title.
             let key = String(data: try JSONEncoder().encode([saved.identity, profile, stored]), encoding: .utf8)!
             let visibleSessionID = "direct-hermes:" + key
@@ -629,12 +656,12 @@ final class DirectHermesWorkspaceStore {
                     chat.client.suspend()
                     try chat.client.adoptStandaloneRuntimeID(runtime)
                     chat.client.rebind(client, openRequestRecovery: promptBinding.recovery)
-                    chat.client.applySnapshot(value, epoch: epoch)
+                    chat.client.applySnapshot(value, epoch: sessionEpoch)
                 }
             } else {
                 let adapter = try DirectHermesConversationClient(rpc: client, hostIdentity: saved.identity,
                     profile: profile, runtimeID: runtime, storedID: stored,
-                    title: summary?.title ?? "New chat", epoch: epoch, drafts: drafts,
+                    title: summary?.title ?? "New chat", epoch: sessionEpoch, drafts: drafts,
                     attachmentResolver: mediaResolver, promptStore: promptBinding.store,
                     openRequestRecovery: promptBinding.recovery)
                 let model = ChatModel(conversationID: adapter.conversationID, client: adapter,
@@ -643,7 +670,7 @@ final class DirectHermesWorkspaceStore {
                     generatedMediaResolver: mediaResolver,
                     onSessionChange: { [weak adapter] draft, _, _, _ in adapter?.saveDraft(draft) })
                 adapter.model = model
-                adapter.applySnapshot(value, epoch: epoch)
+                adapter.applySnapshot(value, epoch: sessionEpoch)
                 chat = DirectHermesChat(id: key, client: adapter, model: model)
                 chats[key] = chat
             }
@@ -651,7 +678,7 @@ final class DirectHermesWorkspaceStore {
             // Register before recovering so events racing the replay are held by
             // this exact adapter. The selected route isn't published until ready.
             chats[key] = chat
-            try await chat.client.recover(epoch: epoch)
+            try await chat.client.recover(epoch: sessionEpoch)
             guard owner == generation, navigation == navigationGeneration, profile == selectedProfile else { return }
             // A compression tip can change the durable lookup key while the
             // retained ChatModel and runtime socket owner remain the same.
@@ -933,11 +960,18 @@ final class DirectHermesWorkspaceStore {
         if !profiles.contains(where: { $0.id == selectedProfile }) {
             selectedProfile = profiles.first(where: \.isDefault)?.id ?? profiles.first?.id ?? ""
         }
-        // Capture the process epoch through the supported replay read even when
-        // gateway.ready preceded callback installation during authentication.
-        let replay = try await client.request("session.events.since", params: ["session_id": .string(""), "last_seen": .integer(0)])
-        guard owner == generation else { return }
-        epoch = replay.object?["epoch"]?.string ?? ""
+        // Legacy hosts expose a process epoch on the empty replay ring. The v1
+        // gateway has only per-session rings and supplies their epochs on resume/create.
+        do {
+            let replay = try await client.request("session.events.since", params: [
+                "session_id": .string(""), "last_seen": .integer(0),
+            ])
+            guard owner == generation else { return }
+            epoch = replay.object?["epoch"]?.string ?? ""
+        } catch DirectHermesError.rpcRejected(code: 4001, let reason) where reason.text == "not_found" {
+            guard owner == generation else { return }
+            epoch = ""
+        }
         await loadSessions()
     }
 }
@@ -962,7 +996,8 @@ struct DirectHermesSessionSummary: Identifiable {
     let source: String
     var id: String { storedID }
     var supportsNativeResume: Bool {
-        if [DirectHermesReleaseContract.sessionSource, "desktop", "tui", "cli"].contains(source) { return true }
+        if [DirectHermesReleaseContract.sessionSource, DirectHermesReleaseContract.canonicalSessionCreationSource,
+            "desktop", "tui", "cli"].contains(source) { return true }
         // Hermes rewrites a Bot Chat's stored source to "local"; only its own `local-` rows are ours to resume.
         return source == "local" && storedID.hasPrefix("local-")
     }

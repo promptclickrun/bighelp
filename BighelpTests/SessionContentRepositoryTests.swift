@@ -78,9 +78,9 @@ struct SessionContentRepositoryTests {
         }
     }
 
-    @Test func sessionSourceTreatsOnlyTheBighelpAndLocalLabelsAsTheSameChat() {
+    @Test func sessionSourceTreatsNativeGatewayLabelsAsTheSameChat() {
         // Hermes rewrites a Bot Chat's stored source to "local" on a peer refresh and the app's
-        // resume stamps it back to "bighelp". Both labels name one chat.
+        // resume stamps it back to "bighelp". Canonical v1 native creates can list as "desktop".
         #expect(DirectHermesIdentity.sameSessionSource("bighelp", "local"))
         #expect(DirectHermesIdentity.sameSessionSource("local", "bighelp"))
         #expect(DirectHermesIdentity.sameSessionSource("bighelp", "bighelp"))
@@ -91,8 +91,14 @@ struct SessionContentRepositoryTests {
         // Hermes makes a Bot Chat as `cli` and stores it as `local` once it runs.
         #expect(DirectHermesIdentity.sameSessionSource("cli", "bighelp"))
         #expect(DirectHermesIdentity.sameSessionSource("cli", "local"))
+        #expect(DirectHermesIdentity.sameSessionSource("gui", "local"))
+        #expect(DirectHermesIdentity.sameSessionSource("gui", "bighelp"))
         #expect(!DirectHermesIdentity.sameSessionSource("tui", "bighelp"))
+        // Hermes v1 lists a source=gui create as source=desktop; the exact
+        // stored/session identity still fences unrelated desktop chats.
+        #expect(DirectHermesIdentity.sameSessionSource("desktop", "gui"))
         #expect(!DirectHermesIdentity.sameSessionSource("desktop", "local"))
+        #expect(DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
         #expect(!DirectHermesIdentity.sameSessionSource("other-source", "cli"))
         #expect(DirectHermesIdentity.sameSessionSource("cli", "cli"))
     }

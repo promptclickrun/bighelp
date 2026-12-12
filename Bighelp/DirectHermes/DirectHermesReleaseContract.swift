@@ -52,15 +52,113 @@ enum DirectHermesReleaseContract {
     /// The plugin gives the agent bighelp's instructions for this label.
     static let sessionSource = "bighelp"
 
-    static func resumeParameters(profile: String, storedID: String) -> [String: BighelpJSONValue] {
+    /// The canonical gateway accepts `gui` for native app-created chats. Older
+    /// Hermes releases accepted Bighelp's private source label, so callers try
+    /// that label first and use the canonical parameters after an invalid-params
+    /// reply.
+    static let canonicalSessionCreationSource = "gui"
+
+    static func canonicalSessionCreateParameters(
+        _ legacy: [String: BighelpJSONValue]
+    ) -> [String: BighelpJSONValue] {
+        var parameters = legacy
+        if let intent = parameters.removeValue(forKey: "idempotency_key")?.string {
+            parameters["request_id"] = .string(intent)
+        }
+        if let effort = parameters.removeValue(forKey: "reasoning_effort") {
+            parameters["reasoning"] = effort
+        }
+        if let fast = parameters.removeValue(forKey: "fast")?.boolean {
+            // Hermes v1 canonical create names the old fast toggle's two
+            // values explicitly. Omitting the false value would otherwise
+            // let a profile default silently win over the user's selection.
+            parameters["service_tier"] = .string(fast ? "priority" : "normal")
+        }
+        parameters.removeValue(forKey: "close_on_disconnect")
+        parameters["source"] = .string(canonicalSessionCreationSource)
+        return parameters
+    }
+
+    static func isInvalidRPCParameters(_ error: any Error) -> Bool {
+        if case WorkspaceClientError.rejected(code: "invalid_params", _) = error { return true }
+        guard case .rpcRejected(let code, let message) = error as? DirectHermesError else { return false }
+        // Legacy validation uses 4000. The v1 gateway also uses 4001 for
+        // unrelated rejections such as not_found, so its reason must match.
+        if code == 4000 { return true }
+        guard code == 4001, let reason = message.text?.lowercased() else { return false }
+        return reason == "invalid_params" || reason.hasPrefix("invalid_params:")
+            || reason == "invalid params" || reason.hasPrefix("invalid params:")
+    }
+
+    static func resumeParameters(
+        profile: String,
+        storedID: String,
+        closeOnDisconnect: Bool = false
+    ) -> [String: BighelpJSONValue] {
         [
             "session_id": .string(storedID),
             "profile": .string(profile),
             "source": .string(sessionSource),
-            "close_on_disconnect": .boolean(false),
+            "close_on_disconnect": .boolean(closeOnDisconnect),
             "defer_history": .boolean(true),
             "omit_messages": .boolean(true),
         ]
+    }
+
+    /// Canonical Hermes 1 resume has a closed parameter set. In particular,
+    /// `source=bighelp` and the legacy disconnect flag are not part of that
+    /// contract; neither is silently sent to a canonical host.
+    static func canonicalSessionResumeParameters(
+        profile: String,
+        storedID: String
+    ) -> [String: BighelpJSONValue] {
+        [
+            "session_id": .string(storedID),
+            "profile": .string(profile),
+            "defer_history": .boolean(true),
+            "omit_messages": .boolean(true),
+        ]
+    }
+
+    /// Older Hermes builds use the source label to select BigHelp's native
+    /// instructions. Canonical Hermes rejects that private label, so start with
+    /// the legacy request and fall back only after an invalid-params response
+    /// proves the host requires the canonical contract. This preserves the
+    /// plugin instructions on older hosts that accept the lean request shape
+    /// without rejecting it.
+    @MainActor static func resume(
+        profile: String,
+        storedID: String,
+        closeOnDisconnect: Bool = false,
+        request: @MainActor ([String: BighelpJSONValue]) async throws -> BighelpJSONValue
+    ) async throws -> BighelpJSONValue {
+        do {
+            return try await request(resumeParameters(
+                profile: profile, storedID: storedID, closeOnDisconnect: closeOnDisconnect
+            ))
+        } catch {
+            guard isInvalidRPCParameters(error) else { throw error }
+            return try await request(canonicalSessionResumeParameters(profile: profile, storedID: storedID))
+        }
+    }
+
+    /// Builds the replay request understood by the canonical gateway. The
+    /// epoch is omitted on the first probe because there is no server epoch to
+    /// validate yet. Supplying it on later probes keeps a restarted gateway
+    /// from treating a retained sequence as belonging to the wrong ring.
+    static func sessionEventsParameters(
+        sessionID: String,
+        lastSeen: Int,
+        replayEpoch: String,
+        profile: String? = nil
+    ) -> [String: BighelpJSONValue] {
+        var parameters: [String: BighelpJSONValue] = [
+            "session_id": .string(sessionID),
+            "last_seen": .integer(lastSeen),
+        ]
+        if let profile, !profile.isEmpty { parameters["profile"] = .string(profile) }
+        if !replayEpoch.isEmpty { parameters["replay_epoch"] = .string(replayEpoch) }
+        return parameters
     }
 
     /// Decode only the identity needed to transfer a retained client to the

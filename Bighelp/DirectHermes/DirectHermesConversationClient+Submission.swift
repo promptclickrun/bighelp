@@ -11,6 +11,23 @@ extension DirectHermesConversationClient {
         var submissionID: UUID?
     }
 
+    /// Submit a queued prompt with the canonical durable input identity, while
+    /// retaining the pre-v1 compatibility path for hosts that reject that
+    /// field before admission.
+    func requestPromptSubmit(
+        _ base: [String: BighelpJSONValue],
+        submissionID: UUID
+    ) async throws -> BighelpJSONValue {
+        var parameters = base
+        parameters["submission_id"] = .string(submissionID.uuidString.lowercased())
+        do {
+            return try await rpc.request("prompt.submit", params: parameters)
+        } catch let error as DirectHermesError where Self.isUnsupportedPromptSubmissionID(error) {
+            parameters.removeValue(forKey: "submission_id")
+            return try await rpc.request("prompt.submit", params: parameters)
+        }
+    }
+
     func send(message: String, conversationID: String) async throws -> ConversationResponse {
         try await send(message: message, conversationID: conversationID, onDraft: { _ in })
     }
@@ -141,7 +158,15 @@ extension DirectHermesConversationClient {
                         }
                         self.dispatchedSubmissionID = submission.id
                         do {
-                            result = try await self.rpc.request(method, params: params)
+                            if method == "prompt.submit" {
+                                // Hermes v1's durable input identity and the
+                                // narrow legacy fallback live in one helper so
+                                // every queued prompt path has identical retry
+                                // semantics.
+                                result = try await self.requestPromptSubmit(params, submissionID: submission.id)
+                            } else {
+                                result = try await self.rpc.request(method, params: params)
+                            }
                         } catch DirectHermesError.rpcRejected(code: 4018, _) where method == "slash.exec" {
                             // Typed text (a Shortcut, or a command typed without the menu) has
                             // no catalog selection. Hermes refuses skills here, before running
@@ -164,7 +189,7 @@ extension DirectHermesConversationClient {
                             submit["text"] = .string(expanded)
                             submit["queued"] = .boolean(true)
                             expandedToPrompt = true
-                            let accepted = try await self.rpc.request("prompt.submit", params: submit)
+                            let accepted = try await self.requestPromptSubmit(submit, submissionID: submission.id)
                             guard self.generation == owner, self.pendingID == submission.id else { return }
                             response = accepted.object ?? [:]
                         }
@@ -570,5 +595,13 @@ extension DirectHermesConversationClient {
         // An arbitrary server error from a mutating command is not such proof.
         return [4001, 4002, 4004, 4009, 4010, 4030, 4130].contains(code)
             || (method == "prompt.submit" && [4007, 4090].contains(code))
+    }
+
+    static func isUnsupportedPromptSubmissionID(_ error: DirectHermesError) -> Bool {
+        guard case .rpcRejected(let code, let message) = error,
+              code == 4000 || code == 4001 else { return false }
+        let text = message.text ?? ""
+        return text.localizedCaseInsensitiveContains("submission_id")
+            || text.localizedCaseInsensitiveContains("submission id")
     }
 }

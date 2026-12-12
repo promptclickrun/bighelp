@@ -4,6 +4,62 @@ import Testing
 
 @MainActor
 struct DirectHermesConversationTests {
+    @Test func canonicalQueuedAdmissionSettlesOnceAndRetiresItsDurableInput() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rpc = DirectTestRPC()
+        rpc.handler = { method, params in
+            guard method == "prompt.submit" else { throw DirectHermesError.invalidResponse }
+            #expect(params["submission_id"]?.string?.isEmpty == false)
+            #expect(params["session_id"] == .string("runtime"))
+            return .object([
+                "status": .string("queued"),
+                "admission_id": .string("admission-1"),
+                "authority_epoch": .integer(7),
+                "execution_generation": .integer(2),
+                "outcome": .string("accepted"),
+                "ref": .object(["session_id": .string("runtime")]),
+                "sequence": .integer(11),
+            ])
+        }
+        let client = try DirectHermesConversationClient(rpc: rpc, hostIdentity: "host", profile: "default",
+            runtimeID: "runtime", storedID: "saved", title: "Chat", epoch: "epoch", drafts: .init(root: root))
+        defer { client.suspend() }
+
+        _ = try await client.send(message: "hello", conversationID: client.conversationID)
+
+        #expect(rpc.requests.filter { $0.method == "prompt.submit" }.count == 1)
+        #expect(client.journal.unresolved.isEmpty)
+        #expect(client.isReadyForSubmission)
+    }
+
+    @Test func legacyPromptRejectingSubmissionIdentityGetsOneSafeRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rpc = DirectTestRPC()
+        var attempts = 0
+        rpc.handler = { method, params in
+            guard method == "prompt.submit" else { throw DirectHermesError.invalidResponse }
+            attempts += 1
+            if params["submission_id"] != nil {
+                throw DirectHermesError.rpcRejected(
+                    code: 4000,
+                    message: HermesRefusalMessage("invalid params: submission_id is unknown")
+                )
+            }
+            return .object(["status": .string("queued"), "admission_id": .string("legacy-admission")])
+        }
+        let client = try DirectHermesConversationClient(rpc: rpc, hostIdentity: "host", profile: "default",
+            runtimeID: "runtime", storedID: "saved", title: "Chat", epoch: "epoch", drafts: .init(root: root))
+        defer { client.suspend() }
+
+        _ = try await client.send(message: "hello", conversationID: client.conversationID)
+
+        #expect(attempts == 2)
+        #expect(rpc.requests.last?.params["submission_id"] == nil)
+        #expect(client.journal.unresolved.isEmpty)
+    }
+
     @Test func textOnlyTurnStartsActivityWithoutInventingTranscriptActivity() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3080,6 +3136,48 @@ struct NativeMidSessionTests {
         #expect(client.projection.lastSequence == 4)
         #expect(rpc.disconnectCount == 0)
         #expect(!rpc.requests.contains { ["prompt.submit", "session.steer", "session.interrupt", "session.history"].contains($0.method) })
+    }
+
+    @Test func canonicalActivationSnapshotAcceptsFullMessagesOnlyForBoundProfile() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try makeClient(DirectTestRPC(), root: root)
+        defer { client.suspend() }
+        let canonical: [String: BighelpJSONValue] = [
+            "session_id": .string("runtime"),
+            "stored_session_id": .string("saved"),
+            "messages": .array([.object([
+                "role": .string("user"), "text": .string("Hello Hermes"),
+                "row_id": .integer(1), "timestamp": .number(1_797_000_000),
+            ])]),
+            "message_count": .integer(1),
+            "running": .boolean(false),
+            "authority_epoch": .integer(7),
+            "replay_epoch": .string("gateway-epoch"),
+            "last_sequence": .integer(4),
+            "subscription_id": .string("subscription"),
+            "revision": .integer(3),
+            "execution_generation": .integer(2),
+            "pending": .array([]),
+            "prompts": .array([]),
+            "info": .object([
+                "desktop_protocol": .string("hermes-gateway-v1"),
+                "profile_id": .string("default"),
+                "profile_name": .string("default"),
+            ]),
+        ]
+        let accepted = try client.validatedActivationSnapshot(.object(canonical))
+        #expect(accepted["stored_session_id"] == .string("saved"))
+        #expect(accepted["messages"]?.array?.first?.object?["text"] == .string("Hello Hermes"))
+
+        var foreign = canonical
+        foreign["info"] = .object([
+            "desktop_protocol": .string("hermes-gateway-v1"),
+            "profile_id": .string("other"), "profile_name": .string("other"),
+        ])
+        #expect(throws: DirectHermesError.self) {
+            try client.validatedActivationSnapshot(.object(foreign))
+        }
     }
 
     @Test func validatedNewEpochActivationReplacesRetainedNativeTodoSnapshot() async throws {

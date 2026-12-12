@@ -62,6 +62,25 @@ struct DirectHermesWorkspaceClientTests {
             }
         }
     }
+
+    @Test(arguments: [4000, 4001])
+    func canonicalCreateRefusalKeepsInvalidParamsCode(code: Int) {
+        let error = DirectHermesWorkspaceClient.workspaceError(
+            DirectHermesError.rpcRejected(code: code, message: HermesRefusalMessage("invalid_params")),
+            for: .sessionCreate
+        )
+        #expect(error as? WorkspaceClientError == .rejected(code: "invalid_params", message: HermesRefusalMessage("invalid_params")))
+    }
+
+    @Test(arguments: [WorkspaceOperation.sessionCreate, .sessionResume])
+    func missingSessionDoesNotTriggerAParameterRetry(operation: WorkspaceOperation) {
+        let reason = HermesRefusalMessage("not_found")
+        let error = DirectHermesWorkspaceClient.workspaceError(
+            DirectHermesError.rpcRejected(code: 4001, message: reason), for: operation
+        )
+        #expect(error as? WorkspaceClientError == .rejected(code: nil, message: reason))
+    }
+
     @Test func fastModeUsesExplicitSessionOrDefaultScope() throws {
         let session: [String: BighelpJSONValue] = [
             "profile": .string("studio"), "session_id": .string("runtime-chat"),

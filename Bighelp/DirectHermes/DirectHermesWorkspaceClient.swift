@@ -314,7 +314,11 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return try rpc(operation, payload,
                            allowed: ["profile", "source", "close_on_disconnect", "cwd", "cwd_explicit",
                                      "omit_messages", "title", "hidden", "follow_profile_config",
-                                     "model", "provider", "reasoning_effort", "fast", "idempotency_key"],
+                                     "model", "provider", "reasoning_effort", "fast", "idempotency_key",
+                                     // Hermes v1 canonical create contract. These are
+                                     // only sent after an older host rejects the
+                                     // legacy names above as invalid_params.
+                                     "request_id", "reasoning", "service_tier"],
                            required: ["profile"])
         case .nativeSessionList:
             return try rpc(operation, payload,
@@ -341,7 +345,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .sessionActivate:
             return try rpc(operation, payload, allowed: ["session_id", "profile", "omit_messages"], required: ["session_id"])
         case .sessionEvents:
-            return try rpc(operation, payload, allowed: ["session_id", "last_seen"], required: ["session_id", "last_seen"])
+            return try rpc(operation, payload, allowed: ["session_id", "profile", "last_seen", "replay_epoch"], required: ["session_id", "last_seen"])
         case .sessionBranch:
             return try rpc(operation, payload, allowed: ["session_id", "count", "name"], required: ["session_id"])
         case .promptSubmit:
@@ -841,11 +845,12 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     /// Codes callers act on keep Hermes' own words for the alert.
     static func workspaceError(_ error: any Error, for operation: WorkspaceOperation) -> any Error {
         guard case .rpcRejected(let code, let message)? = error as? DirectHermesError else { return safeError(error) }
+        if (operation == .sessionCreate || operation == .sessionResume),
+           DirectHermesReleaseContract.isInvalidRPCParameters(error) {
+            return WorkspaceClientError.rejected(code: "invalid_params", message: message)
+        }
         switch (operation, code) {
         case (.projectsGet, 5062): return WorkspaceClientError.rejected(code: "project_not_found", message: message)
-        // Hermes refuses parameters it doesn't know with 4000, so a caller can
-        // retry without a field an older release lacks.
-        case (.sessionCreate, 4000): return WorkspaceClientError.rejected(code: "invalid_params", message: message)
         // 4007: no such chat. Resuming "Bot Chat" by name tells an agent without one this way.
         case (.sessionResume, 4007): return WorkspaceClientError.rejected(code: "4007", message: message)
         // 4022: Hermes won't take the title: another chat holds it (a first Bot Chat checks

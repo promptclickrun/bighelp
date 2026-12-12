@@ -303,6 +303,44 @@ struct DirectHermesSessionCatalogClientTests {
         #expect(!workspace.calls.contains { $0.operation == .sessionResume })
     }
 
+    @Test func canonicalActivationBindsCatalogChatWithStoredSessionID() async throws {
+        let workspace = try SessionWorkspaceStub()
+        workspace.handler = { operation, _ in
+            switch operation {
+            case .profilesList: return Self.profiles()
+            case .sessionCreate: return Self.created(stored: "ordinary")
+            case .sessionActivate:
+                // Exact Hermes 1 CanonicalSnapshot identity: the canonical
+                // response has stored_session_id, not the legacy session_key.
+                return [
+                    "session_id": .string("runtime"),
+                    "stored_session_id": .string("ordinary"),
+                    "messages": .array([.object([
+                        "role": .string("user"), "text": .string("Hello Hermes"),
+                        "row_id": .integer(1), "timestamp": .number(1_797_000_000),
+                    ])]),
+                    "message_count": .integer(1), "running": .boolean(false),
+                    "authority_epoch": .integer(7), "replay_epoch": .string("fixture-process"),
+                    "last_sequence": .integer(0), "subscription_id": .string("subscription"),
+                    "revision": .integer(3), "execution_generation": .integer(2),
+                    "pending": .array([]), "prompts": .array([]),
+                    "info": .object([
+                        "desktop_protocol": .string("hermes-gateway-v1"),
+                        "profile_id": .string("alpha"), "profile_name": .string("alpha"),
+                        "model": .string("model"),
+                    ]),
+                ]
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        let client = Self.client(workspace, sink: { _ in })
+        let draft = try await client.createOrdinarySession(profileID: "alpha")
+        let resolved = try await client.resolveSession(draft.record)
+        #expect(resolved.coordinate.storedSessionID == "ordinary")
+        #expect(resolved.coordinate.runtimeSessionID == "runtime")
+        #expect(workspace.calls.contains { $0.operation == .sessionActivate })
+    }
+
     @Test(arguments: [1, 2])
     func oneAvailableEpochKeepsNewReceiptUsable(failingRead: Int) async throws {
         let workspace = try SessionWorkspaceStub()
@@ -952,6 +990,61 @@ struct DirectHermesSessionCatalogClientTests {
         )
 
         #expect(created.remoteStoredID == "coding")
+    }
+
+    @Test func v1CreateFallbackSendsCanonicalRequestAndBindsCanonicalIdentity() async throws {
+        let workspace = try SessionWorkspaceStub()
+        let creationID = UUID()
+        var createAttempts = 0
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList: return Self.profiles()
+            case .sessionCreate:
+                createAttempts += 1
+                if createAttempts < 3 {
+                    // The stock v1 gateway rejects both the private source and
+                    // the legacy option names before it creates anything. The
+                    // first retry also exercises the older cwd_explicit probe.
+                    #expect(payload["source"] == .string("bighelp"))
+                    #expect(payload["idempotency_key"] == .string(creationID.uuidString.lowercased()))
+                    #expect(payload["request_id"] == nil)
+                    throw WorkspaceClientError.rejected(code: "invalid_params")
+                }
+                #expect(payload["source"] == .string("gui"))
+                #expect(payload["request_id"] == .string(creationID.uuidString.lowercased()))
+                #expect(payload["idempotency_key"] == nil)
+                #expect(payload["reasoning"] == .string("high"))
+                #expect(payload["reasoning_effort"] == nil)
+                #expect(payload["service_tier"] == .string("normal"))
+                #expect(payload["fast"] == nil)
+                #expect(payload["model"] == .string("selected-model"))
+                #expect(payload["provider"] == .string("selected-provider"))
+                // The legacy probe strips this key before its retry, but the
+                // canonical request must restore the deliberate project pick.
+                #expect(payload["cwd"] == .string("/approved/worktree"))
+                #expect(payload["cwd_explicit"] == .boolean(true))
+                var response = Self.created(stored: "canonical-stored", cwd: "/approved/worktree")
+                response["info"] = .object([
+                    "profile_name": .string("alpha"), "model": .string("selected-model"),
+                    "source": .string("gui"), "cwd": .string("/approved/worktree"),
+                    "service_tier": .string("normal"), "reasoning_effort": .string("high"),
+                    "lazy": .boolean(true),
+                ])
+                return response
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        let client = Self.client(workspace, sink: { _ in })
+        let created = try await client.createSession(
+            agentID: "alpha", folder: "/approved/worktree", title: "Canonical create",
+            runtime: .init(provider: "selected-provider", model: "selected-model",
+                           reasoningEffort: "high", fast: false), creationID: creationID
+        )
+
+        #expect(createAttempts == 3)
+        #expect(created.remoteStoredID == "canonical-stored")
+        #expect(created.sessionRuntime == nil, "A lazy session has no running agent to report yet")
+        #expect(client.folder(for: created.id) == "/approved/worktree")
     }
 
     @Test func firstBirthPersistsBeforeCreateAndTitleThenRequiresRegistryReadback() async throws {
@@ -2034,8 +2127,38 @@ struct DirectHermesSessionCatalogClientTests {
 
         _ = try await sessions.createOrdinarySession(profileID: "alpha")
         #expect(workspace.calls.contains { $0.operation == .sessionCreate })
-        #expect(DirectHermesReleaseContract.resumeParameters(profile: "alpha", storedID: "tip")["source"]
-                == .string("bighelp"))
+        #expect(DirectHermesReleaseContract.resumeParameters(profile: "alpha", storedID: "tip")["source"] == .string("bighelp"))
+    }
+
+    @Test func v1ResumeFallbackUsesCanonicalStoredSourceAndBindsResponse() async throws {
+        let workspace = try SessionWorkspaceStub()
+        var resumeAttempts = 0
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList: return Self.profiles(canonical: "root", resolved: "tip")
+            case .sessionResume:
+                resumeAttempts += 1
+                if resumeAttempts == 1 {
+                    #expect(payload["source"] == .string("bighelp"))
+                    #expect(payload["close_on_disconnect"] == nil)
+                    throw WorkspaceClientError.rejected(code: "invalid_params")
+                }
+                #expect(payload["source"] == nil)
+                #expect(payload["close_on_disconnect"] == nil)
+                #expect(payload["profile"] == .string("alpha"))
+                return Self.attached(stored: "tip")
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+
+        let resolved = try await Self.client(workspace).resolveCanonicalChat(profileID: "alpha")
+        guard case .resolved(let session) = resolved else {
+            Issue.record("Expected canonical resume fallback to resolve")
+            return
+        }
+        #expect(resumeAttempts == 2)
+        #expect(session.coordinate.storedSessionID == "tip")
+        #expect(session.coordinate.runtimeSessionID == "runtime")
     }
 
     /// A project's folder is a deliberate pick. Sent without `cwd_explicit`, Hermes put an agent's own

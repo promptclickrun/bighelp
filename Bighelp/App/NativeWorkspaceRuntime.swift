@@ -488,9 +488,9 @@ final class NativeWorkspaceRuntime {
                 workspace?.makeNativeVoiceCloseCleanup(
                     agentID: voiceOwner.agentID, sessionID: voiceOwner.sessionID, voiceID: voiceID
                 )
-            }, submit: { [weak chat] text in
+            }, submit: { [weak chat] text, context in
                 guard let chat else { throw LiveVoiceControlError.wrongOwner }
-                return try await chat.runNativeVoiceRequest(text)
+                return try await chat.runNativeVoiceRequest(text, voiceContext: context)
             }, context: context, spoken: spoken)
             return .success(voice.makeModel(agentName: agent?.name ?? "Hermes"))
         }

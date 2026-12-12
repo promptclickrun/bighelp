@@ -75,10 +75,14 @@ struct DirectHermesSessionEditor {
     /// connection's close end it. Where the socket has no such methods, the dashboard route does it.
     func setTitle(_ storedID: String, profile: String, title: String) async throws -> Receipt {
         do {
-            var resume = DirectHermesReleaseContract.resumeParameters(profile: profile, storedID: storedID)
-            resume["close_on_disconnect"] = .boolean(true)
+            let response = try await DirectHermesReleaseContract.resume(
+                profile: profile,
+                storedID: storedID,
+                closeOnDisconnect: true,
+                request: { .object(try await perform(.sessionResume, $0)) }
+            )
             let opened = try DirectHermesReleaseContract.decodeResumedSession(
-                .object(try await perform(.sessionResume, resume)), profile: profile)
+                response, profile: profile)
             let reply = try await perform(.sessionTitle, ["session_id": .string(opened.runtimeID), "title": .string(title)])
             guard reply["pending"]?.boolean == false, reply["title"]?.string == title else {
                 throw WorkspaceClientError.outcomeUnknown

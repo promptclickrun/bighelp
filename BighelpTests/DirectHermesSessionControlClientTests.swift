@@ -19,6 +19,34 @@ struct DirectHermesSessionControlClientTests {
         #expect(options.payload == ["profile": .string("studio"), "session_id": .string("runtime-chat")])
     }
 
+    @Test func canonicalActivationUsesStoredIDAndFullMessagesForPickerProof() async throws {
+        let fixture = try SessionControlWorkspace()
+        fixture.canonicalActivation = true
+        let client = fixture.client()
+        let picker = try #require(try await client.openPicker(fixture.open(.model)).model)
+        #expect(picker.currentModel == "old-model")
+        #expect(fixture.calls.filter { $0.operation == .sessionActivate }.count == 1)
+
+        let result = try await client.selectPicker(try await fixture.selection(client))
+        #expect(result.status == .completed)
+        #expect(fixture.calls.contains { $0.operation == .configSet })
+    }
+
+    @Test func canonicalActivationRejectsMalformedAuthorityEpochBeforeSelection() async throws {
+        let fixture = try SessionControlWorkspace()
+        fixture.canonicalActivation = true
+        fixture.canonicalEpochMismatch = true
+        let client = fixture.client()
+        let picker = try #require(try await client.openPicker(fixture.open(.model)).model)
+        let selection = try BighelpLinkPickerSelection(
+            pickerID: picker.pickerID, sessionID: fixture.appID, kind: .model,
+            provider: "native-provider", model: "new-model", value: nil, sentAt: 1_800_000_000,
+            nativeCoordinate: picker.nativeCoordinate
+        )
+        await #expect(throws: (any Error).self) { _ = try await client.selectPicker(selection) }
+        #expect(!fixture.calls.contains { $0.operation == .configSet })
+    }
+
     @Test func repeatedModelPickerUsesCachedCatalogAndRevalidatesSessionMetadata() async throws {
         let fixture = try SessionControlWorkspace()
         let client = fixture.client()
@@ -30,6 +58,25 @@ struct DirectHermesSessionControlClientTests {
         let changed = try #require(try await client.openPicker(fixture.open(.model)).model)
         #expect(changed.currentModel == "new-model")
         #expect(fixture.calls.filter { $0.operation == .modelOptions }.count == 1)
+    }
+
+    @Test func reopeningAllModelsReadsNewCodexModelsFromTheSameChat() async throws {
+        let fixture = try SessionControlWorkspace()
+        fixture.providerID = "openai-codex"
+        fixture.models = ["old-model"]
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let controls = SessionRuntimeControlModel(
+            sessionID: fixture.appID, agentID: "studio", messaging: fixture.client(now: { time }),
+            now: { Int(time.timeIntervalSince1970) }
+        )
+        await controls.loadModelPickerIfNeeded()
+        #expect(controls.modelProviders.first?.models == ["old-model"])
+
+        fixture.models = ["old-model", "new-account-model"]
+        time.addTimeInterval(60)
+        await controls.loadModelPickerIfNeeded()
+        #expect(controls.modelProviders.first?.models == ["old-model", "new-account-model"])
+        #expect(fixture.calls.filter { $0.operation == .modelOptions }.count == 2)
     }
 
     @Test func sharedCatalogIsReusedAcrossSessionsWhileRuntimePairIsReadPerSession() async throws {
@@ -868,6 +915,8 @@ private final class SessionControlWorkspace: WorkspaceOperationPerforming {
     /// `lazy` with no provider or reasoning until a model switch starts it.
     var unstarted = false
     var invalidInfoField: String?
+    var canonicalActivation = false
+    var canonicalEpochMismatch = false
     var pendingInfoModel: String?
     var applyModel = true
     var deferModel = false
@@ -900,11 +949,12 @@ private final class SessionControlWorkspace: WorkspaceOperationPerforming {
         )
     }
 
-    func client(modelCache: DirectHermesModelCatalogCache = DirectHermesModelCatalogCache()) -> DirectHermesSessionControlClient {
+    func client(modelCache: DirectHermesModelCatalogCache = DirectHermesModelCatalogCache(),
+                now: @escaping @MainActor () -> Date = { .now }) -> DirectHermesSessionControlClient {
         DirectHermesSessionControlClient(
             workspace: self, owner: originalOwner, currentOwner: { self.owner },
             resolveSession: { self.resolveAnySession || $0 == self.appID ? self.coordinate : nil },
-            modelCache: modelCache
+            now: now, modelCache: modelCache
         )
     }
 
@@ -946,6 +996,23 @@ private final class SessionControlWorkspace: WorkspaceOperationPerforming {
                 info["reasoning_effort"] = nil
             }
             if let invalidInfoField { info[invalidInfoField] = .string("wrong") }
+            if canonicalActivation {
+                info["stored_session_id"] = nil
+                info["desktop_protocol"] = .string("hermes-gateway-v1")
+                return [
+                    "session_id": .string("runtime-chat"), "stored_session_id": .string("stored-chat"),
+                    "messages": .array([.object([
+                        "role": .string("user"), "text": .string("Hello Hermes"),
+                        "row_id": .integer(1), "timestamp": .number(1_797_000_000),
+                    ])]),
+                    "message_count": .integer(1), "running": .boolean(running),
+                    "authority_epoch": canonicalEpochMismatch ? .string("7") : .integer(7),
+                    "replay_epoch": .string("fixture-process"),
+                    "last_sequence": .integer(0), "subscription_id": .string("subscription"),
+                    "revision": .integer(3), "execution_generation": .integer(2),
+                    "pending": .array([]), "prompts": .array([]), "info": .object(info),
+                ]
+            }
             return [
                 "session_id": .string("runtime-chat"), "session_key": .string("stored-chat"),
                 "info": .object(info), "running": .boolean(running),

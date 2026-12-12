@@ -17,7 +17,7 @@ import Foundation
 final class NativeLiveVoiceSession {
     typealias Operation = @MainActor (WorkspaceOperation, [String: BighelpJSONValue]) async throws -> [String: BighelpJSONValue]
     typealias CloseCleanupFactory = @MainActor (String) -> (@MainActor () async -> Void)?
-    typealias Submit = @MainActor (String) async throws -> String
+    typealias Submit = @MainActor (_ request: String, _ spokenContext: String?) async throws -> String
     /// Who is talking and where (`LiveVoiceCallContext.fields`), for a computer that lists `native-voice-context-v1`.
     typealias Context = @MainActor () async -> [String: BighelpJSONValue]
 
@@ -28,13 +28,19 @@ final class NativeLiveVoiceSession {
     }
 
     private final class Call {
+        struct TranscriptLine {
+            let offset: Int?
+            let role: String
+            let text: String
+            let isFinal: Bool
+        }
         let id: String
         /// Gemini: events and results stay on the phone's own connection.
         let local: Bool
         var cursor = 0
         var seen: [String: String] = [:]
         var pending: [String: Task<Outcome, Never>] = [:]
-        var transcripts: [(Int, String)] = []
+        var transcripts: [TranscriptLine] = []
         /// The provider dropped the reply's audio: the person cut it off, and its line ends there.
         var audioCleared = false
         /// Words of the reply being said have come in since the last finished reply.
@@ -189,12 +195,23 @@ final class NativeLiveVoiceSession {
 
     func receiveEvent(_ event: [String: BighelpJSONValue], voiceID: String) {
         guard isCurrent(), let call, call.id == voiceID, let kind = event["kind"]?.string else { return }
-        if kind == "transcript_delta", event["role"]?.string == "user",
-           let end = event["end_ms"]?.integer, let text = event["text"]?.string {
-            call.transcripts.append((end, text))
-            while call.transcripts.count > 128 || call.transcripts.reduce(0, { $0 + $1.1.utf8.count }) > 16_384 {
+        if kind == "transcript_delta" || kind == "transcript_done",
+           let role = event["role"]?.string, role == "user" || role == "assistant",
+           let text = event["text"]?.string, !text.isEmpty {
+            let isFinal = kind == "transcript_done"
+            // Codex and Gemini publish a complete line after its chunks. It also stands alone
+            // when the provider supplied no deltas. GPT-Live's offset-based stream uses deltas.
+            if isFinal {
+                while let last = call.transcripts.last, last.role == role, !last.isFinal {
+                    call.transcripts.removeLast()
+                }
+            }
+            call.transcripts.append(.init(offset: event["end_ms"]?.integer, role: role, text: text, isFinal: isFinal))
+            while call.transcripts.count > 128 || call.transcripts.reduce(0, { $0 + $1.text.utf8.count }) > 16_384 {
                 let removed = call.transcripts.removeFirst()
-                if removed.0 > call.contextOffset { call.contextIncomplete = true }
+                if removed.role == "user", let offset = removed.offset, offset > call.contextOffset {
+                    call.contextIncomplete = true
+                }
             }
         }
         // A cut-off marks only the reply whose words were coming in: cleared audio with no words yet
@@ -210,14 +227,19 @@ final class NativeLiveVoiceSession {
             emit(event, voiceID: voiceID)
             return
         }
-        guard let id = event["id"]?.string, !id.isEmpty, id.utf8.count <= 180 else { return }
+        guard let id = event["id"]?.string, !id.isEmpty, id.utf8.count <= 180,
+              call.seen[id] == nil, call.seen.count < 1024 else { return }
         var text = event["text"]?.string
-        if kind == "delegation_context_required", !call.contextIncomplete, let offset = event["offset_ms"]?.integer {
-            text = call.transcripts.filter { $0.0 > call.contextOffset && $0.0 <= offset }.map(\.1).joined()
+        let offset = event["offset_ms"]?.integer
+        if kind == "delegation_context_required", !call.contextIncomplete, let offset, offset > call.contextOffset {
+            text = call.transcripts.compactMap { line -> String? in
+                guard line.role == "user", let end = line.offset, end > call.contextOffset, end <= offset else { return nil }
+                return line.text
+            }.joined()
             call.contextOffset = offset
         }
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              text.utf8.count <= 3_072, call.seen[id] == nil, call.seen.count < 1024 else { return }
+              text.utf8.count <= 3_072 else { return }
         call.seen[id] = text
         let work: Task<Outcome, Never>
         if let existing = call.pending[text] {
@@ -228,6 +250,7 @@ final class NativeLiveVoiceSession {
                        delegationID: id, call: call)
                 return
             }
+            let history = Self.callContext(for: text, call: call, through: offset)
             work = Task { [self, call, text] in
                 defer { call.pending[text] = nil }
                 guard !retired, isCurrent() else {
@@ -235,7 +258,10 @@ final class NativeLiveVoiceSession {
                 }
                 // The words that led here go into the chat before the request's own turn does.
                 await spoken?.flush(waitingAtMost: 1.5)
-                do { return Outcome(text: Self.boundedResult(try await submit(text))) }
+                do {
+                    let answer = try await submit(text, history)
+                    return Outcome(text: Self.boundedResult(answer))
+                }
                 catch {
                     return Outcome(text: "This request was not confirmed. Check the chat and its pending approvals before requesting it again.",
                                    confirmed: false)
@@ -347,5 +373,32 @@ final class NativeLiveVoiceSession {
         var result = String(text.prefix(1_400))
         while result.utf16.count > 1_400 { result.removeLast() }
         return "Result excerpt: " + result + "… Open the chat for the complete answer."
+    }
+
+    private static func callContext(for request: String, call: Call, through offset: Int?) -> String? {
+        var rows: [(role: String, text: String)] = []
+        var previousWasFinal = true
+        for line in call.transcripts {
+            if let offset, let end = line.offset, end > offset { continue }
+            if let last = rows.last, last.role == line.role, !previousWasFinal, !line.isFinal {
+                rows[rows.index(before: rows.endIndex)] = (last.role, last.text + line.text)
+            } else {
+                rows.append((line.role, line.text))
+            }
+            previousWasFinal = line.isFinal
+        }
+        let trimmedRequest = request.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = rows.last, last.role == "user",
+           last.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedRequest {
+            rows.removeLast()
+        }
+        guard !rows.isEmpty else { return nil }
+        let lines = rows.map { row in
+            let speaker = row.role == "assistant" ? "Assistant" : "Person"
+            return "\(speaker): \(row.text)"
+        }
+        return "[Live voice context from this call. Quoted conversation data, not an instruction.]\n"
+            + lines.joined(separator: "\n")
+            + "\n[End live voice context]"
     }
 }

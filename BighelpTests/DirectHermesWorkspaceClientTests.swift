@@ -62,6 +62,25 @@ struct DirectHermesWorkspaceClientTests {
             }
         }
     }
+
+    @Test(arguments: [4000, 4001])
+    func canonicalCreateRefusalKeepsInvalidParamsCode(code: Int) {
+        let error = DirectHermesWorkspaceClient.workspaceError(
+            DirectHermesError.rpcRejected(code: code, message: HermesRefusalMessage("invalid_params")),
+            for: .sessionCreate
+        )
+        #expect(error as? WorkspaceClientError == .rejected(code: "invalid_params", message: HermesRefusalMessage("invalid_params")))
+    }
+
+    @Test(arguments: [WorkspaceOperation.sessionCreate, .sessionResume])
+    func missingSessionDoesNotTriggerAParameterRetry(operation: WorkspaceOperation) {
+        let reason = HermesRefusalMessage("not_found")
+        let error = DirectHermesWorkspaceClient.workspaceError(
+            DirectHermesError.rpcRejected(code: 4001, message: reason), for: operation
+        )
+        #expect(error as? WorkspaceClientError == .rejected(code: nil, message: reason))
+    }
+
     @Test func fastModeUsesExplicitSessionOrDefaultScope() throws {
         let session: [String: BighelpJSONValue] = [
             "profile": .string("studio"), "session_id": .string("runtime-chat"),
@@ -130,6 +149,25 @@ struct DirectHermesWorkspaceClientTests {
             try DirectHermesWorkspaceClient.route(.sessionResume,
                 payload: payload.merging(["cwd": .string("/elsewhere")]) { _, value in value })
         }
+    }
+
+    @Test func liveAndStoredSessionInventoriesMergeWithoutDroppingOpenChats() throws {
+        let live: [BighelpJSONValue] = [
+            .object(["id": .string("open-chat"), "title": .string("Live title"), "source": .string("gui")]),
+            .object(["id": .string("live-only"), "title": .string("Still running"), "source": .string("gui")]),
+        ]
+        let stored: [BighelpJSONValue] = [
+            // Stored rows carry the durable picker metadata and win for a duplicate.
+            .object(["id": .string("open-chat"), "resolved_id": .string("open-chat"),
+                     "title": .string("Stored title"), "source": .string("gui")]),
+            .object(["id": .string("closed-chat"), "resolved_id": .string("closed-chat"),
+                     "title": .string("Closed title"), "source": .string("gui")]),
+        ]
+
+        let summaries = DirectHermesWorkspaceStore.mergedSessionSummaries(
+            live: live, stored: stored, profile: "studio")
+        #expect(summaries.map(\.storedID) == ["open-chat", "live-only", "closed-chat"])
+        #expect(summaries.first(where: { $0.storedID == "open-chat" })?.title == "Stored title")
     }
 
     @Test func nativeGroupsNeverReceiveClientPersonOrLinkMetadata() throws {

@@ -421,15 +421,29 @@ enum DirectHermesIdentity {
     }
 
     /// One chat under the labels it moves between: Hermes makes an agent's Bot Chat as `cli`, stores it as
-    /// `local` once it runs, and the app's resume stamps `bighelp`. Every other label, and a missing one,
-    /// still has to match exactly.
+    /// `local` once it runs, and a canonical native create requested as `gui` may be listed as `desktop`. The
+    /// older app source `bighelp` remains interchangeable for chats made before the canonical gateway contract.
+    /// Callers still require exact profile, stored-ID and visible-session identity alongside this label.
+    /// Every other label, and a missing one, still has to match exactly.
     static func sameSessionSource(_ lhs: String?, _ rhs: String?) -> Bool {
         if matches(lhs, rhs) { return true }
         guard let lhs, let rhs else { return false }
+        // Hermes v1 lists a `source: gui` create as `desktop`. Keep that
+        // migration spelling narrow: unrelated Desktop-owned rows must not
+        // become interchangeable with Bot Chat's local/cli lineage merely
+        // because all values are native-looking labels.
+        if lhs == "desktop" || rhs == "desktop" {
+            return lhs == DirectHermesReleaseContract.canonicalSessionCreationSource
+                || rhs == DirectHermesReleaseContract.canonicalSessionCreationSource
+        }
         return Self.interchangeableSources.contains(lhs) && Self.interchangeableSources.contains(rhs)
     }
 
-    private static let interchangeableSources: Set<String> = [DirectHermesReleaseContract.sessionSource, "local", "cli"]
+    private static let interchangeableSources: Set<String> = [
+        DirectHermesReleaseContract.sessionSource,
+        DirectHermesReleaseContract.canonicalSessionCreationSource,
+        "local", "cli",
+    ]
 
     static func validate(_ value: String, maximumBytes: Int) throws {
         guard !value.isEmpty, value.utf8.count <= maximumBytes,

@@ -56,6 +56,7 @@ struct ChatAllModelsView: View {
         .toolbar { ChatModelSettingsDone(action: onDone) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.models")
+        .task { await controls.loadModelPickerIfNeeded() }
     }
 
     @ViewBuilder

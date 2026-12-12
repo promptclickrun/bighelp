@@ -56,7 +56,7 @@ struct LiveVoiceCallContextTests {
                 operation: { operation, payload in
                     if operation == .nativeVoiceGeminiOffer { log.payload = payload }
                     return ["voiceId": payload["voiceId"] ?? .null]
-                }, isCurrent: { true }, submit: { _ in "" }, context: context)
+                }, isCurrent: { true }, submit: { _, _ in "" }, context: context)
             _ = try await voice.perform("voice.live.offer", fields: ["voiceId": .string("voice-\(takesContext)"),
                                                                     "provider": .string("gemini")])
             #expect(log.payload["personName"] == (takesContext ? .string("Sam") : nil))

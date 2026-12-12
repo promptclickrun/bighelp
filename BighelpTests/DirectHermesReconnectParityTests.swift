@@ -22,6 +22,7 @@ struct DirectHermesReconnectParityTests {
         let parameters = DirectHermesReleaseContract.resumeParameters(profile: "research", storedID: "saved")
         #expect(parameters["session_id"] == .string("saved"))
         #expect(parameters["profile"] == .string("research"))
+        #expect(parameters["source"] == .string("bighelp"))
         #expect(parameters["close_on_disconnect"] == .boolean(false))
         #expect(parameters["omit_messages"] == .boolean(true))
         #expect(parameters["text"] == nil)
@@ -31,6 +32,86 @@ struct DirectHermesReconnectParityTests {
         ]), profile: "research")
         #expect(result.runtimeID == "replacement-runtime")
         #expect(result.storedID == "compaction-successor")
+    }
+
+    @Test func resumeFallsBackToCanonicalOnlyAfterLegacyInvalidParams() async throws {
+        var requests: [[String: BighelpJSONValue]] = []
+        let response: BighelpJSONValue = .object([
+            "session_id": .string("runtime"), "stored_session_id": .string("saved"),
+            "info": .object(["profile_name": .string("research")]), "running": .boolean(false),
+        ])
+        let resumed = try await DirectHermesReleaseContract.resume(
+            profile: "research", storedID: "saved",
+            request: { params in
+                requests.append(params)
+                if requests.count == 1 {
+                    throw DirectHermesError.rpcRejected(
+                        code: 4001, message: HermesRefusalMessage("invalid_params: source")
+                    )
+                }
+                return response
+            }
+        )
+        #expect(requests.count == 2)
+        #expect(requests[0]["source"] == .string("bighelp"))
+        #expect(requests[0]["close_on_disconnect"] == .boolean(false))
+        #expect(requests[1] == DirectHermesReleaseContract.canonicalSessionResumeParameters(
+            profile: "research", storedID: "saved"
+        ))
+        #expect(resumed == response)
+    }
+
+    @Test func titleResumePreservesDisconnectChoiceOnLegacyWire() {
+        let parameters = DirectHermesReleaseContract.resumeParameters(
+            profile: "research", storedID: "saved", closeOnDisconnect: true
+        )
+        #expect(parameters["source"] == .string("bighelp"))
+        #expect(parameters["close_on_disconnect"] == .boolean(true))
+    }
+
+    @Test func replayRequestsCarryTheGatewayEpochAfterTheInitialProbe() {
+        let initial = DirectHermesReleaseContract.sessionEventsParameters(
+            sessionID: "runtime", lastSeen: 0, replayEpoch: ""
+        )
+        #expect(initial["replay_epoch"] == nil)
+        let retained = DirectHermesReleaseContract.sessionEventsParameters(
+            sessionID: "runtime", lastSeen: 12, replayEpoch: "gateway-epoch"
+        )
+        #expect(retained["replay_epoch"] == .string("gateway-epoch"))
+    }
+
+    @Test func canonicalCreateFallbackUsesHermesOneContract() throws {
+        let legacy: [String: BighelpJSONValue] = [
+            "profile": .string("research"), "source": .string("bighelp"),
+            "close_on_disconnect": .boolean(false),
+            "idempotency_key": .string("intent"),
+            "reasoning_effort": .string("high"), "fast": .boolean(true),
+        ]
+        let canonical = DirectHermesReleaseContract.canonicalSessionCreateParameters(legacy)
+        #expect(canonical["source"] == .string("gui"))
+        #expect(canonical["request_id"] == .string("intent"))
+        #expect(canonical["reasoning"] == .string("high"))
+        #expect(canonical["service_tier"] == .string("priority"))
+        #expect(canonical["idempotency_key"] == nil)
+        #expect(canonical["reasoning_effort"] == nil)
+        #expect(canonical["fast"] == nil)
+        #expect(canonical["close_on_disconnect"] == nil)
+        #expect(DirectHermesReleaseContract.isInvalidRPCParameters(
+            DirectHermesError.rpcRejected(code: 4001, message: HermesRefusalMessage("invalid_params: source"))))
+        #expect(!DirectHermesReleaseContract.isInvalidRPCParameters(
+            DirectHermesError.rpcRejected(code: 5000, message: HermesRefusalMessage("invalid_params"))))
+    }
+
+    @Test func v1GuiListingDesktopSourceRemainsNativeAndCollisionSafe() throws {
+        let summary = try #require(DirectHermesSessionSummary(.object([
+            "id": .string("stored-gui-session"), "resolved_id": .string("stored-gui-session"),
+            "title": .string("New chat"), "preview": .string(""), "source": .string("desktop"),
+        ]), profile: "research"))
+        #expect(summary.supportsNativeResume)
+        #expect(DirectHermesIdentity.sameSessionSource("desktop", "gui"))
+        #expect(!DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
+        #expect(!DirectHermesIdentity.sameSessionSource("desktop", "local"))
+        #expect(summary.storedID == "stored-gui-session")
     }
 
     @Test func conflictingResumeAliasesAndForeignProfileAreRejected() throws {

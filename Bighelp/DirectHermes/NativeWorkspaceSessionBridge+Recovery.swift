@@ -236,12 +236,10 @@ extension NativeWorkspaceSessionBridge {
             visibleSessionID: sessionID
         )
         provisionalPromptRuntimeIDs.append(priorRuntimeID)
-        let response = try await transport.request(
-            "session.resume",
-            params: DirectHermesReleaseContract.resumeParameters(
-                profile: client.profile,
-                storedID: client.storedID
-            )
+        let response = try await DirectHermesReleaseContract.resume(
+            profile: client.profile,
+            storedID: client.storedID,
+            request: { try await transport.request("session.resume", params: $0) }
         )
         guard !retired, connections.owner == owner else {
             throw WorkspaceClientError.ownerChanged

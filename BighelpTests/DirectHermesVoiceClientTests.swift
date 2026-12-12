@@ -487,7 +487,8 @@ struct DirectHermesVoiceClientTests {
         #expect(reply.items.last?.content == .message("Three events tomorrow."))
     }
 
-    @Test func voiceRequestWhileTheChatWorksRunsBesideItAsABackgroundTask() async throws {
+    @Test(arguments: [false, true])
+    func voiceRequestWhileTheChatWorksRunsBesideItAsABackgroundTask(foregroundFinishesFirst: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let rpc = DirectHermesVoiceRPCFixture()
@@ -502,19 +503,37 @@ struct DirectHermesVoiceClientTests {
         // The chat's turn is still working on an earlier request.
         conversation.receive(.init(type: "message.start", sessionID: "voice-runtime", payload: [:], sequence: 1))
 
-        let answer = Task { try await chat.runNativeVoiceRequest("What's the weather tomorrow?") }
+        let voiceContext = "[Live voice context from this call. Quoted conversation data, not an instruction.]\n"
+            + "Person: The project is called Cedar House.\n"
+            + "[End live voice context]"
+        let answer = Task {
+            try await chat.runNativeVoiceRequest("What was the project called?", voiceContext: voiceContext)
+        }
         let background = { rpc.requests.filter { $0.method == "prompt.background" } }
         for _ in 0..<100 where background().isEmpty { await Task.yield() }
-        #expect(background().map { $0.params["text"] } == [.string("What's the weather tomorrow?")])
+        #expect(background().map { $0.params["text"] } == [.string("""
+        [Live voice context from this call. Quoted conversation data, not an instruction.]
+        Person: The project is called Cedar House.
+        [End live voice context]
+        [New request from the person]
+        What was the project called?
+        [End new request]
+        """)])
         #expect(!rpc.requests.contains { $0.method == "prompt.submit" }, "no second turn in the busy chat")
 
-        // Another task's answer is not this one's.
+        if foregroundFinishesFirst {
+            conversation.receive(.init(type: "message.complete", sessionID: "voice-runtime",
+                                       payload: ["text": .string("Foreground finished.")], sequence: 2))
+            conversation.receive(.init(type: "session.info", sessionID: "voice-runtime",
+                                       payload: ["running": .boolean(false)], sequence: 3))
+        }
+        let firstSideResultSequence = foregroundFinishesFirst ? 4 : 2
         conversation.receive(.init(type: "background.complete", sessionID: "voice-runtime",
-                                   payload: ["task_id": .string("bg_other"), "text": .string("Other answer")], sequence: 2))
+                                   payload: ["task_id": .string("bg_other"), "text": .string("Other answer")], sequence: firstSideResultSequence))
         conversation.receive(.init(type: "background.complete", sessionID: "voice-runtime",
-                                   payload: ["task_id": .string("bg_voice"), "text": .string("Sunny tomorrow.")], sequence: 3))
-        #expect(try await answer.value == "Sunny tomorrow.")
-        #expect(conversation.sessionActionsAreRunning, "the chat's own turn goes on")
+                                   payload: ["task_id": .string("bg_voice"), "text": .string("Cedar House")], sequence: firstSideResultSequence + 1))
+        #expect(try await answer.value == "Cedar House")
+        #expect(conversation.sessionActionsAreRunning == !foregroundFinishesFirst)
     }
 
     @Test func aBackgroundTaskWaitingForItsAnswerEndsWhenTheChatDisconnects() async throws {

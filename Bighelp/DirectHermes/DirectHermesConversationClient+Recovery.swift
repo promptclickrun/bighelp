@@ -75,8 +75,11 @@ extension DirectHermesConversationClient {
             }
         }
         let checkpoint = projection.lastSequence
-        let replay = try await rpc.request("session.events.since", params: [
-            "session_id": .string(runtimeID), "last_seen": .integer(epoch == projection.epoch ? checkpoint : 0)])
+        let replay = try await eventsSince(
+            sessionID: runtimeID,
+            lastSeen: epoch == projection.epoch ? checkpoint : 0,
+            replayEpoch: epoch
+        )
         guard connected, owner == generation else { throw DirectHermesError.notConnected }
         guard let before = replay.object, let replayEpoch = before["epoch"]?.string,
               let beforeSequence = before["latest_seq"]?.integer else { throw DirectHermesError.invalidResponse }
@@ -84,6 +87,8 @@ extension DirectHermesConversationClient {
             resetNativeMessageReactionsForEpochChange()
         }
         var activation = sessionParams
+        // REST-backed catalog chats already hydrate their transcript separately.
+        // Native chats need activation's messages for their cold-history path.
         if usesCatalogHistory { activation["omit_messages"] = .boolean(true) }
         let snapshot = try await rpc.request("session.activate", params: activation)
         guard connected, owner == generation else { throw DirectHermesError.notConnected }
@@ -91,8 +96,9 @@ extension DirectHermesConversationClient {
         let activationTodoState = object["todo_state"]
         // Snapshot and replay use different locks on stock Hermes. Bracket the
         // snapshot instead of pretending latest_seq is an atomic snapshot cursor.
-        let tail = try await rpc.request("session.events.since", params: [
-            "session_id": .string(runtimeID), "last_seen": .integer(beforeSequence)])
+        let tail = try await eventsSince(
+            sessionID: runtimeID, lastSeen: beforeSequence, replayEpoch: replayEpoch
+        )
         guard connected, owner == generation else { throw DirectHermesError.notConnected }
         guard let after = tail.object, after["epoch"]?.string == replayEpoch,
               let latest = after["latest_seq"]?.integer else { throw DirectHermesError.invalidResponse }
@@ -235,6 +241,34 @@ extension DirectHermesConversationClient {
         rosterTask?.cancel()
         rosterTask = Task { @MainActor [weak self] in
             await self?.refreshNativeSubagents(owner: owner)
+        }
+    }
+
+    private func eventsSince(
+        sessionID: String,
+        lastSeen: Int,
+        replayEpoch: String
+    ) async throws -> BighelpJSONValue {
+        do {
+            return try await rpc.request(
+                "session.events.since",
+                params: DirectHermesReleaseContract.sessionEventsParameters(
+                    sessionID: sessionID, lastSeen: lastSeen, replayEpoch: replayEpoch,
+                    profile: profile
+                )
+            )
+        } catch let error as DirectHermesError
+            where !replayEpoch.isEmpty && DirectHermesReleaseContract.isInvalidRPCParameters(error) {
+            // Older gateways reject unknown fields instead of ignoring them.
+            // Retry only this read without the optional epoch. A canonical
+            // gateway still gets the epoch on its first attempt.
+            return try await rpc.request(
+                "session.events.since",
+                params: DirectHermesReleaseContract.sessionEventsParameters(
+                    sessionID: sessionID, lastSeen: lastSeen, replayEpoch: "",
+                    profile: profile
+                )
+            )
         }
     }
 }

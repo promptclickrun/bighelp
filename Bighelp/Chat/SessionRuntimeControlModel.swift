@@ -39,6 +39,7 @@ final class SessionRuntimeControlModel {
     private var modelLoadWaiters: [CheckedContinuation<Void, Never>] = []
     private var reasoningLoadWaiters: [CheckedContinuation<Void, Never>] = []
     private var cachedModelProviders: [BighelpLinkModelProvider] = []
+    private var modelCatalogReadAt = Date.distantPast
     private var modelObservedAt = Date.distantPast
     private var reasoningObservedAt = Date.distantPast
     private var fastModeObservedAt = Date.distantPast
@@ -310,7 +311,9 @@ final class SessionRuntimeControlModel {
     }
 
     func loadModelPickerIfNeeded() async {
-        guard modelPicker == nil else { return }
+        guard !isApplyingSelection, !hasPendingSelection else { return }
+        let age = Date(timeIntervalSince1970: TimeInterval(now())).timeIntervalSince(modelCatalogReadAt)
+        if modelPicker != nil, (0..<BighelpLinkModelPicker.catalogLifetime).contains(age) { return }
         await loadModelPicker()
     }
 
@@ -354,6 +357,7 @@ final class SessionRuntimeControlModel {
                 throw BighelpLinkLiveSocketError.invalidPickerResponse
             }
             modelPicker = picker
+            modelCatalogReadAt = Date(timeIntervalSince1970: TimeInterval(now()))
             guard readStartedAt >= modelObservedAt else { return }
             modelObservedAt = readStartedAt
             allowsAgentDefaults = false
@@ -443,7 +447,7 @@ final class SessionRuntimeControlModel {
             errorMessage = ChatRuntimeSelectionLockout.message
             return
         }
-        if modelPicker == nil {
+        if modelPicker == nil || isLoadingModel {
             await loadModelPicker()
         }
         guard

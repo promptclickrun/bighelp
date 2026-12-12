@@ -3,6 +3,43 @@ import XCTest
 @testable import Bighelp
 
 final class DirectHermesLiveTests: XCTestCase {
+    @MainActor
+    func testCreateSendAndReopenAgainstIsolatedGateway() async throws {
+        guard let address = ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY"],
+              URL(string: address)?.host == "127.0.0.1" else {
+            throw XCTSkip("Requires a disposable loopback Hermes gateway and local fixture model")
+        }
+        let vault = DirectHermesKeychainVault(service: "app.loopdy.gateway-test." + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? vault.delete(); try? FileManager.default.removeItem(at: root) }
+        func connect(_ directory: String) async throws -> DirectHermesWorkspaceStore {
+            let store = DirectHermesWorkspaceStore(vault: vault, drafts: .init(root: root.appending(path: directory)))
+            await store.connect(address: address, auth: .dashboard, allowPrivateHTTP: true)
+            XCTAssertTrue(store.isConnected, store.status)
+            store.selectedProfile = "default"
+            return store
+        }
+
+        let first = try await connect("first")
+        defer { first.suspendForPresentationExit() }
+        await first.newChat()
+        let chat = try XCTUnwrap(first.selectedChat, first.status)
+        let question = "Reply with exactly BIGHELP_FOLLOWUP_1_OK."
+        _ = try await sendForVoiceWithTimeout(chat.client, message: question)
+        try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_FOLLOWUP_1_OK")
+        await first.suspend()
+
+        let second = try await connect("second")
+        defer { second.suspendForPresentationExit() }
+        await second.loadSessions()
+        let summary = try XCTUnwrap(second.sessions.first { $0.storedID == chat.client.storedID }, second.status)
+        await second.openSession(summary)
+        let restored = try XCTUnwrap(second.selectedChat, second.status)
+        XCTAssertEqual(restored.client.storedID, chat.client.storedID)
+        XCTAssertTrue(restored.model.items.contains { $0.role == .human && $0.content == .message(question) })
+        XCTAssertTrue(restored.model.items.contains { $0.role == .assistant && $0.content == .message("BIGHELP_FOLLOWUP_1_OK") })
+    }
+
     private func configuration() throws -> [String: String] {
         guard let path = ProcessInfo.processInfo.environment["DIRECT_PROBE_CONFIG"] else {
             throw XCTSkip("Requires the isolated stock Hermes fixture started by the native probe driver")
@@ -337,8 +374,21 @@ final class DirectHermesLiveTests: XCTestCase {
 
     @MainActor
     func testRealNativeFollowupWithoutReopening() async throws {
-        let config = try configuration()
-        guard config["real_host_acceptance"] == "true" else { throw XCTSkip("Explicit live acceptance required") }
+        let address: String
+        let auth: DirectHermesAuthInput
+        let localFixture: Bool
+        if let local = ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY"],
+           URL(string: local)?.host == "127.0.0.1" {
+            address = local
+            auth = .dashboard
+            localFixture = true
+        } else {
+            let config = try configuration()
+            guard config["real_host_acceptance"] == "true" else { throw XCTSkip("Explicit live acceptance required") }
+            address = try XCTUnwrap(config["address"])
+            auth = .token(try XCTUnwrap(config["token"]))
+            localFixture = false
+        }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = "app.loopdy.followup-proof." + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -351,8 +401,8 @@ final class DirectHermesLiveTests: XCTestCase {
         hosts.useIndependentWorkspace()
         let (pendingID, workspace) = try hosts.makePendingWorkspace()
         defer { hosts.discardPending(pendingID) }
-        try await workspace.connect(address: XCTUnwrap(config["address"]),
-            auth: .token(XCTUnwrap(config["token"])), allowPrivateHTTP: false)
+        await workspace.connect(address: address, auth: auth, allowPrivateHTTP: localFixture)
+        XCTAssertTrue(workspace.isConnected, workspace.status)
         let configured = try hosts.commit(pendingID, workspace: workspace, name: "Temporary follow-up proof")
         defer { try? hosts.remove(configured) }
         let connections = WorkspaceConnectionStore(hosts: hosts)
@@ -409,7 +459,12 @@ final class DirectHermesLiveTests: XCTestCase {
                     await model.send()
                 }
                 let deadline = ContinuousClock.now.advanced(by: .seconds(90))
-                while !finished && ContinuousClock.now < deadline {
+                while ContinuousClock.now < deadline {
+                    let hasReply = model.items.contains { item in
+                        guard item.role == .assistant, case .message(let text) = item.content else { return false }
+                        return text.contains(marker)
+                    }
+                    if finished && hasReply && !model.isSending && !client.projection.running { break }
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 let hasReply = model.items.contains { item in
@@ -428,14 +483,85 @@ final class DirectHermesLiveTests: XCTestCase {
                     throw DirectHermesError.invalidResponse
                 }
             }
-        } catch { failure = error }
-        if client.projection.running {
-            _ = try await workspace.nativeClient?.request("session.interrupt", params: ["session_id": .string(client.runtimeID)])
+            if localFixture {
+                // Exercise the cold app path separately from the warm client above:
+                // the fresh runtime must discover the stored row, prepare it through
+                // ShellFeatureStore, and hydrate the same transcript through catalog.
+                print("FOLLOWUP_COLD_STAGE retiring_first_runtime")
+                runtime.retire()
+                let coldRuntime = try NativeWorkspaceRuntime(
+                    connections: connections,
+                    authority: owner.authority,
+                    settings: SettingsStore(
+                        defaults: preferences,
+                        legacyThemeLogoDirectory: root.appending(path: "cold-logos")
+                    ),
+                    userIdentity: UserIdentityStore(
+                        defaults: preferences,
+                        avatarDirectory: root.appending(path: "cold-avatars")
+                    ),
+                    // A new repository makes the host prove it can restore both turns.
+                    directory: root.appending(path: "cold-runtime")
+                )
+                defer { coldRuntime.retire() }
+                hosts.onNativeEvent = { _, event in coldRuntime.receive(event) }
+                await coldRuntime.refresh()
+                XCTAssertTrue(coldRuntime.isReady, coldRuntime.errorMessage ?? "cold runtime not ready")
+                print("FOLLOWUP_COLD_STAGE refreshed records=\(coldRuntime.sessions.records.count)")
+                let coldRecord = try XCTUnwrap(
+                    coldRuntime.sessions.records.first { $0.remoteStoredID == client.storedID },
+                    "cold catalog did not list the stored follow-up chat"
+                )
+                print("FOLLOWUP_COLD_STAGE found stored=\(coldRecord.remoteStoredID ?? "nil") source=\(coldRecord.remoteSource ?? "nil") loaded=\(coldRecord.isContentLoaded)")
+                let coldRoute = AppRoute.chat(conversationID: coldRecord.id)
+                XCTAssertTrue(try coldRuntime.features.prepareCachedForUserNavigation(coldRoute))
+                do {
+                    _ = try await coldRuntime.features.startNavigationHydration(id: coldRecord.id).value()
+                } catch {
+                    print("FOLLOWUP_COLD_FAILURE hydration=\(error)")
+                    throw error
+                }
+                guard case .chat(let coldModel)? = coldRuntime.features.preparedModel(for: coldRoute) else {
+                    throw DirectHermesError.invalidResponse
+                }
+                let coldClient = try XCTUnwrap(coldModel.nativeConversationClient)
+                let readinessDeadline = ContinuousClock.now.advanced(by: .seconds(90))
+                while (!coldClient.isReadyForSubmission || coldModel.isHydratingHistory)
+                        && ContinuousClock.now < readinessDeadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertTrue(coldClient.isReadyForSubmission)
+                XCTAssertFalse(coldModel.isHydratingHistory)
+                XCTAssertFalse(coldClient.projection.running)
+                for turn in 1...2 {
+                    let marker = "BIGHELP_FOLLOWUP_\(turn)_OK"
+                    XCTAssertTrue(coldModel.items.contains {
+                        guard $0.role == .human, case .message(let text) = $0.content else { return false }
+                        return text.contains(marker)
+                    }, "cold reopen missing user turn \(turn)")
+                    XCTAssertTrue(coldModel.items.contains {
+                        guard $0.role == .assistant, case .message(let text) = $0.content else { return false }
+                        return text.contains(marker)
+                    }, "cold reopen missing assistant turn \(turn)")
+                }
+            }
+        } catch {
+            print("FOLLOWUP_WORKSPACE_FAILURE \(error)")
+            failure = error
         }
-        _ = try await workspace.nativeClient?.request("session.close", params: ["session_id": .string(client.runtimeID)])
-        let active = try await workspace.nativeClient?.request("session.active_list", params: [:])
-        XCTAssertFalse(active?.object?["sessions"]?.array?.contains { $0.object?["id"]?.string == client.runtimeID } == true)
-        print("FOLLOWUP_CLEANUP runtime_closed")
+        if localFixture {
+            // The canonical dashboard releases its viewer subscriptions on socket close.
+            // Its durable rows remain available for another app to reopen.
+            await workspace.suspend()
+            XCTAssertFalse(workspace.isConnected)
+        } else {
+            if client.projection.running {
+                _ = try await workspace.nativeClient?.request("session.interrupt", params: ["session_id": .string(client.runtimeID)])
+            }
+            _ = try await workspace.nativeClient?.request("session.close", params: ["session_id": .string(client.runtimeID)])
+            let active = try await workspace.nativeClient?.request("session.active_list", params: [:])
+            XCTAssertFalse(active?.object?["sessions"]?.array?.contains { $0.object?["id"]?.string == client.runtimeID } == true)
+        }
         if let failure { throw failure }
     }
 
@@ -823,6 +949,25 @@ final class DirectHermesLiveTests: XCTestCase {
         }.joined(separator: "\n")
         XCTAssertTrue(secondText.contains(secondToken))
         XCTAssertTrue(conversation.journal.unresolved.isEmpty)
+    }
+
+    @MainActor
+    private func waitForNativeReply(
+        _ model: ChatModel,
+        client: DirectHermesConversationClient,
+        marker: String,
+        timeout: Duration = .seconds(90)
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            let hasReply = model.items.contains { item in
+                guard item.role == .assistant, case .message(let text) = item.content else { return false }
+                return text.contains(marker)
+            }
+            if hasReply && !model.isSending && !client.projection.running { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw DirectHermesError.timedOut(outcomeUnknown: true)
     }
 
     @MainActor

@@ -546,7 +546,10 @@ struct DirectHermesProjection {
             guard let row = value.object, let role = row["role"]?.string else { continue }
             let id = row["row_id"]?.integer.map { "row:\($0)" } ?? "position:\(index)"
             let scopedID = "\(storedID):\(id)"
-            let raw = row["text"]?.string ?? ""
+            // Legacy history rows use text. Gateway resume snapshots carry the
+            // same display content as stored history, including multipart messages.
+            let bodyValue = row["display_content"] ?? row["text"] ?? row["content"] ?? .null
+            let raw = (try? DirectHermesHistoryRow.displayText(bodyValue).text) ?? ""
             let kind = row["display_kind"]?.string
             let visible = DirectHermesHistoryRow.isVisible(role: role, displayKind: kind, text: raw)
             if role == "user", kind != "model_switch" {

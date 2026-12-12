@@ -376,9 +376,20 @@ extension DirectHermesConversationClient {
               Data(snapshotRuntimeID.utf8) == Data(runtimeID.utf8) else {
             throw DirectHermesError.invalidResponse
         }
+        if let profileValue = object["info"]?.object?["profile_name"] {
+            guard let returnedProfile = profileValue.string,
+                  DirectHermesSessionValidation.same(returnedProfile, profile) else {
+                throw DirectHermesError.invalidResponse
+            }
+        }
         if usesCatalogHistory {
-            guard let sessionKey = object["session_key"]?.string,
-                  Data(sessionKey.utf8) == Data(storedID.utf8) else {
+            let canonicalIDMatches = object["stored_session_id"]?.string.map {
+                Data($0.utf8) == Data(storedID.utf8)
+            } == true
+            let legacyIDMatches = object["session_key"]?.string.map {
+                Data($0.utf8) == Data(storedID.utf8)
+            } == true
+            guard canonicalIDMatches || legacyIDMatches else {
                 throw DirectHermesError.invalidResponse
             }
         }

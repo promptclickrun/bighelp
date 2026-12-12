@@ -1749,7 +1749,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         } catch WorkspaceClientError.rejected(code: "4007", _) {
             return nil
         }
-        let stored = try DirectHermesSessionValidation.string(receipt.response["session_key"] ?? receipt.response["resumed"])
+        let stored = try DirectHermesSessionValidation.string(
+            receipt.response["session_key"] ?? receipt.response["stored_session_id"] ?? receipt.response["resumed"]
+        )
         try DirectHermesSessionValidation.coordinate(stored)
         let canonical = Registry(id: stored, resolvedID: nil)
         canonicalIDs[DirectHermesSessionIdentity.key(profile.id)] = canonical
@@ -1779,11 +1781,19 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
 
     private func resume(profileID: String, storedID: String) async throws
         -> (response: [String: BighelpJSONValue], epoch: String?) {
-        try await performReceipt(.sessionResume, [
-            "profile": .string(profileID), "session_id": .string(storedID),
-            "defer_history": .boolean(true), "omit_messages": .boolean(true),
-            "source": .string(DirectHermesReleaseContract.sessionSource),
-        ])
+        var epoch: String?
+        let value = try await DirectHermesReleaseContract.resume(
+            profile: profileID,
+            storedID: storedID,
+            closeOnDisconnect: nil,
+            request: { parameters in
+                let receipt = try await performReceipt(.sessionResume, parameters)
+                epoch = receipt.epoch
+                return .object(receipt.response)
+            }
+        )
+        guard let response = value.object else { throw WorkspaceClientError.invalidResponse }
+        return (response, epoch)
     }
 
     private func candidate(for record: SessionRecord) throws -> Binding {
@@ -2620,6 +2630,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             // folder first, and the chat would come back outside its project.
             payload["cwd_explicit"] = .boolean(true)
         }
+        // Keep the canonical fallback based on the original request. The
+        // legacy compatibility probe below deliberately removes
+        // `cwd_explicit`, but Hermes v1 consumes that flag when resolving the
+        // requested project folder.
+        let canonicalPayload = payload
         let receipt: (response: [String: BighelpJSONValue], epoch: String?)
         do {
             receipt = try await performReceipt(.sessionCreate, payload)
@@ -2628,7 +2643,23 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             // also doesn't put an agent's own folder first, so the plain request is
             // enough there.
             payload["cwd_explicit"] = nil
-            receipt = try await performReceipt(.sessionCreate, payload)
+            do {
+                receipt = try await performReceipt(.sessionCreate, payload)
+            } catch WorkspaceClientError.rejected(code: "invalid_params", _) {
+                receipt = try await performReceipt(
+                    .sessionCreate,
+                    DirectHermesReleaseContract.canonicalSessionCreateParameters(canonicalPayload)
+                )
+            }
+        } catch WorkspaceClientError.rejected(code: "invalid_params", _) {
+            // Hermes 1.0's canonical gateway only accepts the `gui` source
+            // and request_id for native creation. The first request keeps
+            // compatibility with older hosts, then this one is safe to retry
+            // because invalid_params means no session was admitted.
+            receipt = try await performReceipt(
+                .sessionCreate,
+                DirectHermesReleaseContract.canonicalSessionCreateParameters(canonicalPayload)
+            )
         }
         let response = receipt.response
         guard response["message_count"]?.integer == 0, response["messages"]?.array?.isEmpty == true else {

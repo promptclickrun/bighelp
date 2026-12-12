@@ -442,7 +442,6 @@ final class DirectHermesLiveTests: XCTestCase {
             runtime.receive(event)
         }
         var failure: Error?
-        var reopenedRuntimeID: String?
         do {
             // A newly created chat is already prepared. Empty native chats may
             // not appear in history until their first accepted turn.
@@ -488,7 +487,8 @@ final class DirectHermesLiveTests: XCTestCase {
                 // Exercise the cold app path separately from the warm client above:
                 // the fresh runtime must discover the stored row, prepare it through
                 // ShellFeatureStore, and hydrate the same transcript through catalog.
-                runtime.suspend()
+                print("FOLLOWUP_COLD_STAGE retiring_first_runtime")
+                runtime.retire()
                 let coldRuntime = try NativeWorkspaceRuntime(
                     connections: connections,
                     authority: owner.authority,
@@ -500,19 +500,27 @@ final class DirectHermesLiveTests: XCTestCase {
                         defaults: preferences,
                         avatarDirectory: root.appending(path: "cold-avatars")
                     ),
+                    // A new repository makes the host prove it can restore both turns.
                     directory: root.appending(path: "cold-runtime")
                 )
                 defer { coldRuntime.retire() }
                 hosts.onNativeEvent = { _, event in coldRuntime.receive(event) }
                 await coldRuntime.refresh()
                 XCTAssertTrue(coldRuntime.isReady, coldRuntime.errorMessage ?? "cold runtime not ready")
+                print("FOLLOWUP_COLD_STAGE refreshed records=\(coldRuntime.sessions.records.count)")
                 let coldRecord = try XCTUnwrap(
                     coldRuntime.sessions.records.first { $0.remoteStoredID == client.storedID },
                     "cold catalog did not list the stored follow-up chat"
                 )
+                print("FOLLOWUP_COLD_STAGE found stored=\(coldRecord.remoteStoredID ?? "nil") source=\(coldRecord.remoteSource ?? "nil") loaded=\(coldRecord.isContentLoaded)")
                 let coldRoute = AppRoute.chat(conversationID: coldRecord.id)
                 XCTAssertTrue(try coldRuntime.features.prepareCachedForUserNavigation(coldRoute))
-                _ = try await coldRuntime.features.startNavigationHydration(id: coldRecord.id).value()
+                do {
+                    _ = try await coldRuntime.features.startNavigationHydration(id: coldRecord.id).value()
+                } catch {
+                    print("FOLLOWUP_COLD_FAILURE hydration=\(error)")
+                    throw error
+                }
                 guard case .chat(let coldModel)? = coldRuntime.features.preparedModel(for: coldRoute) else {
                     throw DirectHermesError.invalidResponse
                 }
@@ -525,7 +533,6 @@ final class DirectHermesLiveTests: XCTestCase {
                 XCTAssertTrue(coldClient.isReadyForSubmission)
                 XCTAssertFalse(coldModel.isHydratingHistory)
                 XCTAssertFalse(coldClient.projection.running)
-                reopenedRuntimeID = coldClient.runtimeID
                 for turn in 1...2 {
                     let marker = "BIGHELP_FOLLOWUP_\(turn)_OK"
                     XCTAssertTrue(coldModel.items.contains {
@@ -538,20 +545,23 @@ final class DirectHermesLiveTests: XCTestCase {
                     }, "cold reopen missing assistant turn \(turn)")
                 }
             }
-        } catch { failure = error }
-        if client.projection.running {
-            _ = try await workspace.nativeClient?.request("session.interrupt", params: ["session_id": .string(client.runtimeID)])
+        } catch {
+            print("FOLLOWUP_WORKSPACE_FAILURE \(error)")
+            failure = error
         }
-        _ = try await workspace.nativeClient?.request("session.close", params: ["session_id": .string(client.runtimeID)])
-        if let reopenedRuntimeID, reopenedRuntimeID != client.runtimeID {
-            // Stock Hermes closes the live runtime by its runtime session_id;
-            // the stored row remains resumable for the assertion above.
-            _ = try await workspace.nativeClient?.request("session.close", params: ["session_id": .string(reopenedRuntimeID)])
+        if localFixture {
+            // The canonical dashboard releases its viewer subscriptions on socket close.
+            // Its durable rows remain available for another app to reopen.
+            await workspace.suspend()
+            XCTAssertFalse(workspace.isConnected)
+        } else {
+            if client.projection.running {
+                _ = try await workspace.nativeClient?.request("session.interrupt", params: ["session_id": .string(client.runtimeID)])
+            }
+            _ = try await workspace.nativeClient?.request("session.close", params: ["session_id": .string(client.runtimeID)])
+            let active = try await workspace.nativeClient?.request("session.active_list", params: [:])
+            XCTAssertFalse(active?.object?["sessions"]?.array?.contains { $0.object?["id"]?.string == client.runtimeID } == true)
         }
-        let active = try await workspace.nativeClient?.request("session.active_list", params: [:])
-        let activeIDs = Set(active?.object?["sessions"]?.array?.compactMap { $0.object?["id"]?.string } ?? [])
-        XCTAssertTrue(activeIDs.isDisjoint(with: Set([client.runtimeID, reopenedRuntimeID].compactMap { $0 })))
-        print("FOLLOWUP_CLEANUP runtime_closed")
         if let failure { throw failure }
     }
 

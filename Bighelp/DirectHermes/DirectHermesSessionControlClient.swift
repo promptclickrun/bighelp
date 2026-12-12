@@ -454,7 +454,7 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         let cacheReadAt = now()
         if let cached = modelCache.entries[coordinate.profileID],
            cacheReadAt.timeIntervalSince(cached.fetchedAt) >= 0,
-           cacheReadAt.timeIntervalSince(cached.fetchedAt) < 60 {
+           cacheReadAt.timeIntervalSince(cached.fetchedAt) < BighelpLinkModelPicker.catalogLifetime {
             let current = try await proof(sessionID: sessionID, coordinate: coordinate)
             return ModelState(
                 provider: Self.catalogProvider(for: current.provider, model: current.model, providers: cached.providers),

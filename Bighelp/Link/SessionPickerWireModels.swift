@@ -164,6 +164,8 @@ struct BighelpLinkModelProvider: Decodable, Equatable, Identifiable, Sendable {
 }
 
 struct BighelpLinkModelPicker: Decodable, Equatable, Sendable {
+    static let catalogLifetime: TimeInterval = 60
+
     let pickerID: String
     let sessionID: String
     let currentModel: String

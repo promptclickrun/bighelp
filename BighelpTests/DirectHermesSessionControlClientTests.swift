@@ -32,6 +32,25 @@ struct DirectHermesSessionControlClientTests {
         #expect(fixture.calls.filter { $0.operation == .modelOptions }.count == 1)
     }
 
+    @Test func reopeningAllModelsReadsNewCodexModelsFromTheSameChat() async throws {
+        let fixture = try SessionControlWorkspace()
+        fixture.providerID = "openai-codex"
+        fixture.models = ["old-model"]
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        let controls = SessionRuntimeControlModel(
+            sessionID: fixture.appID, agentID: "studio", messaging: fixture.client(now: { time }),
+            now: { Int(time.timeIntervalSince1970) }
+        )
+        await controls.loadModelPickerIfNeeded()
+        #expect(controls.modelProviders.first?.models == ["old-model"])
+
+        fixture.models = ["old-model", "new-account-model"]
+        time.addTimeInterval(60)
+        await controls.loadModelPickerIfNeeded()
+        #expect(controls.modelProviders.first?.models == ["old-model", "new-account-model"])
+        #expect(fixture.calls.filter { $0.operation == .modelOptions }.count == 2)
+    }
+
     @Test func sharedCatalogIsReusedAcrossSessionsWhileRuntimePairIsReadPerSession() async throws {
         let first = try SessionControlWorkspace()
         first.models.append("session-two-model")
@@ -900,11 +919,12 @@ private final class SessionControlWorkspace: WorkspaceOperationPerforming {
         )
     }
 
-    func client(modelCache: DirectHermesModelCatalogCache = DirectHermesModelCatalogCache()) -> DirectHermesSessionControlClient {
+    func client(modelCache: DirectHermesModelCatalogCache = DirectHermesModelCatalogCache(),
+                now: @escaping @MainActor () -> Date = { .now }) -> DirectHermesSessionControlClient {
         DirectHermesSessionControlClient(
             workspace: self, owner: originalOwner, currentOwner: { self.owner },
             resolveSession: { self.resolveAnySession || $0 == self.appID ? self.coordinate : nil },
-            modelCache: modelCache
+            now: now, modelCache: modelCache
         )
     }
 

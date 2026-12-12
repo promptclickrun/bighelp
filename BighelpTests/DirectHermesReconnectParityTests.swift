@@ -109,7 +109,7 @@ struct DirectHermesReconnectParityTests {
         ]), profile: "research"))
         #expect(summary.supportsNativeResume)
         #expect(DirectHermesIdentity.sameSessionSource("desktop", "gui"))
-        #expect(DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
+        #expect(!DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
         #expect(!DirectHermesIdentity.sameSessionSource("desktop", "local"))
         #expect(summary.storedID == "stored-gui-session")
     }

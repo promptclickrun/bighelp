@@ -98,7 +98,7 @@ struct SessionContentRepositoryTests {
         // stored/session identity still fences unrelated desktop chats.
         #expect(DirectHermesIdentity.sameSessionSource("desktop", "gui"))
         #expect(!DirectHermesIdentity.sameSessionSource("desktop", "local"))
-        #expect(DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
+        #expect(!DirectHermesIdentity.sameSessionSource("desktop", "bighelp"))
         #expect(!DirectHermesIdentity.sameSessionSource("other-source", "cli"))
         #expect(DirectHermesIdentity.sameSessionSource("cli", "cli"))
     }

@@ -485,9 +485,9 @@ change in both repos.
   got renamed `Bot Chat (bighelp <id>)` and replaced, context and all, the first time another agent wrote. So the
   first Bot Chat and New Bot Chat's next one come from the plugin's `bot-chat/create` (`native-bot-chat-v1`), which
   has the agent's gateway make it; the socket's `session.create` is only the fallback for older plugins. Hermes v1's
-  canonical socket create uses source `gui` and is listed by Hermes v1 as `desktop`; the app recognizes `bighelp`,
-  `gui` and the v1 listing spelling `desktop` as the same native-create lineage (and retains the older
-  `local`/`cli` Bot Chat transitions) for resume/list visibility (`DirectHermesIdentity.sameSessionSource`).
+  canonical socket create uses source `gui` and is listed by Hermes v1 as `desktop`. The app recognizes that
+  pair while keeping legacy `bighelp` chats distinct from Desktop chats. It retains the older
+  `local`/`cli` Bot Chat transitions for resume/list visibility (`DirectHermesIdentity.sameSessionSource`).
   docs/DIRECT_HERMES_SESSIONS.md ›
   Bot Chats are Hermes' own.
 - **Bot Chats can be hidden in Hermes:** the app's used to be (Hermes' own are visible, and the catalog folds

@@ -146,10 +146,10 @@ another agent sent an agent replaced its Bot Chat.
   plugin makes the next one.
 - **Source label.** Older app socket creates use `bighelp`; Hermes v1 canonical creates use `gui` and can list that
   row as `desktop`, while Hermes' own Bot Chat rows may be `local` (and older CLI rows `cli`). The canonical resume omits a
-  source override so the host's stored source remains authoritative. Native resume/list identity treats the
-  canonical-create spellings `bighelp`, `gui` and `desktop` as one lineage, while retaining the older
-  `local`/`cli` Bot Chat transitions (`DirectHermesIdentity.sameSessionSource`); exact profile/stored/session IDs
-  are still required, and unrelated `desktop` rows do not get folded into the `local`/`cli` lineage.
+  source override so the host's stored source remains authoritative. Native resume/list identity accepts the
+  `gui` to `desktop` transition and retains the older `local`/`cli` Bot Chat transitions.
+  A legacy `bighelp` row stays separate from a `desktop` row. The profile and stored/session IDs must match
+  (`DirectHermesIdentity.sameSessionSource`).
 - **Chats moved aside before this** keep their history. The catalog shows a non-canonical `bighelp` or `local`
   chat titled exactly `Bot Chat (<label> <id>)` as an ordinary chat named like a retired Bot Chat; the host title
   isn't rewritten.

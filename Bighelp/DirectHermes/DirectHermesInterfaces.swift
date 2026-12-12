@@ -433,8 +433,8 @@ enum DirectHermesIdentity {
         // become interchangeable with Bot Chat's local/cli lineage merely
         // because all values are native-looking labels.
         if lhs == "desktop" || rhs == "desktop" {
-            return (lhs == "desktop" && ["gui", DirectHermesReleaseContract.sessionSource].contains(rhs))
-                || (rhs == "desktop" && ["gui", DirectHermesReleaseContract.sessionSource].contains(lhs))
+            return lhs == DirectHermesReleaseContract.canonicalSessionCreationSource
+                || rhs == DirectHermesReleaseContract.canonicalSessionCreationSource
         }
         return Self.interchangeableSources.contains(lhs) && Self.interchangeableSources.contains(rhs)
     }

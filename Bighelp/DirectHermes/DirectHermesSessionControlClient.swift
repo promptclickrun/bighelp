@@ -503,24 +503,54 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         // no login) reports its model but may leave out the provider and reasoning. Its
         // model can still be switched for this chat alone, which is how a person gets out
         // of a provider that can't start; so it counts, with the provider unknown and
-        // reasoning on Auto. A built chat must report all three.
+        // reasoning on Auto. Legacy built chats report all three.
         let response = try await perform(.sessionActivate, payload: [
             "session_id": .string(runtimeID), "omit_messages": .boolean(true)
         ], sessionID: sessionID, coordinate: coordinate, capability: .sessionsRead)
         guard response["session_id"]?.string == runtimeID,
-              response["session_key"]?.string == storedID,
-              response["messages_omitted"]?.boolean == true,
-              response["messages"]?.array?.isEmpty == true,
+              let messages = response["messages"]?.array,
               response["running"]?.boolean != nil,
               let info = response["info"]?.object,
-              info["stored_session_id"]?.string == storedID,
               info["profile_name"]?.string == coordinate.profileID,
               let model = info["model"]?.string else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
+        let canonical = info["desktop_protocol"]?.string == "hermes-gateway-v1"
+        if info["desktop_protocol"] != nil && !canonical {
+            throw WorkspaceClientError.invalidResponse
+        }
+        if canonical {
+            guard response["stored_session_id"]?.string == storedID,
+                  response["authority_epoch"] != nil else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+        } else {
+            guard response["session_key"]?.string == storedID,
+                  response["messages_omitted"]?.boolean == true,
+                  messages.isEmpty,
+                  info["stored_session_id"]?.string == storedID else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+        }
+        try Self.validateActivationEpoch(response)
+        for key in ["session_key", "stored_session_id", "resumed"] {
+            if let value = response[key] {
+                guard value.string == storedID else {
+                    throw WorkspaceClientError.invalidResponse
+                }
+            }
+        }
+        if let omitted = response["messages_omitted"] {
+            guard let omitted = omitted.boolean else { throw WorkspaceClientError.invalidResponse }
+            if omitted { guard messages.isEmpty else { throw WorkspaceClientError.invalidResponse } }
+        }
+        if let infoStored = info["stored_session_id"] {
+            guard infoStored.string == storedID else { throw WorkspaceClientError.invalidResponse }
+        }
         let isBuilt = info["lazy"] == nil || info["lazy"] == .boolean(false)
-        guard let provider = info["provider"]?.string ?? (isBuilt ? nil : ""),
-              let reasoning = info["reasoning_effort"]?.string ?? (isBuilt ? nil : "") else {
+        let missingDefault: String? = canonical || !isBuilt ? "" : nil
+        guard let provider = info["provider"]?.string ?? missingDefault,
+              let reasoning = info["reasoning_effort"]?.string ?? missingDefault else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         try WorkspaceAuthority.validateIdentifier(model, maximumBytes: 256)
@@ -531,6 +561,28 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         let tier = try DirectHermesAdministrationCodec.optionalString(info["service_tier"], maximum: 64)
         return Proof(reasoning: reasoning, model: model, provider: provider,
                      fastMode: tier.map(FastMode.init), isRunning: response["running"]?.boolean == true)
+    }
+
+    /// Canonical Hermes carries an authority epoch at the snapshot top level;
+    /// older gateways omit it. Validate it when present without inventing a
+    /// second epoch field that the legacy wire contract does not define.
+    private static func validateActivationEpoch(_ response: [String: BighelpJSONValue]) throws {
+        if let value = response["authority_epoch"] {
+            guard let epoch = value.integer, epoch >= 0 else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
+
+        if let value = response["replay_epoch"] {
+            guard let epoch = value.string, !epoch.isEmpty, epoch.utf8.count <= 512 else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
+        if let value = response["execution_generation"] {
+            guard let generation = value.integer, generation >= 0 else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
     }
 
     /// The level the chat uses, as Hermes resolves it (`config.get reasoning`). Without a live

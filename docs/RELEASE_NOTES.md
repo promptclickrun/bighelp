@@ -3,6 +3,15 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.100
+
+### Fixed
+
+- **New and reopened chats on Hermes v1:** you can start new chats and reopen saved chats with their message history on Hermes v1 computers. Bighelp keeps your message intent and project folder when a new chat retries, and lists both open and closed chats.
+- **Model list refresh:** the chat model picker refreshes an expired model list from your computer and reads Hermes v1 chat settings.
+- **Live voice follow-ups while busy:** when you ask a follow-up question in Live Voice while the current chat is busy, Bighelp includes the recent spoken exchange so the background request has context.
+- **Mac live voice startup and microphone:** on Mac, Live Voice starts without an audio format error and sends your voice from multi-channel microphones.
+
 ## 2.6.99
 
 - **Chat history:** If a scheduled task sends a reply to your chat, you can still see your original answer when you open the chat again. Board notices that Hermes marks as hidden stay hidden when the app reconnects.

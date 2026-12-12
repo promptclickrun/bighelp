@@ -130,7 +130,7 @@ struct DirectHermesHistoryRow: Equatable, Sendable {
         return result
     }
 
-    private static func displayText(_ value: BighelpJSONValue) throws -> (text: String, unsupported: Bool) {
+    static func displayText(_ value: BighelpJSONValue) throws -> (text: String, unsupported: Bool) {
         switch value {
         case .null: return ("", false)
         case .string(let string):

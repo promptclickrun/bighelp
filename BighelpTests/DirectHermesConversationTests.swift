@@ -3147,7 +3147,7 @@ struct NativeMidSessionTests {
             "session_id": .string("runtime"),
             "stored_session_id": .string("saved"),
             "messages": .array([.object([
-                "role": .string("user"), "text": .string("Hello Hermes"),
+                "role": .string("user"), "content": .string("Hello Hermes"),
                 "row_id": .integer(1), "timestamp": .number(1_797_000_000),
             ])]),
             "message_count": .integer(1),
@@ -3168,7 +3168,9 @@ struct NativeMidSessionTests {
         ]
         let accepted = try client.validatedActivationSnapshot(.object(canonical))
         #expect(accepted["stored_session_id"] == .string("saved"))
-        #expect(accepted["messages"]?.array?.first?.object?["text"] == .string("Hello Hermes"))
+        var projection = client.projection
+        projection.seedHistory(try #require(accepted["messages"]?.array))
+        #expect(projection.items.map(\.content) == [.message("Hello Hermes")])
 
         var foreign = canonical
         foreign["info"] = .object([

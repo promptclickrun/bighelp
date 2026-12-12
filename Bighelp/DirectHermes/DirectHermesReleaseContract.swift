@@ -93,16 +93,17 @@ enum DirectHermesReleaseContract {
     static func resumeParameters(
         profile: String,
         storedID: String,
-        closeOnDisconnect: Bool = false
+        closeOnDisconnect: Bool? = false
     ) -> [String: BighelpJSONValue] {
-        [
+        var result: [String: BighelpJSONValue] = [
             "session_id": .string(storedID),
             "profile": .string(profile),
             "source": .string(sessionSource),
-            "close_on_disconnect": .boolean(closeOnDisconnect),
             "defer_history": .boolean(true),
             "omit_messages": .boolean(true),
         ]
+        if let closeOnDisconnect { result["close_on_disconnect"] = .boolean(closeOnDisconnect) }
+        return result
     }
 
     /// Canonical Hermes 1 resume has a closed parameter set. In particular,
@@ -129,7 +130,7 @@ enum DirectHermesReleaseContract {
     @MainActor static func resume(
         profile: String,
         storedID: String,
-        closeOnDisconnect: Bool = false,
+        closeOnDisconnect: Bool? = false,
         request: @MainActor ([String: BighelpJSONValue]) async throws -> BighelpJSONValue
     ) async throws -> BighelpJSONValue {
         do {

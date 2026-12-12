@@ -1785,6 +1785,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let value = try await DirectHermesReleaseContract.resume(
             profile: profileID,
             storedID: storedID,
+            closeOnDisconnect: nil,
             request: { parameters in
                 let receipt = try await performReceipt(.sessionResume, parameters)
                 epoch = receipt.epoch

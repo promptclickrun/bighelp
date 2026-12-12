@@ -1043,7 +1043,7 @@ struct DirectHermesSessionCatalogClientTests {
 
         #expect(createAttempts == 3)
         #expect(created.remoteStoredID == "canonical-stored")
-        #expect(created.sessionRuntime?.model == "selected-model")
+        #expect(created.sessionRuntime == nil, "A lazy session has no running agent to report yet")
         #expect(client.folder(for: created.id) == "/approved/worktree")
     }
 
@@ -2140,7 +2140,7 @@ struct DirectHermesSessionCatalogClientTests {
                 resumeAttempts += 1
                 if resumeAttempts == 1 {
                     #expect(payload["source"] == .string("bighelp"))
-                    #expect(payload["close_on_disconnect"] == .boolean(false))
+                    #expect(payload["close_on_disconnect"] == nil)
                     throw WorkspaceClientError.rejected(code: "invalid_params")
                 }
                 #expect(payload["source"] == nil)

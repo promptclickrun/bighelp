@@ -28,6 +28,12 @@ message projections. Missing or rejected known canonical identity never creates
 a replacement. An empty successful exact-title registry lookup returns
 `notCreated`; this is not automatic creation permission.
 
+Hermes v1 keeps a separate replay ring for each session. A reconnect reads
+`session.events.since` on the bound runtime, obtains its epoch, activates the chat,
+and sends that epoch on the replay after activation. The dashboard can return a full
+resume snapshot on activation. The app checks its durable ID and reads message bodies
+from `content`. Legacy history rows use `text`.
+
 Native lazy activation can omit the profile echo. The client accepts that only
 for a previously verified exact live/durable pair, or after independently
 checking the returned durable ID through profile-scoped REST metadata.
@@ -139,7 +145,7 @@ another agent sent an agent replaced its Bot Chat.
 - **New Bot Chat** stays: the open Bot Chat is renamed `Bot Chat · <date>` first, which frees the title, and the
   plugin makes the next one.
 - **Source label.** Older app socket creates use `bighelp`; Hermes v1 canonical creates use `gui` and can list that
-  row as `desktop`, while Hermes' own Bot Chat rows may be `local` (and older CLI rows `cli`). Resume omits a
+  row as `desktop`, while Hermes' own Bot Chat rows may be `local` (and older CLI rows `cli`). The canonical resume omits a
   source override so the host's stored source remains authoritative. Native resume/list identity treats the
   canonical-create spellings `bighelp`, `gui` and `desktop` as one lineage, while retaining the older
   `local`/`cli` Bot Chat transitions (`DirectHermesIdentity.sameSessionSource`); exact profile/stored/session IDs

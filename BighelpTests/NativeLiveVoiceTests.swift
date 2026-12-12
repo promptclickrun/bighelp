@@ -46,6 +46,75 @@ struct NativeLiveVoiceTests {
         _ = try await voice.perform("voice.live.close", fields: ["voiceId": .string("voice-one")])
     }
 
+    @Test func busyVoiceRequestsCarryBoundedCallContextAndKeepActionsOnBackgroundRoute() async throws {
+        var normal: [String] = []
+        var contexts: [String?] = []
+        let voice = NativeLiveVoiceSession(
+            owner: .init(hostID: "native", authorizationID: "auth", agentID: "default", sessionID: "stored"),
+            operation: { operation, payload in
+                switch operation {
+                case .nativeVoiceOffer: return ["voiceId": payload["voiceId"]!, "sdp": .string(NativeVoicePeer.sdp)]
+                case .nativeVoicePoll: return ["voiceId": payload["voiceId"]!, "events": .array([]), "next": payload["after"]!, "closed": .boolean(false)]
+                case .nativeVoiceResult: return ["appended": .boolean(true)]
+                case .nativeVoiceClose: return ["closed": .boolean(true)]
+                default: throw LiveVoiceControlError.unavailable
+                }
+            }, isCurrent: { true }, submit: { text, context in
+                normal.append(text)
+                contexts.append(context)
+                return "Cedar House"
+            })
+        let model = voice.makeModel(agentName: "Hermes")
+        defer { model.end() }
+        _ = try await voice.perform("voice.live.offer", fields: ["voiceId": .string("voice-one")])
+
+        // A normal delegation carries the bounded call-local conversation to the
+        // busy, action-capable route regardless of language or phrasing. The
+        // assistant chunks are included and merged into one labelled history
+        // line, so they cannot become a fresh instruction.
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("user"),
+                            "text": .string("The sample project is called Cedar House.")],
+                           voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("assistant"),
+                            "text": .string("Я могу")], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("assistant"),
+                            "text": .string(" помочь.")], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("user"),
+                            "text": .string("Как назывался проект?")], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("delegation"), "id": .string("question"),
+                            "text": .string("Как назывался проект?")], voiceID: "voice-one")
+        for _ in 0..<100 where normal.count < 1 { await Task.yield() }
+        #expect(normal == ["Как назывался проект?"])
+        let context = try #require(contexts.first.flatMap { $0 })
+        #expect(context.contains("Person: The sample project is called Cedar House."))
+        #expect(context.contains("Assistant: Я могу помочь."))
+        #expect(!context.contains("[New request from the person]"))
+
+        // A normal delegation remains action-capable, even in the same call.
+        voice.receiveEvent(["kind": .string("delegation"), "id": .string("action"),
+                            "text": .string("Rename the project")], voiceID: "voice-one")
+        for _ in 0..<100 where normal.count < 2 { await Task.yield() }
+        #expect(normal.contains("Rename the project"))
+
+        // The API-key provider's context-required event is a transport shape,
+        // not a read-only marker. It keeps the action-capable route too.
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("user"),
+                            "text": .string("Open"), "end_ms": .integer(10)], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("user"),
+                            "text": .string(" the project"), "end_ms": .integer(20)], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("transcript_delta"), "role": .string("user"),
+                            "text": .string("Future request"), "end_ms": .integer(30)], voiceID: "voice-one")
+        voice.receiveEvent(["kind": .string("delegation_context_required"), "id": .string("context-action"),
+                            "offset_ms": .integer(20)], voiceID: "voice-one")
+        for _ in 0..<100 where normal.count < 3 { await Task.yield() }
+        #expect(normal.last == "Open the project")
+        let reconstructedContext = try #require(contexts.last.flatMap { $0 })
+        #expect(reconstructedContext.contains("Person: The sample project is called Cedar House."))
+        #expect(reconstructedContext.contains("Person: Как назывался проект?"))
+        #expect(!reconstructedContext.contains("Future request"))
+        _ = try await voice.perform("voice.live.close", fields: ["voiceId": .string("voice-one")])
+    }
+
     @Test func closingMediaDoesNotCancelSubmittedNativeWorkOrSendItsResultToAnotherCall() async throws {
         let fixture = VoiceFixture()
         let voice = fixture.makeSession()
@@ -87,7 +156,7 @@ struct NativeLiveVoiceTests {
                 guard voiceID == "voice-one" else { return nil }
                 return { preparedCloseCount += 1 }
             },
-            submit: { _ in "" }
+            submit: { _, _ in "" }
         )
         let model = voice.makeModel(agentName: "Hermes")
         _ = try await voice.perform("voice.live.offer", fields: ["voiceId": .string("voice-one")])
@@ -119,7 +188,7 @@ struct NativeLiveVoiceTests {
                 }
             },
             isCurrent: { ownerState.isCurrent },
-            submit: { _ in "" }
+            submit: { _, _ in "" }
         )
         let model = voice.makeModel(agentName: "Hermes")
         _ = try await voice.perform("voice.live.offer", fields: ["voiceId": .string("voice-one")])
@@ -165,7 +234,7 @@ struct NativeLiveVoiceTests {
                         return ["appended": .boolean(true)]
                     default: throw LiveVoiceControlError.unavailable
                     }
-                }, isCurrent: { true }, submit: { text in
+                }, isCurrent: { true }, submit: { text, _ in
                     self.submitted.append(text)
                     let result = await withCheckedContinuation { self.replies[text] = $0 }
                     self.submitWasCancelled = Task.isCancelled
@@ -279,7 +348,7 @@ struct NativeLiveVoiceTests {
                 case .nativeVoiceClose: return ["closed": .boolean(true)]
                 default: throw LiveVoiceControlError.unavailable
                 }
-            }, isCurrent: { true }, submit: { text in
+            }, isCurrent: { true }, submit: { text, _ in
                 log.submitted.append(text)
                 return "Moved 42 files into 5 folders."
             })
@@ -327,7 +396,7 @@ struct NativeLiveVoiceTests {
                 case .nativeVoiceClose: return ["closed": .boolean(true)]
                 default: throw LiveVoiceControlError.unavailable
                 }
-            }, isCurrent: { true }, submit: { _ in throw WorkspaceClientError.outcomeUnknown })
+            }, isCurrent: { true }, submit: { _, _ in throw WorkspaceClientError.outcomeUnknown })
         let peer = LocalPeer()
         let model = voice.makeModel(agentName: "Juniper", makeLocalPeer: { peer })
         defer { model.end() }
@@ -417,7 +486,7 @@ struct NativeLiveVoiceTests {
                 case .nativeVoiceClose: return ["closed": .boolean(true)]
                 default: throw LiveVoiceControlError.unavailable
                 }
-            }, isCurrent: { true }, submit: { _ in "" })
+            }, isCurrent: { true }, submit: { _, _ in "" })
         let peer = ReportingPeer()
         let model = voice.makeModel(agentName: "Juniper", makeLocalPeer: { peer })
         model.configure(provider: .gemini, voice: "Kore")
@@ -446,7 +515,7 @@ struct NativeLiveVoiceTests {
                 case .nativeVoiceClose: return ["closed": .boolean(true)]
                 default: throw LiveVoiceControlError.unavailable
                 }
-            }, isCurrent: { true }, submit: { text in
+            }, isCurrent: { true }, submit: { text, _ in
                 order.steps.append("submit: " + text)
                 return "Tomorrow is clear."
             }, spoken: journal)

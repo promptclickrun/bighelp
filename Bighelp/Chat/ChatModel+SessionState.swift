@@ -124,10 +124,10 @@ extension ChatModel {
     /// Live voice's work, side by side: a turn in this chat when it's free, else a Hermes
     /// background task beside the running turn, so a new request never waits for the last
     /// one. Returns the answer for the call.
-    func runNativeVoiceRequest(_ message: String) async throws -> String {
+    func runNativeVoiceRequest(_ message: String, voiceContext: String? = nil) async throws -> String {
         guard !referenceOwnerRetired, !isBotMode else { throw ChatQueuedSubmissionError.busy }
         if let native = nativeConversationClient, isSending || native.sessionActionsAreRunning {
-            return try await native.runBackgroundTask(message)
+            return try await native.runBackgroundTask(message, voiceContext: voiceContext)
         }
         let response = try await sendNativeVoiceMessage(message)
         return response.items.compactMap { item -> String? in

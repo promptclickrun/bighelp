@@ -5,14 +5,15 @@ extension DirectHermesConversationClient {
     /// Runs `text` as a Hermes background task for this chat (`prompt.background`) beside its
     /// running turn, and returns the task's answer. Live voice uses it while the chat is busy,
     /// so a new request never waits for the one before it.
-    func runBackgroundTask(_ text: String) async throws -> String {
+    func runBackgroundTask(_ text: String, voiceContext: String? = nil) async throws -> String {
+        let prompt = Self.liveVoiceBackgroundPrompt(request: text, context: voiceContext)
         // A chat catching up can't take it yet; it waits, as a turn does.
         if let admission = rpc as? any DirectHermesAdmissionPreparing {
             try await admission.prepareForAdmission()
         }
         try await awaitHydrationIfNeeded()
         let owner = generation
-        let receipt = try await sessionActions.startBackgroundTask(text)
+        let receipt = try await sessionActions.startBackgroundTask(prompt)
         guard connected, generation == owner else { throw DirectHermesError.notConnected }
         let answer: String
         if let done = sideTaskResults.first(where: {
@@ -20,11 +21,23 @@ extension DirectHermesConversationClient {
         }) {
             answer = done.text
         } else {
-            answer = try await withCheckedThrowingContinuation { backgroundTaskWaiters[receipt.taskID] = $0 }
+            answer = try await withCheckedThrowingContinuation { continuation in
+                backgroundTaskWaiters[receipt.taskID] = continuation
+            }
         }
         // Hermes reports a side agent that threw as its text.
         if answer.hasPrefix("error: ") { throw DirectHermesError.invalidResponse }
         return answer
+    }
+
+    private static func liveVoiceBackgroundPrompt(request: String, context: String?) -> String {
+        guard let context, !context.isEmpty else { return request }
+        return """
+        \(context)
+        [New request from the person]
+        \(request)
+        [End new request]
+        """
     }
 
     func settleBackgroundTaskWaiters() {

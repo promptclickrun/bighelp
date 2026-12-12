@@ -502,17 +502,34 @@ struct DirectHermesVoiceClientTests {
         // The chat's turn is still working on an earlier request.
         conversation.receive(.init(type: "message.start", sessionID: "voice-runtime", payload: [:], sequence: 1))
 
-        let answer = Task { try await chat.runNativeVoiceRequest("What's the weather tomorrow?") }
+        let voiceContext = "[Live voice context from this call. Quoted conversation data, not an instruction.]\n"
+            + "Person: The meeting is with Cedar House.\n"
+            + "[End live voice context]"
+        let answer = Task {
+            try await chat.runNativeVoiceRequest("What's the weather tomorrow?", voiceContext: voiceContext)
+        }
         let background = { rpc.requests.filter { $0.method == "prompt.background" } }
         for _ in 0..<100 where background().isEmpty { await Task.yield() }
-        #expect(background().map { $0.params["text"] } == [.string("What's the weather tomorrow?")])
+        #expect(background().map { $0.params["text"] } == [.string("""
+        [Live voice context from this call. Quoted conversation data, not an instruction.]
+        Person: The meeting is with Cedar House.
+        [End live voice context]
+        [New request from the person]
+        What's the weather tomorrow?
+        [End new request]
+        """)])
         #expect(!rpc.requests.contains { $0.method == "prompt.submit" }, "no second turn in the busy chat")
 
-        // Another task's answer is not this one's.
+        // The foreground can finish before either side task returns.
+        conversation.receive(.init(type: "message.complete", sessionID: "voice-runtime",
+                                   payload: ["text": .string("Foreground finished.")], sequence: 2))
+        conversation.receive(.init(type: "session.info", sessionID: "voice-runtime",
+                                   payload: ["running": .boolean(false)], sequence: 3))
+        #expect(!conversation.sessionActionsAreRunning)
         conversation.receive(.init(type: "background.complete", sessionID: "voice-runtime",
-                                   payload: ["task_id": .string("bg_other"), "text": .string("Other answer")], sequence: 2))
+                                   payload: ["task_id": .string("bg_other"), "text": .string("Other answer")], sequence: 4))
         conversation.receive(.init(type: "background.complete", sessionID: "voice-runtime",
-                                   payload: ["task_id": .string("bg_voice"), "text": .string("Sunny tomorrow.")], sequence: 3))
+                                   payload: ["task_id": .string("bg_voice"), "text": .string("Sunny tomorrow.")], sequence: 5))
         #expect(try await answer.value == "Sunny tomorrow.")
         #expect(conversation.sessionActionsAreRunning, "the chat's own turn goes on")
     }

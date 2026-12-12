@@ -1737,7 +1737,7 @@ struct DirectHermesConversationTests {
                 case .nativeVoiceClose: return ["closed": .boolean(true)]
                 default: throw LiveVoiceControlError.unavailable
                 }
-            }, isCurrent: { true }, submit: { text in
+            }, isCurrent: { true }, submit: { text, _ in
                 let reply = try await chat.sendNativeVoiceMessage(text)
                 return reply.items.compactMap { item in
                     if item.role == .assistant, case .message(let text) = item.content { return text }

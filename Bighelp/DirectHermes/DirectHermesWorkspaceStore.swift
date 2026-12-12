@@ -551,20 +551,54 @@ final class DirectHermesWorkspaceStore {
         defer { if request == catalogGeneration { isLoadingSessions = false } }
         do {
             var params: [String: BighelpJSONValue] = ["profile": .string(profile), "limit": .integer(200)]
-            var result = try await client.request("session.list", params: params)
+            let liveResult = try await client.request("session.list", params: params)
+            guard let liveValues = liveResult.object?["sessions"]?.array else {
+                throw DirectHermesError.invalidResponse
+            }
+            var storedValues: [BighelpJSONValue] = []
             // The v1 default is the live runtime inventory. Saved chats live in the stored list.
-            if result.object?["scope"]?.string == "live" {
+            if liveResult.object?["scope"]?.string == "live" {
                 guard owner == generation, request == catalogGeneration, profile == selectedProfile else { return }
                 params["scope"] = .string("stored")
-                result = try await client.request("session.list", params: params)
+                // A session that is still live on Hermes is intentionally absent from the
+                // stored picker, even after this app disconnects. Keep the live rows and
+                // merge the closed/history rows instead of replacing the inventory with
+                // the stored response.
+                let storedResult = try await client.request("session.list", params: params)
+                guard let rows = storedResult.object?["sessions"]?.array else {
+                    throw DirectHermesError.invalidResponse
+                }
+                storedValues = rows
             }
             guard owner == generation, request == catalogGeneration, profile == selectedProfile else { return }
-            guard let values = result.object?["sessions"]?.array else { throw DirectHermesError.invalidResponse }
-            sessions = values.compactMap { DirectHermesSessionSummary($0, profile: profile) }
+            sessions = Self.mergedSessionSummaries(live: liveValues, stored: storedValues, profile: profile)
         } catch {
             guard owner == generation, request == catalogGeneration else { return }
             status = DirectHermesConversationClient.safeMessage(error)
         }
+    }
+
+    /// Hermes v1's live inventory and stored picker are intentionally disjoint:
+    /// an open runtime can remain live while absent from stored history. Keep
+    /// both sets, using the stored row's durable identity/title when a row is
+    /// present in both responses.
+    static func mergedSessionSummaries(live: [BighelpJSONValue], stored: [BighelpJSONValue], profile: String)
+        -> [DirectHermesSessionSummary] {
+        var merged = live.compactMap { DirectHermesSessionSummary($0, profile: profile) }
+        var positions: [String: Int] = [:]
+        for (index, summary) in merged.enumerated() {
+            positions[summary.storedID] = index
+        }
+        for summary in stored.compactMap({ DirectHermesSessionSummary($0, profile: profile) }) {
+            let key = summary.storedID
+            if let index = positions[key] {
+                merged[index] = summary
+            } else {
+                positions[key] = merged.count
+                merged.append(summary)
+            }
+        }
+        return merged
     }
 
     func newChat() async { await open(nil) }

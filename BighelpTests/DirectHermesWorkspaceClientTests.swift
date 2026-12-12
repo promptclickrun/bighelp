@@ -151,6 +151,25 @@ struct DirectHermesWorkspaceClientTests {
         }
     }
 
+    @Test func liveAndStoredSessionInventoriesMergeWithoutDroppingOpenChats() throws {
+        let live: [BighelpJSONValue] = [
+            .object(["id": .string("open-chat"), "title": .string("Live title"), "source": .string("gui")]),
+            .object(["id": .string("live-only"), "title": .string("Still running"), "source": .string("gui")]),
+        ]
+        let stored: [BighelpJSONValue] = [
+            // Stored rows carry the durable picker metadata and win for a duplicate.
+            .object(["id": .string("open-chat"), "resolved_id": .string("open-chat"),
+                     "title": .string("Stored title"), "source": .string("gui")]),
+            .object(["id": .string("closed-chat"), "resolved_id": .string("closed-chat"),
+                     "title": .string("Closed title"), "source": .string("gui")]),
+        ]
+
+        let summaries = DirectHermesWorkspaceStore.mergedSessionSummaries(
+            live: live, stored: stored, profile: "studio")
+        #expect(summaries.map(\.storedID) == ["open-chat", "live-only", "closed-chat"])
+        #expect(summaries.first(where: { $0.storedID == "open-chat" })?.title == "Stored title")
+    }
+
     @Test func nativeGroupsNeverReceiveClientPersonOrLinkMetadata() throws {
         let payload: [String: BighelpJSONValue] = [
             "room_id": .string("room"), "event_id": .string("event"),

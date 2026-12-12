@@ -26,6 +26,7 @@ final class DirectHermesLiveTests: XCTestCase {
         let chat = try XCTUnwrap(first.selectedChat, first.status)
         let question = "Reply with exactly BIGHELP_FOLLOWUP_1_OK."
         _ = try await sendForVoiceWithTimeout(chat.client, message: question)
+        try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_FOLLOWUP_1_OK")
         await first.suspend()
 
         let second = try await connect("second")
@@ -459,7 +460,12 @@ final class DirectHermesLiveTests: XCTestCase {
                     await model.send()
                 }
                 let deadline = ContinuousClock.now.advanced(by: .seconds(90))
-                while !finished && ContinuousClock.now < deadline {
+                while ContinuousClock.now < deadline {
+                    let hasReply = model.items.contains { item in
+                        guard item.role == .assistant, case .message(let text) = item.content else { return false }
+                        return text.contains(marker)
+                    }
+                    if finished && hasReply && !model.isSending && !client.projection.running { break }
                     try await Task.sleep(for: .milliseconds(50))
                 }
                 let hasReply = model.items.contains { item in
@@ -482,7 +488,7 @@ final class DirectHermesLiveTests: XCTestCase {
                 // Exercise the cold app path separately from the warm client above:
                 // the fresh runtime must discover the stored row, prepare it through
                 // ShellFeatureStore, and hydrate the same transcript through catalog.
-                await runtime.suspend()
+                runtime.suspend()
                 let coldRuntime = try NativeWorkspaceRuntime(
                     connections: connections,
                     authority: owner.authority,
@@ -510,7 +516,16 @@ final class DirectHermesLiveTests: XCTestCase {
                 guard case .chat(let coldModel)? = coldRuntime.features.preparedModel(for: coldRoute) else {
                     throw DirectHermesError.invalidResponse
                 }
-                reopenedRuntimeID = coldModel.nativeConversationClient?.runtimeID
+                let coldClient = try XCTUnwrap(coldModel.nativeConversationClient)
+                let readinessDeadline = ContinuousClock.now.advanced(by: .seconds(90))
+                while (!coldClient.isReadyForSubmission || coldModel.isHydratingHistory)
+                        && ContinuousClock.now < readinessDeadline {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                XCTAssertTrue(coldClient.isReadyForSubmission)
+                XCTAssertFalse(coldModel.isHydratingHistory)
+                XCTAssertFalse(coldClient.projection.running)
+                reopenedRuntimeID = coldClient.runtimeID
                 for turn in 1...2 {
                     let marker = "BIGHELP_FOLLOWUP_\(turn)_OK"
                     XCTAssertTrue(coldModel.items.contains {
@@ -924,6 +939,25 @@ final class DirectHermesLiveTests: XCTestCase {
         }.joined(separator: "\n")
         XCTAssertTrue(secondText.contains(secondToken))
         XCTAssertTrue(conversation.journal.unresolved.isEmpty)
+    }
+
+    @MainActor
+    private func waitForNativeReply(
+        _ model: ChatModel,
+        client: DirectHermesConversationClient,
+        marker: String,
+        timeout: Duration = .seconds(90)
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            let hasReply = model.items.contains { item in
+                guard item.role == .assistant, case .message(let text) = item.content else { return false }
+                return text.contains(marker)
+            }
+            if hasReply && !model.isSending && !client.projection.running { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw DirectHermesError.timedOut(outcomeUnknown: true)
     }
 
     @MainActor

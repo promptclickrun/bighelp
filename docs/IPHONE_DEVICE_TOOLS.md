@@ -85,8 +85,9 @@ active chat or from model-provided arguments.
 
 The phone opens the channel with its own device ID (`loopdy.native-device-tools.device-id`, a UUID kept
 on the device), the host ID and authorization epoch of its scope (`DeviceToolScope`), the agent and the
-chat's session ID. The plugin copies them into every request, and checks that each result names the same
-ones.
+chat's session ID. It uses the stored Hermes session ID when known; the session catalog publishes a
+coordinate change even when the phone previously looked before the chat was bound. The plugin copies
+these coordinates into every request, and checks that each result names the same ones.
 
 Every agent on the host has the phone tools when the plugin lists
 `native-device-tools-agents-v1` (plugin 3.30.0): Hermes loads a separate copy of the

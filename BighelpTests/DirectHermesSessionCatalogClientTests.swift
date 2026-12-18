@@ -992,7 +992,8 @@ struct DirectHermesSessionCatalogClientTests {
         #expect(created.remoteStoredID == "coding")
     }
 
-    @Test func v1CreateFallbackSendsCanonicalRequestAndBindsCanonicalIdentity() async throws {
+    @Test(arguments: [false, true])
+    func v1CreateFallbackSendsCanonicalRequestAndBindsCanonicalIdentity(echoesSource: Bool) async throws {
         let workspace = try SessionWorkspaceStub()
         let creationID = UUID()
         var createAttempts = 0
@@ -1024,12 +1025,13 @@ struct DirectHermesSessionCatalogClientTests {
                 #expect(payload["cwd"] == .string("/approved/worktree"))
                 #expect(payload["cwd_explicit"] == .boolean(true))
                 var response = Self.created(stored: "canonical-stored", cwd: "/approved/worktree")
-                response["info"] = .object([
+                var info: [String: BighelpJSONValue] = [
                     "profile_name": .string("alpha"), "model": .string("selected-model"),
-                    "source": .string("gui"), "cwd": .string("/approved/worktree"),
-                    "service_tier": .string("normal"), "reasoning_effort": .string("high"),
-                    "lazy": .boolean(true),
-                ])
+                    "cwd": .string("/approved/worktree"), "service_tier": .string("normal"),
+                    "reasoning_effort": .string("high"), "lazy": .boolean(true),
+                ]
+                if echoesSource { info["source"] = .string("gui") }
+                response["info"] = .object(info)
                 return response
             default: throw WorkspaceClientError.invalidRequest
             }
@@ -1043,6 +1045,7 @@ struct DirectHermesSessionCatalogClientTests {
 
         #expect(createAttempts == 3)
         #expect(created.remoteStoredID == "canonical-stored")
+        #expect(created.remoteSource == "gui")
         #expect(created.sessionRuntime == nil, "A lazy session has no running agent to report yet")
         #expect(client.folder(for: created.id) == "/approved/worktree")
     }

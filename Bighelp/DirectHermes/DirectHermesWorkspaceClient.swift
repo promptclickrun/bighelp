@@ -352,8 +352,13 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return try rpc(operation, payload, allowed: ["session_id", "profile", "text", "queued", "images"],
                            required: ["session_id", "text"])
         case .sessionInterrupt:
-            return try rpc(operation, payload, allowed: ["session_id", "profile"], required: ["session_id"])
-        case .sessionSteer, .sessionQueue:
+            // Hermes v1 names the running turn (`execution_generation`); older hosts take neither.
+            return try rpc(operation, payload, allowed: ["session_id", "profile", "execution_generation"],
+                           required: ["session_id"])
+        case .sessionSteer:
+            return try rpc(operation, payload, allowed: ["session_id", "profile", "text", "execution_generation"],
+                           required: ["session_id", "text"])
+        case .sessionQueue:
             return try rpc(operation, payload, allowed: ["session_id", "profile", "text"], required: ["session_id", "text"])
         case .slashExecute:
             return try rpc(operation, payload, allowed: ["session_id", "profile", "command"], required: ["session_id", "command"])

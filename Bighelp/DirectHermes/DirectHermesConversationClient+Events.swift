@@ -72,6 +72,7 @@ extension DirectHermesConversationClient {
             receiveSavedSessionReaction(event)
             return
         }
+        noteExecutionGeneration(event.parameters["execution_generation"] ?? event.payload["execution_generation"])
         if isHydrating {
             guard heldEvents.count < 16_384 else {
                 heldEventsOverflowed = true

@@ -472,7 +472,7 @@ extension ChatModel {
             let connected = await waitForConnection(until: { !lacksSocket })
             isStopping = false
             guard connected else {
-                failureMessage = "The active turn could not be stopped. Try again."
+                failureMessage = ChatStopFailure.connectionLost
                 return
             }
             guard isSending else { return }
@@ -501,7 +501,7 @@ extension ChatModel {
             flushPersistence()
         } catch {
             guard isCurrentOwner(stoppingGeneration) else { return }
-            failureMessage = "The active turn could not be stopped. Try again."
+            failureMessage = ChatStopFailure.message(for: error)
         }
         isStopping = false
     }
@@ -1031,5 +1031,28 @@ extension ChatModel {
         if !continuation.hasAttachments, draft == continuation.message { draft = "" }
         if let id = continuation.submissionID { nativeConversationClient?.markReviewed(id) }
         persistSession()
+    }
+}
+
+/// The line a chat shows when Stop doesn't go through: Hermes refusing it, a connection that
+/// dropped and an answer Bighelp can't read each say so (#1135).
+enum ChatStopFailure {
+    static let connectionLost = "Stop didn't reach the computer: the connection dropped. Try again."
+
+    static func message(for error: any Error) -> String {
+        if let refusal = HermesRefusalMessage.refusal(in: error) {
+            return refusal.text.map { "Hermes refused to stop this turn (\($0)). Try again." }
+                ?? "Hermes refused to stop this turn. Try again."
+        }
+        switch error as? DirectHermesError {
+        case .disconnected, .notConnected, .connectionFailed, .serverUnavailable:
+            return connectionLost
+        case .timedOut:
+            return "The computer didn't answer Stop in time. Try again."
+        case .invalidResponse:
+            return "The computer answered Stop in a way Bighelp doesn't recognize. Try again."
+        default:
+            return "The active turn could not be stopped. Try again."
+        }
     }
 }

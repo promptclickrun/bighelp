@@ -1115,6 +1115,7 @@
 		82F461AF302E8D234787563A /* draft-save-v2.json in Resources */ = {isa = PBXBuildFile; fileRef = 1624858B5C804FDF5F7B1483 /* draft-save-v2.json */; };
 		83290EF0564275CC106CA573 /* ChatToolFoldersUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DFD40C7EF8353F3B2682B44 /* ChatToolFoldersUITests.swift */; };
 		832ED0A301E95E2C9649C759 /* WorkflowTriggerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F90DFFB9822D36299A5AB83 /* WorkflowTriggerSheet.swift */; };
+		835C790AE18C74B0F73D659B /* DirectHermesTurnControlTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F827FCF0C18933D4DB075DF /* DirectHermesTurnControlTests.swift */; };
 		8369F0E1E52908E735D09E5E /* CuratorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C255F7B0D992B474BEDB01EF /* CuratorView.swift */; };
 		8372672BD6FE98E203AC89DA /* BighelpActivityDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CF32CA404AC85688FA54FCF /* BighelpActivityDetail.swift */; };
 		83A60225FD79E9EEC947A379 /* BighelpNotificationIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44A6C6E3CF44927895F2574B /* BighelpNotificationIdentity.swift */; };
@@ -3633,6 +3634,7 @@
 		9F459BB26EC4023A79F7139E /* SpacesWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpacesWire.swift; sourceTree = "<group>"; };
 		9F6A78A03D128C51B25B5CC3 /* BighelpAppSpaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpAppSpaces.swift; sourceTree = "<group>"; };
 		9F825A925559FC87FEB69271 /* HTMLAppsHostUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLAppsHostUITests.swift; sourceTree = "<group>"; };
+		9F827FCF0C18933D4DB075DF /* DirectHermesTurnControlTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectHermesTurnControlTests.swift; sourceTree = "<group>"; };
 		9FBA20053C60D44A1CEB6548 /* DirectHermesContextBreakdownTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectHermesContextBreakdownTests.swift; sourceTree = "<group>"; };
 		9FF39AD2FBAF5A4641ED21C2 /* ThinkingLookHeavyweight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThinkingLookHeavyweight.swift; sourceTree = "<group>"; };
 		A0003AA20865E5C603817C0C /* ScheduledTasksStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTasksStoreTests.swift; sourceTree = "<group>"; };
@@ -5922,6 +5924,7 @@
 				37B2EB49CB9A23116469C17F /* DirectHermesSessionControlClientTests.swift */,
 				B4F6DC920A857FEE48A139A6 /* DirectHermesSignInRenewalTests.swift */,
 				95D917C06BD57494A90A5534 /* DirectHermesTransferBudgetTests.swift */,
+				9F827FCF0C18933D4DB075DF /* DirectHermesTurnControlTests.swift */,
 				156C32372A4D91EB1456BAB2 /* DirectHermesVoiceClientTests.swift */,
 				A004480D232CF549915BBCB7 /* DirectHermesVoiceMediaTests.swift */,
 				FBF01F4ECD3990C4129E19B9 /* DirectHermesWikiClientTests.swift */,
@@ -9746,6 +9749,7 @@
 				0295E1C420530DDEC8B25050 /* DirectHermesSessionControlClientTests.swift in Sources */,
 				370B8298AD07F8E455C8376B /* DirectHermesSignInRenewalTests.swift in Sources */,
 				097D67F2E01BD2916CF4A97E /* DirectHermesTransferBudgetTests.swift in Sources */,
+				835C790AE18C74B0F73D659B /* DirectHermesTurnControlTests.swift in Sources */,
 				F1562FA78D50387FF05BA312 /* DirectHermesVoiceClientTests.swift in Sources */,
 				11147F16C9BD7E368352F905 /* DirectHermesVoiceMediaTests.swift in Sources */,
 				5FD498E823ABD9959D3BC275 /* DirectHermesWikiClientTests.swift in Sources */,

@@ -72,6 +72,8 @@ extension DirectHermesConversationClient {
             receiveSavedSessionReaction(event)
             return
         }
+        // On the envelope only: an older host's group task payloads carry a field of that name too.
+        noteExecutionGeneration(event.parameters["execution_generation"])
         if isHydrating {
             guard heldEvents.count < 16_384 else {
                 heldEventsOverflowed = true

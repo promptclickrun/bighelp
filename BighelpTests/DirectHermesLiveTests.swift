@@ -40,6 +40,82 @@ final class DirectHermesLiveTests: XCTestCase {
         XCTAssertTrue(restored.model.items.contains { $0.role == .assistant && $0.content == .message("BIGHELP_FOLLOWUP_1_OK") })
     }
 
+    /// #1133 and #1135 on a stock Hermes v1 gateway. Its fixture model must answer a message
+    /// with SLOW_TURN by calling a read-only tool again and again, so the turn runs long enough.
+    @MainActor
+    func testSteerAndStopARunningTurnAgainstIsolatedGateway() async throws {
+        guard let address = ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY"],
+              URL(string: address)?.host == "127.0.0.1",
+              ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY_SLOW_TURNS"] == "1" else {
+            throw XCTSkip("Requires a disposable loopback Hermes gateway whose fixture model runs slow turns")
+        }
+        let vault = DirectHermesKeychainVault(service: "app.loopdy.gateway-test." + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? vault.delete(); try? FileManager.default.removeItem(at: root) }
+        let store = DirectHermesWorkspaceStore(vault: vault, drafts: .init(root: root))
+        await store.connect(address: address, auth: .dashboard, allowPrivateHTTP: true)
+        XCTAssertTrue(store.isConnected, store.status)
+        store.selectedProfile = "default"
+        defer { store.suspendForPresentationExit() }
+        await store.newChat()
+        let chat = try XCTUnwrap(store.selectedChat, store.status)
+        let model = chat.model, client = chat.client
+
+        // #1135: Stop alone ends the turn, and no more tool calls follow.
+        model.draft = "SLOW_TURN Look through the list, one item at a time."
+        var send = Task { @MainActor in await model.send() }
+        try await waitUntil("the turn runs on Hermes") { client.projection.running && client.executionGeneration != nil }
+        try await Task.sleep(for: .seconds(2))
+        var stopped = ContinuousClock.now
+        await model.stop()
+        XCTAssertNil(model.failureMessage, "Stop: \(model.failureMessage ?? "")")
+        try await waitUntil("the stopped turn ends", seconds: 5) { !client.projection.running && !model.isSending }
+        print("STOP_TURN_ENDED_AFTER \(stopped.duration(to: .now))")
+        await send.value
+        let stoppedGeneration = try XCTUnwrap(client.executionGeneration)
+
+        // #1133: a message sent while the turn runs steers it.
+        model.draft = "SLOW_TURN Look through the list again."
+        send = Task { @MainActor in await model.send() }
+        try await waitUntil("the next turn runs on Hermes") {
+            client.projection.running && (client.executionGeneration ?? 0) > stoppedGeneration
+        }
+        let firstGeneration = try XCTUnwrap(client.executionGeneration)
+        model.draft = "Also check the second store."
+        await model.sendMidSession(using: .steer)
+        XCTAssertNil(model.failureMessage, "Steer: \(model.failureMessage ?? "")")
+        XCTAssertEqual(client.status, "Steer accepted by Hermes")
+
+        // A steer that hasn't reached the turn yet keeps the turn going after a Stop. Stop comes
+        // back, and a person presses it again.
+        stopped = ContinuousClock.now
+        var stops: [String] = []
+        var lastStop = ContinuousClock.now.advanced(by: .seconds(-10))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while client.projection.running || model.isSending, ContinuousClock.now < deadline {
+            if client.projection.running, model.canStop, lastStop.duration(to: .now) > .seconds(1) {
+                lastStop = .now
+                stops.append("generation \(client.executionGeneration ?? -1)")
+                await model.stop()
+                XCTAssertNil(model.failureMessage, "Stop: \(model.failureMessage ?? "")")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(client.projection.running)
+        XCTAssertEqual(stops.first, "generation \(firstGeneration)")
+        print("STEER_STOP_IDLE_AFTER \(stopped.duration(to: .now)) stops=\(stops)")
+        await send.value
+    }
+
+    @MainActor
+    private func waitUntil(_ what: String, seconds: Int = 20, _ condition: @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Timed out waiting until \(what)") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     private func configuration() throws -> [String: String] {
         guard let path = ProcessInfo.processInfo.environment["DIRECT_PROBE_CONFIG"] else {
             throw XCTSkip("Requires the isolated stock Hermes fixture started by the native probe driver")

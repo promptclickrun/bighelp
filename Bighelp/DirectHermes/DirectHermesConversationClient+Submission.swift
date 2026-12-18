@@ -299,12 +299,45 @@ extension DirectHermesConversationClient {
         }
     }
 
+    func noteExecutionGeneration(_ value: BighelpJSONValue?) {
+        guard let generation = value?.integer, generation >= 0 else { return }
+        if let observed = observedExecution, observed.runtimeID.utf8.elementsEqual(runtimeID.utf8),
+           observed.generation >= generation { return }
+        observedExecution = (runtimeID, generation)
+    }
+
+    /// The turn Hermes v1 last named for this runtime; nil on older hosts and after a new runtime.
+    var executionGeneration: Int? {
+        guard let observed = observedExecution, observed.runtimeID.utf8.elementsEqual(runtimeID.utf8) else {
+            return nil
+        }
+        return observed.generation
+    }
+
+    /// `session.steer` and `session.interrupt`. Without the generation, Hermes v1 refused
+    /// Steer as `invalid_params` and Stop as `stale_generation`, and the turn ran on (#1133, #1135).
+    var turnControlParams: [String: BighelpJSONValue] {
+        var params = sessionParams
+        if let executionGeneration { params["execution_generation"] = .integer(executionGeneration) }
+        return params
+    }
+
+    /// Older hosts answer Stop with `status: interrupted`. Hermes v1 answers with the session's
+    /// handle; the turn's end still comes as its own event.
+    func acceptsInterruptReceipt(_ result: BighelpJSONValue) -> Bool {
+        guard let object = result.object else { return false }
+        if let status = object["status"] { return status.string == "interrupted" }
+        if let session = object["ref"]?.object?["session_id"]?.string,
+           !session.utf8.elementsEqual(runtimeID.utf8) { return false }
+        return object["execution_generation"]?.integer != nil && object["execution_state"]?.string != nil
+    }
+
     func stop(conversationID: String) async throws {
         try validate(conversationID)
         let owner = generation
-        let result = try await rpc.request("session.interrupt", params: sessionParams)
+        let result = try await rpc.request("session.interrupt", params: turnControlParams)
         guard owner == generation else { throw DirectHermesError.notConnected }
-        guard result.object?["status"]?.string == "interrupted" else { throw DirectHermesError.invalidResponse }
+        guard acceptsInterruptReceipt(result) else { throw DirectHermesError.invalidResponse }
         clearConfirmedLegacyPrompts()
         // The interrupt receipt requests cancellation; the settled session.info
         // remains authoritative for the adapter's terminal state and journal.
@@ -400,15 +433,15 @@ extension DirectHermesConversationClient {
         // never advance to sending, and a lost send receipt must never retry.
         let entry = try recordSubmission(message, method: behavior == .interruptAndSend ? "session.interrupt" : method)
         let owner = generation
-        var params = sessionParams
+        var params = behavior == .steer ? turnControlParams : sessionParams
         params["text"] = .string(message)
         if behavior != .steer { params["queued"] = .boolean(true) }
         var didDispatchPrompt = false
         do {
             if behavior == .interruptAndSend {
-                let stopped = try await rpc.request("session.interrupt", params: sessionParams)
+                let stopped = try await rpc.request("session.interrupt", params: turnControlParams)
                 guard owner == generation else { throw DirectHermesError.disconnected(outcomeUnknown: true) }
-                guard stopped.object?["status"]?.string == "interrupted" else { throw DirectHermesError.invalidResponse }
+                guard acceptsInterruptReceipt(stopped) else { throw DirectHermesError.invalidResponse }
                 clearConfirmedLegacyPrompts()
                 try Task.checkCancellation()
                 // Stop clears the host's old queue. Enqueue only after its

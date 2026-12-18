@@ -36,6 +36,9 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
     internal(set) var title: String
     internal(set) var modelName = ""
     internal(set) var status = "Ready"
+    /// Hermes v1 accepts Steer and Stop only for the turn that runs now, named by its
+    /// `execution_generation`. Only its gateway sends one, so older hosts never get the key.
+    @ObservationIgnored var observedExecution: (runtimeID: String, generation: Int)?
     var latestSpinnerActivity: String?
     var spinnerActivityText: String? {
         guard connected, !isHydrating, projection.running else { return nil }

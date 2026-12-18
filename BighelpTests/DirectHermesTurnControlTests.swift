@@ -93,6 +93,9 @@ struct DirectHermesTurnControlTests {
         let client = try Self.client(rpc, root: root)
         defer { client.suspend() }
         client.receive(.init(type: "message.start", sessionID: "runtime", payload: [:], sequence: 1))
+        // A group task's payload on an older host names a generation of its own.
+        client.receive(.init(type: "turn.deferred", sessionID: "runtime",
+                             payload: ["execution_generation": .integer(3)], sequence: 2))
 
         _ = try await client.sendMidSession(message: "Shorter please", attachments: [],
             conversationID: client.conversationID, behavior: .steer, onDraft: { _ in })

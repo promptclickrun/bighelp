@@ -427,7 +427,7 @@ extension DirectHermesConversationClient {
         adoptStoredID(snapshot["stored_session_id"]?.string ?? snapshot["session_key"]?.string
             ?? snapshot["resumed"]?.string ?? storedID)
         let info = snapshot["info"]?.object ?? [:]
-        noteExecutionGeneration(snapshot["execution_generation"] ?? info["execution_generation"])
+        noteExecutionGeneration(snapshot["execution_generation"])
         if let name = info["model"]?.string { modelName = name }
         if let usage = info["usage"]?.object { acceptUsage(usage) }
         if let value = info["title"]?.string, !value.isEmpty {

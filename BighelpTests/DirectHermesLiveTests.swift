@@ -86,23 +86,24 @@ final class DirectHermesLiveTests: XCTestCase {
         XCTAssertNil(model.failureMessage, "Steer: \(model.failureMessage ?? "")")
         XCTAssertEqual(client.status, "Steer accepted by Hermes")
 
-        // A steer that hasn't reached the turn yet becomes Hermes' next turn after a Stop; a person
-        // stops that one too.
+        // A steer that hasn't reached the turn yet keeps the turn going after a Stop. Stop comes
+        // back, and a person presses it again.
         stopped = ContinuousClock.now
-        var stoppedGenerations: Set<Int> = []
+        var stops: [String] = []
+        var lastStop = ContinuousClock.now.advanced(by: .seconds(-10))
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         while client.projection.running || model.isSending, ContinuousClock.now < deadline {
-            if client.projection.running, let generation = client.executionGeneration,
-               !stoppedGenerations.contains(generation) {
-                stoppedGenerations.insert(generation)
+            if client.projection.running, model.canStop, lastStop.duration(to: .now) > .seconds(1) {
+                lastStop = .now
+                stops.append("generation \(client.executionGeneration ?? -1)")
                 await model.stop()
                 XCTAssertNil(model.failureMessage, "Stop: \(model.failureMessage ?? "")")
             }
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertFalse(client.projection.running)
-        XCTAssertTrue(stoppedGenerations.contains(firstGeneration))
-        print("STEER_STOP_IDLE_AFTER \(stopped.duration(to: .now)) generations=\(stoppedGenerations.sorted())")
+        XCTAssertEqual(stops.first, "generation \(firstGeneration)")
+        print("STEER_STOP_IDLE_AFTER \(stopped.duration(to: .now)) stops=\(stops)")
         await send.value
     }
 

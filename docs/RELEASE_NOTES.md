@@ -3,6 +3,14 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.101
+
+### Fixed
+
+- **Send while the bot works on Hermes v1:** when you send a message while the bot works, Bighelp adds it to the running turn. Before, Hermes refused it with "invalid_params (code 4001)" and the message stayed in the message box.
+- **Stop on Hermes v1:** Stop now ends the running turn, and its tool calls stop. If you send a message and then tap Stop, Hermes can continue the turn to answer that message. Stop then comes back after a few seconds, so you can tap it again.
+- **When Stop fails:** the message now tells you why. Hermes refused to stop the turn, the connection dropped, or the computer did not answer in time.
+
 ## 2.6.100
 
 ### Fixed

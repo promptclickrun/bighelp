@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 enum DirectHermesActiveSessionStatus: String, CaseIterable, Sendable {
     case idle, starting, waiting, working, streaming, resuming
@@ -183,6 +184,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     private var retired = false
     private var profiles: [String: Profile] = [:]
     private var bindings: [String: Binding] = [:]
+    @Observable final class CoordinateAvailability {
+        private(set) var revision = 0
+        func changed() { revision &+= 1 }
+    }
+    private let coordinateAvailability = CoordinateAvailability()
     private var bindingsVersion = 0
     private var anchorIndexCache: (version: Int, index: BindingAnchorIndex)?
     private var canonicalIDs: [String: Registry] = [:]
@@ -231,7 +237,14 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
 
     func coordinate(for visibleID: String) throws -> WorkspaceSessionCoordinate {
         try requireOwner()
-        guard let binding = bindings[visibleID] else { throw WorkspaceClientError.invalidRequest }
+        // The phone may first look while this chat has no binding. Register that read as well as hits.
+        _ = coordinateAvailability.revision
+        guard let coordinate = coordinate(of: bindings[visibleID]) else { throw WorkspaceClientError.invalidRequest }
+        return coordinate
+    }
+
+    private func coordinate(of binding: Binding?) -> WorkspaceSessionCoordinate? {
+        guard let binding else { return nil }
         return hasOwnership(binding) ? binding.coordinate : removingLiveBinding(binding).coordinate
     }
 
@@ -1847,6 +1860,17 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                 throw WorkspaceClientError.invalidResponse
             }
         }
+        let responseSource = try DirectHermesSessionValidation.optionalText(response["source"], maximum: 128)
+        let infoSource = try DirectHermesSessionValidation.optionalText(info["source"], maximum: 128)
+        if responseSource == "" || infoSource == "" { throw WorkspaceClientError.invalidResponse }
+        if let responseSource, let infoSource,
+           !DirectHermesIdentity.sameSessionSource(responseSource, infoSource) {
+            throw WorkspaceClientError.invalidResponse
+        }
+        if let source = responseSource ?? infoSource, let prior = original.record.remoteSource,
+           !DirectHermesIdentity.sameSessionSource(prior, source) {
+            throw WorkspaceClientError.invalidResponse
+        }
         if expectedRuntime != nil {
             // ID-only activation cannot use REST or an old guessed binding to
             // fill a missing profile echo. Its prior evidence must still match.
@@ -1863,6 +1887,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         binding.ownership = .init(runtimeID: runtime, sessionKey: stored, profileID: profile.id,
                                   epoch: receiptEpoch, isReceipt: true)
         binding.record.remoteStoredID = stored
+        if let source = responseSource ?? infoSource { binding.record.remoteSource = source }
         if let runningValue = response["running"] {
             guard let running = runningValue.boolean else { throw WorkspaceClientError.invalidResponse }
             binding.record.isActive = running
@@ -2034,7 +2059,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             || current?.coordinate != binding?.coordinate {
             ownershipRevision = UUID()
         }
+        let coordinateChanged = coordinate(of: current) != coordinate(of: binding)
         bindings[id] = binding
+        if coordinateChanged { coordinateAvailability.changed() }
         bindingsVersion += 1
         anchorIndexCache = nil
     }
@@ -2046,7 +2073,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         }) {
             ownershipRevision = UUID()
         }
+        let coordinateChanged = bindings.count != next.count || bindings.contains { id, current in
+            coordinate(of: current) != coordinate(of: next[id])
+        }
         bindings = next
+        if coordinateChanged { coordinateAvailability.changed() }
         bindingsVersion += 1
         anchorIndexCache = nil
     }
@@ -2568,9 +2599,10 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         return record
     }
 
-    private func draftRecord(profile: Profile, storedID: String, title: String) throws -> SessionRecord {
+    private func draftRecord(profile: Profile, storedID: String, title: String, source: String? = nil) throws -> SessionRecord {
         SessionRecord(id: try DirectHermesSessionIdentity.appID(owner: owner, profileID: profile.id, anchorID: storedID),
-                      kind: .direct, agentIDs: [profile.id], title: title, remoteStoredID: storedID, createdAt: now())
+                      kind: .direct, agentIDs: [profile.id], title: title, remoteStoredID: storedID,
+                      remoteSource: source, createdAt: now())
     }
 
     private func beginCreation(key: String, profileID: String) throws {
@@ -2635,6 +2667,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         // `cwd_explicit`, but Hermes v1 consumes that flag when resolving the
         // requested project folder.
         let canonicalPayload = payload
+        var requestedSource: String?
         let receipt: (response: [String: BighelpJSONValue], epoch: String?)
         do {
             receipt = try await performReceipt(.sessionCreate, payload)
@@ -2646,6 +2679,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             do {
                 receipt = try await performReceipt(.sessionCreate, payload)
             } catch WorkspaceClientError.rejected(code: "invalid_params", _) {
+                requestedSource = DirectHermesReleaseContract.canonicalSessionCreationSource
                 receipt = try await performReceipt(
                     .sessionCreate,
                     DirectHermesReleaseContract.canonicalSessionCreateParameters(canonicalPayload)
@@ -2656,6 +2690,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             // and request_id for native creation. The first request keeps
             // compatibility with older hosts, then this one is safe to retry
             // because invalid_params means no session was admitted.
+            requestedSource = DirectHermesReleaseContract.canonicalSessionCreationSource
             receipt = try await performReceipt(
                 .sessionCreate,
                 DirectHermesReleaseContract.canonicalSessionCreateParameters(canonicalPayload)
@@ -2680,7 +2715,8 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         state.phase = .created
         try retain(state)
         let record = try draftRecord(profile: profile, storedID: stored,
-                                     title: state.purpose == .firstCanonical ? "Bot Chat" : title ?? "New chat")
+                                     title: state.purpose == .firstCanonical ? "Bot Chat" : title ?? "New chat",
+                                     source: requestedSource)
         let original = try Binding(
             coordinate: WorkspaceSessionCoordinate(owner: owner, profileID: profile.id, sessionID: record.id,
                                                    storedSessionID: stored, runtimeSessionID: runtime),

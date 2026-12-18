@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import Bighelp
 
@@ -38,6 +39,69 @@ struct NativeDeviceToolSessionTests {
         for _ in 0..<100 where !resumedAfterUnlock { await Task.yield() }
         #expect(resumedAfterUnlock)
         lifetime.stop()
+    }
+
+    @Test func v1AppCreatedChatPublishesItsCoordinateAndOpensThePhoneChannel() async throws {
+        let workspace = try SessionWorkspaceStub()
+        let fixture = try Fixture()
+        workspace.owner = fixture.owner
+        let id = try DirectHermesSessionIdentity.appID(owner: fixture.owner, profileID: "default", anchorID: "reported-stored")
+        var attempts = 0
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList:
+                return ["profiles": .array([.object(["name": .string("default"), "display_name": .string("Default")])])]
+            case .sessionCreate:
+                attempts += 1
+                if attempts == 1 {
+                    #expect(payload["source"] == .string("bighelp"))
+                    throw WorkspaceClientError.rejected(code: "invalid_params")
+                }
+                #expect(payload["source"] == .string("gui"))
+                var response = DirectHermesSessionCatalogClientTests.created(stored: "reported-stored")
+                response["info"] = .object(["profile_name": .string("default"), "source": .string("gui"),
+                                             "lazy": .boolean(true)])
+                return response
+            case .sessionsList:
+                var row = try #require(DirectHermesSessionCatalogClientTests.session(id: "reported-stored", profile: "default").object)
+                row["source"] = .string("desktop")
+                return ["sessions": .array([.object(row)]), "total": .integer(1),
+                        "offset": .integer(0), "limit": .integer(100)]
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        let catalog = DirectHermesSessionCatalogClientTests.client(workspace, sink: { _ in })
+        let observation = CoordinateObservation()
+        withObservationTracking {
+            _ = try? catalog.coordinate(for: id)
+        } onChange: {
+            Task { @MainActor in observation.changed = true }
+        }
+        #expect((try? catalog.coordinate(for: id)) == nil)
+
+        let record = try await catalog.create(kind: .direct, agentIDs: ["default"])
+        #expect(record.id == id)
+        #expect(record.remoteSource == "gui")
+        for _ in 0..<100 where !observation.changed { await Task.yield() }
+        #expect(observation.changed, "The phone's channel must wake when this same chat gets its Hermes coordinate")
+        let coordinate = try catalog.coordinate(for: id)
+        #expect(coordinate.storedSessionID == "reported-stored")
+        #expect(coordinate.runtimeSessionID == "runtime")
+        if observation.changed {
+            try await fixture.session(coordinate: coordinate).connect()
+        }
+        #expect(fixture.http.paths == ["context", "device-tools/connect"])
+        #expect(fixture.http.channels.values.first?.session == "reported-stored")
+        #expect(fixture.http.connectedAgents == ["default"])
+
+        let listed = try await catalog.list()
+        #expect(listed.first?.remoteSource == "desktop")
+        #expect(DirectHermesIdentity.sameSessionSource(record.remoteSource, listed.first?.remoteSource))
+        #expect(try catalog.coordinate(for: id).storedSessionID == "reported-stored")
+    }
+
+    @MainActor private final class CoordinateObservation {
+        var changed = false
     }
 
     @Test func directPhoneToolUsesNativePluginAndReturnsResultToSameChannel() async throws {
@@ -649,9 +713,11 @@ struct NativeDeviceToolSessionTests {
                 "sentAt": .integer(Int(Date().timeIntervalSince1970)), "expiresAt": .integer(Int(Date().timeIntervalSince1970) + 60)]
         }
         func session(enabled: Set<DeviceToolCapability> = [.calendar], askable: Set<DeviceToolCapability> = [],
-                     agentID: String = "default") -> NativeDeviceToolSession {
+                     agentID: String = "default", coordinate: WorkspaceSessionCoordinate? = nil) -> NativeDeviceToolSession {
             NativeDeviceToolSession(http: http, owner: owner, currentOwner: { self.current ? self.owner : nil },
-                scope: scope, agentID: agentID, sessionID: "session", enabled: enabled, askable: askable,
+                scope: scope, agentID: coordinate?.profileID ?? agentID,
+                sessionID: coordinate?.storedSessionID ?? coordinate?.runtimeSessionID ?? coordinate?.sessionID ?? "session",
+                enabled: enabled, askable: askable,
                 isAvailable: { self.available }, isPaused: { self.paused }, handle: { request, _, _ in
                     self.handled += 1
                     if let slowFor = self.slowFor { try? await Task.sleep(for: slowFor) }

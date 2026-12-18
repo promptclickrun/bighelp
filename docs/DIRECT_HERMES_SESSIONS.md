@@ -61,10 +61,14 @@ No introductory prompt or other model call is submitted.
 Native creation is not atomic. Older Hermes hosts receive the creation record's
 `intentID` as `idempotency_key`; when Hermes v1 rejects that legacy request as
 `invalid_params`, the app retries once with canonical source `gui`,
-`request_id`, `reasoning` and `service_tier` names. Hermes keeps either key for
-its retry window and answers a retry with the same session, so a lost response
-does not create a duplicate. An unfinished first Bot Chat creates again under
-the same key, or resumes the session Hermes made and asks for its title again.
+`request_id`, `reasoning` and `service_tier` names. The successful create retains
+its confirmed source (including `gui` when Hermes omits it from the receipt); REST
+may later list that same native creation as `desktop`. A missing coordinate read is
+observable: a chat that gains or loses its binding wakes its device-tool channel.
+Hermes keeps either key for its retry window and answers a retry with the same
+session, so a lost response does not create a duplicate. An unfinished first
+Bot Chat creates again under the same key, or resumes the session Hermes made
+and asks for its title again.
 It never blocks New Chat. An unknown title outcome stays guarded and is not
 blindly retried. A vanished unpersisted draft may remain unresolvable without a
 separate human decision.

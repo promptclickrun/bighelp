@@ -256,6 +256,9 @@ final class ChatModel {
         }
     }
     var isStopping = false
+    /// How long Stop stays busy after Hermes accepts it while the turn still runs. Hermes v1 can
+    /// carry on after an accepted Stop; then a second press ends the work.
+    @ObservationIgnored var stopAgainAfter: Duration = .seconds(3)
     /// Stop again from a group chat's unconfirmed-stop row is on its way.
     var isStoppingBotModeAgain = false
     var pendingMidSessionSubmissions: [PendingMidSessionSubmission] = []

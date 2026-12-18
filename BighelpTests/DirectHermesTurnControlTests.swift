@@ -101,6 +101,33 @@ struct DirectHermesTurnControlTests {
         #expect(rpc.requests.map(\.method) == ["session.steer", "session.interrupt"])
     }
 
+    /// Hermes v1 can carry on after it accepts Stop: a steer still waiting for the turn runs on in
+    /// the same turn. Stop comes back after a moment, and pressing it again ends the work.
+    @Test(.timeLimit(.minutes(1)))
+    func stopComesBackWhenHermesCarriesOnAfterIt() async throws {
+        let root = Self.root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rpc = DirectTestRPC()
+        rpc.handler = Self.hermesV1Gateway(running: 1)
+        let client = try Self.client(rpc, root: root)
+        defer { client.suspend() }
+        let model = ChatModel(conversationID: client.conversationID, client: client, initialItems: [])
+        client.model = model
+        model.stopAgainAfter = .milliseconds(100)
+        client.receive(Self.v1Event("message.start", generation: 1, sequence: 1))
+        model.isSending = true
+
+        await model.stop()
+        #expect(model.isStopping)
+        #expect(model.failureMessage == nil)
+        for _ in 0..<100 where model.isStopping { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!model.isStopping)
+        #expect(model.canStop)
+
+        await model.stop()
+        #expect(rpc.requests.filter { $0.method == "session.interrupt" }.count == 2)
+    }
+
     @Test func aStopHermesDidNotAcceptStillFails() async throws {
         let root = Self.root()
         defer { try? FileManager.default.removeItem(at: root) }

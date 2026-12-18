@@ -487,6 +487,7 @@ extension ChatModel {
             if client is DirectHermesConversationClient {
                 // Native interrupt is admission only; settled session.info owns
                 // completion, including a queued turn racing this receipt.
+                offerStopAgainIfTurnRunsOn(stoppingGeneration)
                 return
             }
             _ = beginOwnerGeneration()
@@ -504,6 +505,18 @@ extension ChatModel {
             failureMessage = ChatStopFailure.message(for: error)
         }
         isStopping = false
+    }
+
+    /// Hermes v1 can carry on after it accepts Stop: a steer still waiting for the turn runs on in
+    /// the same turn. Stop then stayed busy until the work ended by itself, minutes later. Hermes
+    /// ends a turn within a second of a Stop, so after a moment Stop comes back for a second press.
+    private func offerStopAgainIfTurnRunsOn(_ generation: Int) {
+        let delay = stopAgainAfter
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, self.isCurrentOwner(generation), self.isStopping, self.isSending else { return }
+            self.isStopping = false
+        }
     }
 
     func sendMidSession(using behavior: MidSessionChatBehavior) async {

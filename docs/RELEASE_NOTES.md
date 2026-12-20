@@ -3,6 +3,13 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.102
+
+### Fixed
+
+- **Device access in new chats:** If Hermes is still setting up a chat, Bighelp tries again to connect your device tools. You can keep the chat open.
+- **Turn on in a chat:** Bighelp finishes the current requests and sends your new access settings to the computer. If the connection drops, Bighelp sends your current settings when it reconnects. For requests already waiting on your computer, update the Bighelp plugin to 3.58.1 or later.
+
 ## 2.6.101
 
 ### Fixed

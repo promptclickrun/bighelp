@@ -16,7 +16,9 @@ The [iPhone device-tools contract](IPHONE_DEVICE_TOOLS.md) describes the phone's
 tools (Apple Health read only, Calendar, Reminders, Location and the rest), the
 connect cards for tools that are off, the one permission list for every host and
 agent, and the plugin's `device-tools/{connect,poll,result,close}` routes that
-carry the calls over the native connection.
+carry the calls over the native connection. Each registration replaces the chat's
+tool lists from the phone's current permissions. A connect card refreshes those
+lists after the phone answers the batch. Hermes Mobile uses a separate grant store.
 
 ## 1. System boundaries
 

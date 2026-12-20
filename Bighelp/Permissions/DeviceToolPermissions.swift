@@ -278,6 +278,11 @@ final class DeviceToolPermissions {
         scope != nil && isEnabled(kind) && (!kind.sharesPersonalData || status(for: kind) == .available)
     }
 
+    /// Recompute on every registration. A card can turn on a tool without retiring the current call.
+    var channelGrants: NativeDeviceToolSession.Grants {
+        (Set(DeviceToolCapability.allCases.filter { isUsable($0) }), DeviceAccessAsk.askable(self))
+    }
+
     func status(for kind: DeviceToolCapability) -> DeviceToolSystemAccess {
         kind.sharesPersonalData ? statuses[kind] ?? .notRequested : .available
     }

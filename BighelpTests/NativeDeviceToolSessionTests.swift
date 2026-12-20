@@ -104,6 +104,114 @@ struct NativeDeviceToolSessionTests {
         var changed = false
     }
 
+    @Test func foregroundCheckRetriesAFinishedRegistrationForTheSameChat() async throws {
+        let fixture = try Fixture()
+        let lifetime = NativeDeviceToolLifetime()
+        defer { lifetime.stop() }
+        fixture.http.refusesConnect = "session_not_found"
+        var finished = false
+        lifetime.update("same-chat") {
+            try? await fixture.session().run()
+            finished = true
+        }
+        for _ in 0..<1_000 where !finished { await Task.yield() }
+        try #require(finished)
+        #expect(fixture.http.refusals == ["session_not_found"])
+        fixture.http.refusesConnect = nil
+        lifetime.update("same-chat") {
+            try? await fixture.session().run()
+        }
+        for _ in 0..<1_000 where fixture.http.openChannels == 0 { await Task.yield() }
+        #expect(fixture.http.openChannels == 1)
+        #expect(fixture.http.connects == 2)
+    }
+
+    @Test func aNewChatThatBecomesVisibleAfterConnectGetsItsOwnChannel() async throws {
+        let fixture = try Fixture()
+        fixture.http.refusesConnect = "session_not_found"
+        var waits: [Duration] = []
+        try await NativeDeviceToolSession.runReopeningWhileHeld(
+            sleep: { waits.append($0); fixture.http.refusesConnect = nil },
+            makeSession: { fixture.session() },
+            onConnected: { _ in fixture.available = false })
+        #expect(waits == [.seconds(1)])
+        #expect(fixture.http.connects == 2)
+        #expect(fixture.http.connectedAgents == ["default"])
+        #expect(fixture.http.closeBodies.count == 1)
+    }
+
+    @Test func missingChatRetriesAreBoundedAndNeverCloseARefusedChannel() async throws {
+        let fixture = try Fixture()
+        fixture.http.refusesConnect = "session_not_found"
+        var waits: [Duration] = []
+        await #expect(throws: WorkspaceClientError.rejected(code: "session_not_found")) {
+            try await NativeDeviceToolSession.runReopeningWhileHeld(
+                sleep: { waits.append($0) }, makeSession: { fixture.session() })
+        }
+        #expect(waits == NativeDeviceToolSession.reopenWaits)
+        #expect(fixture.http.connects == waits.count + 1)
+        #expect(fixture.http.closeBodies.isEmpty)
+    }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @Test(.timeLimit(.minutes(1))) func turnOnPublishesTheNewGrantAfterTheWholeBatchAndAgainOnReconnect() async throws {
+        let fixture = try Fixture()
+        let http = fixture.http
+        http.features += [NativeDeviceToolSession.askFeature, NativeDeviceToolSession.waitFeature,
+                          "native-device-music-v1"]
+        let permissions = DeviceToolPermissions(status: { _ in .available }, request: { _ in .available },
+            isForeground: { true }, readGrants: { _ in ["calendar"] }, writeGrants: { _, _ in })
+        permissions.bind(fixture.scope)
+        await permissions.refresh()
+        let revision = permissions.revision
+        var music = http.request
+        music["operation"] = .string("music.nowPlaying")
+        let sentAt = try #require(music["sentAt"]?.integer)
+        music["expiresAt"] = .integer(sentAt + 300)
+        var calendar = http.request
+        calendar["requestId"] = .string("second")
+        http.batch = [music, calendar]
+        var enabled: [[String]] = []
+        var asks: [Bool] = []
+        var waits: [Duration] = []
+        try await NativeDeviceToolSession.runReopeningWhileHeld(
+            sleep: { delay in
+                waits.append(delay)
+                if waits.count > 1 { fixture.available = false }
+            }, makeSession: {
+                NativeDeviceToolSession(http: http, owner: fixture.owner, currentOwner: { fixture.owner },
+                    scope: fixture.scope, agentID: "default", sessionID: "session",
+                    grants: { permissions.channelGrants },
+                    isAvailable: { fixture.available && permissions.revision == revision },
+                    handle: { request, _, _ in
+                        if request.operation == "music.nowPlaying" {
+                            await permissions.setEnabled(true, for: .music, reopensChannel: false)
+                        }
+                        return DeviceToolResult(request: request, status: "completed", sentAt: Int(Date().timeIntervalSince1970))
+                    })
+            }, onConnected: { _ in
+                enabled.append(http.connectedEnabled)
+                asks.append(http.connectedAskable?.contains("music") == true)
+                if enabled.count == 2 { http.forgetAll() }
+                if enabled.count == 3 { fixture.available = false }
+            })
+        #expect(enabled == [["calendar"], ["calendar", "music"], ["calendar", "music"]])
+        #expect(asks == [true, false, false])
+        #expect(http.results.compactMap { $0["requestId"]?.string } == ["tool-call", "second"])
+        #expect(http.closeBodies.first?["reason"] == .string("paused"))
+        #expect(waits == [.seconds(1)], "Only the lost connection needs backoff")
+        permissions.disable(.music)
+        #expect(permissions.revision != revision)
+        // The third connect simulated leaving the chat. Open it again after revocation.
+        fixture.available = true
+        let next = fixture.session(enabled: permissions.channelGrants.enabled, askable: permissions.channelGrants.askable)
+        try await next.connect()
+        #expect(http.connectedEnabled == ["calendar"])
+        #expect(http.connectedAskable?.contains("music") == true)
+        await next.close()
+    }
+    #endif
+
     @Test func directPhoneToolUsesNativePluginAndReturnsResultToSameChannel() async throws {
         let fixture = try Fixture()
         let session = fixture.session()
@@ -509,7 +617,7 @@ struct NativeDeviceToolSessionTests {
     }
 
     /// Refusals a new channel can't fix stop at once, as before.
-    @Test(arguments: ["profile_not_served", "profile_not_found", "session_not_found", "channel_capacity"])
+    @Test(arguments: ["profile_not_served", "profile_not_found", "channel_capacity"])
     func aRefusalANewChannelCannotFixStillStops(_ code: String) async throws {
         let fixture = try Fixture()
         fixture.http.refusesConnect = code
@@ -586,7 +694,7 @@ struct NativeDeviceToolSessionTests {
         var cleanupCount = 0
         let session = NativeDeviceToolSession(http: fixture.http, owner: fixture.owner,
             currentOwner: { fixture.current ? fixture.owner : nil }, scope: fixture.scope,
-            agentID: "default", sessionID: "session", enabled: [.calendar], isAvailable: { true },
+            agentID: "default", sessionID: "session", grants: { ([.calendar], []) }, isAvailable: { true },
             closeCleanupFactory: { _ in { cleanupCount += 1 } },
             handle: { request, _, _ in DeviceToolResult(request: request, status: "failed", sentAt: 1) })
         await #expect(throws: WorkspaceClientError.self) { try await session.run() }
@@ -717,7 +825,7 @@ struct NativeDeviceToolSessionTests {
             NativeDeviceToolSession(http: http, owner: owner, currentOwner: { self.current ? self.owner : nil },
                 scope: scope, agentID: coordinate?.profileID ?? agentID,
                 sessionID: coordinate?.storedSessionID ?? coordinate?.runtimeSessionID ?? coordinate?.sessionID ?? "session",
-                enabled: enabled, askable: askable,
+                grants: { (enabled, askable) },
                 isAvailable: { self.available }, isPaused: { self.paused }, handle: { request, _, _ in
                     self.handled += 1
                     if let slowFor = self.slowFor { try? await Task.sleep(for: slowFor) }

@@ -45,6 +45,11 @@ out, the background grace ending or losing protected-data access invalidates in-
 operations.
 Re-enabling a grant cannot revive a read started under an older grant revision.
 
+Each connection sends the current usable tools and the tools that can ask. The
+Bighelp plugin replaces the lists for this chat. The Hermes Mobile connector's
+`bridge.db` belongs to its separate `mobile_*` tools. It does not record Bighelp
+grants or decide whether an `iphone_*` call can reach the phone.
+
 The phone must be unlocked and connected, and bighelp open: active, or inactive (a
 notification pulled down, Control Center, a system question), or within the background
 grace (`BighelpBackgroundGrace`, 25 seconds) after it goes to the background. iOS asks
@@ -124,9 +129,11 @@ after 1, 2, 4, 8, 16 and 32 seconds (`NativeDeviceToolSession.reopenWaits`). The
 it stops, and Device access says that it is not connected. The first try comes
 quickly: for two minutes (`LAPSE_MEMORY_SECONDS`), the plugin keeps a call that
 finds no channel waiting for the phone that had one, and the new channel takes the
-call. A channel that stayed open for a minute starts the waits again. A refusal
-that a new channel can't fix (`profile_not_served`, `profile_not_found`,
-`session_not_found`, `channel_capacity`) stops at once. A change to the chat or
+call. A channel that stayed open for a minute starts the waits again. If the plugin
+cannot see a new chat yet (`session_not_found`), the same retry limit applies.
+Returning to the foreground can retry a finished registration for the same chat.
+Other refusals (`profile_not_served`, `profile_not_found`, `channel_capacity`)
+stop at once. A change to the chat or
 connection, or the end of the background grace, cancels the wait.
 
 A tool that runs past its call's window loses only that answer. Location's
@@ -290,8 +297,9 @@ Turn on and Not now. Plugin feature `native-device-permission-request-v1`:
 - `DeviceAccessAsk.asking` wraps the chat's handler: a call to a tool that's off waits on its
   card. Turn on calls `DeviceToolPermissions.setEnabled(_:for:reopensChannel: false)`: the
   same switch, saved the same way, and iOS asks. Then the original call runs and returns its
-  result. The grant doesn't bump the permissions revision, so the channel that carried the
-  call stays open; it learns the new switch the next time it reopens.
+  result. The grant doesn't bump the permissions revision. After the phone sends every
+  answer in that batch, it reconnects with the new grant. A plugin that supports `paused`
+  keeps undelivered calls for the same phone during the change.
 - Not now answers `permission_declined`; an iOS no `permission_denied`; no answer by five
   seconds before the call's own time runs out `permission_timeout`. Each is remembered for that
   chat and tool, so the card doesn't come back there. A call that ends (chat closed, app gone)

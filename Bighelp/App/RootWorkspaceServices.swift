@@ -149,10 +149,7 @@ extension RootShellView {
               deviceToolsOpen, UIApplication.shared.isProtectedDataAvailable else { return }
         let permissions = permissionCenter.deviceTools
         await permissions.refresh()
-        // On, and allowed by iOS now: a switch whose iOS access is off stays on but isn't offered.
-        let enabled = Set(DeviceToolCapability.allCases.filter { permissions.isUsable($0) })
-        // Off, but a card in the chat can turn it on when an agent asks for it.
-        let askable = DeviceAccessAsk.askable(permissions)
+        let (enabled, askable) = permissions.channelGrants
         guard !enabled.isEmpty || !askable.isEmpty else { permissionCenter.nativeDeviceToolStatus = nil; return }
         guard let conversationID = appState.deviceToolConversationID,
               let coordinate = nativeRuntime?.bridge.currentCoordinate(for: conversationID),
@@ -177,7 +174,7 @@ extension RootShellView {
                 let next = NativeDeviceToolSession(http: direct, owner: owner, currentOwner: { currentWorkspaceOwner },
                     scope: scope, agentID: coordinate.profileID,
                     sessionID: coordinate.storedSessionID ?? coordinate.runtimeSessionID ?? coordinate.sessionID,
-                    enabled: enabled, askable: askable, isAvailable: {
+                    grants: { permissions.channelGrants }, isAvailable: {
                         permissions.scope == scope && permissions.revision == revision
                             && Self.deviceToolsOpenNow && UIApplication.shared.isProtectedDataAvailable
                             && appState.deviceToolConversationID == conversationID

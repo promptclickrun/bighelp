@@ -13,10 +13,13 @@ final class NativeDeviceToolLifetime {
         self.signature = signature
         let previous = task
         previous?.cancel()
-        task = Task { @MainActor in
+        task = Task { @MainActor [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
             await operation()
+            // A foreground check may retry a finished registration, even for the same chat.
+            // A cancelled predecessor must never clear its replacement's signature.
+            if !Task.isCancelled { self?.signature = nil }
         }
     }
 
@@ -41,10 +44,13 @@ final class NativeDeviceToolSession {
     private let scope: DeviceToolScope
     private let agentID: String
     private let sessionID: String
-    private var enabled: Set<DeviceToolCapability>
+    typealias Grants = (enabled: Set<DeviceToolCapability>, askable: Set<DeviceToolCapability>)
+    private let currentGrants: @MainActor () -> Grants
+    private var enabled: Set<DeviceToolCapability> = []
     /// Tools that are off here but can be turned on from a card in the chat (`askFeature`). A call to one
     /// asks the person, and only a plugin that knows about cards hears of them.
-    private(set) var askable: Set<DeviceToolCapability>
+    private(set) var askable: Set<DeviceToolCapability> = []
+    private var renewingGrants = false
     /// Tools turned on here that this host's plugin is too old to offer.
     private(set) var needsNewerPlugin: Set<DeviceToolCapability> = []
     /// The agent the plugin serves, set when this chat is with another one and the plugin is too old to
@@ -91,8 +97,7 @@ final class NativeDeviceToolSession {
 
     init(http: any DirectHermesNativeHTTP, owner: WorkspaceOwner,
          currentOwner: @escaping @MainActor () -> WorkspaceOwner?, scope: DeviceToolScope,
-         agentID: String, sessionID: String, enabled: Set<DeviceToolCapability>,
-         askable: Set<DeviceToolCapability> = [],
+         agentID: String, sessionID: String, grants: @escaping @MainActor () -> Grants,
          isAvailable: @escaping @MainActor () -> Bool,
          isPaused: @escaping @MainActor () -> Bool = { false },
          isAnswering: @escaping @MainActor () -> Bool = { false },
@@ -100,7 +105,7 @@ final class NativeDeviceToolSession {
          handle: @escaping Handler) {
         self.http = http; self.owner = owner; self.currentOwner = currentOwner
         self.scope = scope; self.agentID = agentID; self.sessionID = sessionID
-        self.enabled = enabled; self.askable = askable.subtracting(enabled).filter(\.sharesPersonalData)
+        self.currentGrants = grants
         self.isAvailable = isAvailable; self.isPaused = isPaused; self.handle = handle
         self.isAnswering = isAnswering
         self.closeCleanupFactory = closeCleanupFactory
@@ -108,8 +113,12 @@ final class NativeDeviceToolSession {
 
     func connect() async throws {
         try check()
-        guard !consumed, !(enabled.isEmpty && askable.isEmpty) else { throw WorkspaceClientError.invalidRequest }
+        guard !consumed else { throw WorkspaceClientError.invalidRequest }
         consumed = true
+        let grants = currentGrants()
+        enabled = grants.enabled
+        askable = grants.askable.subtracting(enabled).filter(\.sharesPersonalData)
+        guard !enabled.isEmpty || !askable.isEmpty else { throw WorkspaceClientError.invalidRequest }
         let plugin = DirectHermesNativePluginClient(http: http, owner: owner, currentOwner: currentOwner)
         let context = try await plugin.loadContext()
         try check()
@@ -232,7 +241,14 @@ final class NativeDeviceToolSession {
             try await connect()
             onConnected()
             while owns() {
+                let before = cursor
                 try await pollOnce()
+                // Turn on keeps the original grant revision so this batch can finish. Only
+                // after its receipts may the next channel advertise the newly usable tools.
+                if cursor != before, !askable.isEmpty, owns(), !askable.isDisjoint(with: currentGrants().enabled) {
+                    renewingGrants = true
+                    break
+                }
                 try await waitForNextPoll()
             }
         } catch {
@@ -282,10 +298,10 @@ final class NativeDeviceToolSession {
         _ = try? await request("close", body, closing: true)
     }
 
-    /// Whether this close tells the plugin the phone is only away. An older plugin refuses fields it
+    /// Keep undelivered calls for this phone while it renews grants or is away. An older plugin refuses fields it
     /// doesn't know, so only one with `waitFeature` hears it.
     private func closesPaused() -> Bool {
-        isPaused() && context?.features.contains(Self.waitFeature) == true
+        (isPaused() || renewingGrants) && context?.features.contains(Self.waitFeature) == true
     }
 
     private func request(_ action: String, _ payload: [String: BighelpJSONValue], closing: Bool = false) async throws -> [String: BighelpJSONValue] {
@@ -343,6 +359,7 @@ final class NativeDeviceToolSession {
             var openedAt: ContinuousClock.Instant?
             do {
                 try await session.run(onConnected: { openedAt = now(); onConnected(session) })
+                if session.renewingGrants, session.owns() { continue }
                 return
             } catch where isChatHeld(error) && attempt < attempts {
                 onWaiting()
@@ -370,9 +387,10 @@ final class NativeDeviceToolSession {
     /// Refusals that say the plugin no longer has this channel, or its context moved on. `phone_unavailable`
     /// is one it retired: its lease ran out while a slow tool ran, the same phone replaced it, or Hermes
     /// unloaded the agent's plugin. `channel_not_found` is one it never had: it started again.
+    /// `session_not_found`: a new chat may not yet be visible to the plugin's session lookup.
     static let reopenCodes: Set<String> = [
         "phone_unavailable", "channel_not_found", "channel_owner_changed", "context_changed", "feed_gap",
-        "device_tools_unavailable",
+        "device_tools_unavailable", "session_not_found",
     ]
 
     /// Whether a new channel can fix why this one ended: the host no longer has it, or a request never

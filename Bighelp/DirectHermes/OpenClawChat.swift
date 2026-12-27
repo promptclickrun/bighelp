@@ -44,8 +44,10 @@ extension OpenClawGateway {
         let state = payload["state"]?.string
         let terminal = ["final", "error", "aborted"].contains(state ?? "")
         if let task = sideTasks[key] {
-            guard name == "chat", terminal else { return [] }
+            guard name == "chat", terminal, run == task.run, sessions[task.child.id] === task.child,
+                  payload["sessionId"]?.string.map({ $0 == task.child.id }) ?? true else { return [] }
             sideTasks[key] = nil
+            guard sessions[task.session.id] === task.session, task.session.attached else { return [] }
             let text = Self.text(payload["message"]?.object?["content"])
             return [task.session.event(task.kind + ".complete", [
                 "task_id": .string(run), "question": .string(task.question),
@@ -181,7 +183,7 @@ extension OpenClawGateway {
             request["sessionId"] = .string(id)
             request["expectedSessionId"] = .string(id)
             unconfirmedSide = fork.key
-            sideTasks[fork.key] = (session, "background", text)
+            sideTasks[fork.key] = (session, fork, nonce, "background", text)
         } else if method == "prompt.submit" {
             let files = session.staged.filter { $0.submission == nonce }
             for file in files {
@@ -205,6 +207,7 @@ extension OpenClawGateway {
             throw DirectHermesError.invalidResponse
         }
         if side {
+            if let key = unconfirmedSide, sideTasks[key] != nil { sideTasks[key]?.run = run }
             unconfirmedSide = nil
             return .object(["task_id": .string(run)])
         }

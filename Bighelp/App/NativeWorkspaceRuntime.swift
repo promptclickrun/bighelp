@@ -810,10 +810,12 @@ final class NativeWorkspaceRuntime {
             // Hermes' own list says nothing about the plugin. Until the plugin's list is read,
             // its features are unknown rather than missing, so no screen asks for an update
             // while a reconnect is still under way.
+            var deniedRoomOperations = Set<WorkspaceCapability>()
             var pluginFeaturesKnown = false
             func publishCapabilities() throws {
                 try require(owner, request: request)
                 var availability = manifest.operationAvailability
+                for key in deniedRoomOperations { availability[key] = .unavailable(.unsupportedOperation) }
                 for capability in supported { availability[capability] = .available }
                 if !pluginFeaturesKnown {
                     for capability in Self.pluginCapabilities where availability[capability] != .available {
@@ -957,7 +959,14 @@ final class NativeWorkspaceRuntime {
             }
             await roomCatalog
             try require(owner, request: request)
-            if !usesOpenClaw && rooms.nativeExecutionAvailable {
+            if usesOpenClaw && !rooms.nativeExecutionAvailable {
+                // An installed coordinator can still decline this principal.
+                let denied: Set<WorkspaceCapability> = [.groupsCreate, .groupsSend, .groupsRename, .groupsStop,
+                    .groupsRetry, .groupsApprove, .groupsDisband, .groupPersonContext]
+                supported.subtract(denied)
+                // Override optimistic method discovery when publishing the final snapshot.
+                deniedRoomOperations = denied
+            } else if !usesOpenClaw && rooms.nativeExecutionAvailable {
                 supported.formUnion([.groupsRead, .groupsCreate, .groupsSend, .groupsRename, .groupsStop,
                                      .groupsRetry, .groupsApprove, .groupsDisband])
             }

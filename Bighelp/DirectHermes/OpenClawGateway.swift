@@ -30,7 +30,7 @@ final class OpenClawGateway {
     var questions = Set<String>()
     var keyIndex: [String: String] = [:]
     var admitting = Set<String>()
-    var sideTasks: [String: (session: OpenClawSession, kind: String, question: String)] = [:]
+    var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
         workspace = OpenClawWorkspace(scope: scope, call: call)
@@ -100,10 +100,21 @@ final class OpenClawGateway {
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
-        return prompts.receive(name, payload: payload) { key in
-            guard let id = self.keyIndex[key], self.sessions[id]?.attached == true else { return nil }
+        return prompts.receive(name, payload: payload, presenting: { self.promptParent($0)?.id }) { key in
+            guard let id = self.keyIndex[key] else { return nil }
+            if let task = self.sideTasks[key],
+               let run = (payload["request"]?.object?["runId"] ?? payload["runId"])?.string,
+               run != task.run { return nil }
             return id
         }
+    }
+
+    func promptParent(_ physicalID: String) -> OpenClawSession? {
+        guard let origin = sessions[physicalID], keyIndex[origin.key] == physicalID else { return nil }
+        if origin.attached { return origin }
+        guard let task = sideTasks[origin.key], task.child === origin, task.session.attached,
+              sessions[task.session.id] === task.session else { return nil }
+        return task.session
     }
 
     func rpc(_ method: String, _ params: Object) async throws -> JSON {
@@ -290,7 +301,9 @@ final class OpenClawGateway {
             supported.formUnion([.agentToday, .agentTodayDetail])
         }
         if admin || scopes.contains("operator.approvals") {
-            if methods.contains("exec.approval.resolve") { supported.formUnion([.approvalsRead, .approvalsRespond]) }
+            if !methods.isDisjoint(with: ["exec.approval.resolve", "plugin.approval.resolve"]) {
+                supported.formUnion([.approvalsRead, .approvalsRespond])
+            }
         }
         if methods.contains("question.resolve"), admin || scopes.contains("operator.questions") {
             supported.formUnion([.clarificationRespond, .batchClarification])

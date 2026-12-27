@@ -42,7 +42,8 @@ enum OpenClawHandshake {
                 "client": .object(["id": .string(client), "mode": .string("ui"), "displayName": .string("Bighelp"),
                                    "platform": .string(platform), "version": .string("1.0")]),
                 "auth": .object(["token": .string(token)]), "scopes": .array(scopes.map(BighelpJSONValue.string)),
-                "caps": .array([.string("tool-events"), .string("exec-approvals"), .string("model-selection-policy"), .string("chat-history-queue-observation")]),
+                "caps": .array([.string("tool-events"), .string("exec-approvals"), .string("plugin-approvals"),
+                                 .string("approval-review-evidence"), .string("model-selection-policy"), .string("chat-history-queue-observation")]),
                 "device": .object(["id": .string(fingerprint), "nonce": .string(nonce), "signedAt": .integer(ts),
                                    "publicKey": .string(base64URL(key.publicKey.rawRepresentation)),
                                    "signature": .string(base64URL(signature))])

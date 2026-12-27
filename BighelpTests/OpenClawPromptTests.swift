@@ -195,6 +195,7 @@ struct OpenClawPromptTests {
         await bridge.pending(key, sessionID: runtime) { method, params in
             #expect(params.isEmpty)
             if method == "question.list" { return .object(["questions": .array([.object(other), .object(question([city]))])]) }
+            if method == "plugin.approval.list" { return .array([]) }
             #expect(method == "exec.approval.list")
             return .array([.object(exec)])
         }
@@ -220,5 +221,45 @@ struct OpenClawPromptTests {
         }
         #expect(attempts == 2)
         #expect(bridge.openRequests(runtime).isEmpty)
+    }
+}
+
+extension OpenClawPromptTests {
+    @Test func pluginApprovalsStayBoundToTheSpecificSessionAndPlugin() throws {
+        let bridge = OpenClawPrompts()
+        var source: Object = ["sessionKey": .string(key), "pluginId": .string("reports"),
+            "title": .string("Publish report"), "description": .string("Share with the team"),
+            "allowedDecisions": .array([.string("allow-once"), .string("deny")])]
+        var row: Object = ["id": .string("plugin:local"), "approvalKind": .string("plugin"), "expiresAtMs": expires]
+        let event = "plugin.approval.requested"
+        for field in ["sessionId", "agentId", "scope", "hasReviewEvidence"] {
+            source[field] = field == "hasReviewEvidence" ? .boolean(true) : .string("other")
+            row["request"] = .object(source)
+            #expect(receive(bridge, event, row).isEmpty)
+            source[field] = nil
+        }
+        source["sessionId"] = .string(runtime)
+        row["request"] = .object(source)
+        let prompt = try request(bridge, event, row)
+        #expect(prompt.params["tool_name"] == .string("plugin"))
+        #expect(prompt.params["description"]?.string?.contains("reports") == true)
+        let answer = DirectHermesServerResponse.result(.object(["choice": .string("deny"), "all": .boolean(false)]))
+        let response = try #require(try bridge.resolve(prompt, response: answer))
+        #expect(response.method == "plugin.approval.resolve")
+        #expect(response.physicalID == runtime)
+        #expect(response.params == ["decision": .string("deny"), "id": .string("plugin:local")])
+    }
+
+    @Test func staleQuestionsAreIgnoredAndChildRepliesRetainTheirOrigin() throws {
+        let bridge = OpenClawPrompts()
+        var row = question([city])
+        row["sessionId"] = .string("replaced")
+        #expect(receive(bridge, "question.requested", row).isEmpty)
+        row["sessionId"] = .string("child")
+        let result = bridge.receive("question.requested", payload: row, presenting: { _ in self.runtime }) { _ in "child" }
+        guard case .request(let ask) = result.first else { throw DirectHermesError.invalidResponse }
+        #expect(ask.sessionID == runtime)
+        let answer = try #require(try bridge.resolve(ask, response: .result(.object(["answer": .string("Rome")]))))
+        #expect(answer.physicalID == "child")
     }
 }

@@ -11,6 +11,8 @@ final class OpenClawPrompts {
 
     private struct Pending {
         let remoteID: String
+        let plugin: Bool
+        let physicalID: String
         let expiresAtMs: Int
         let request: DirectHermesServerRequest
         let questions: [Question]
@@ -31,7 +33,8 @@ final class OpenClawPrompts {
     /// resumed session. A resolution received while the RPC was in flight
     /// invalidates that snapshot. Retry once and prefer live events on churn.
     func pending(_ sessionKey: String, sessionID: String, call: OpenClawWorkspace.Call) async {
-        for (rpc, method) in [("exec.approval.list", "approval"), ("question.list", "clarify")] {
+        for (rpc, method) in [("exec.approval.list", "approval"), ("plugin.approval.list", "approval"),
+                              ("question.list", "clarify")] {
             for _ in 0..<2 {
                 let revision = resolutionRevision
                 guard !Task.isCancelled, let result = try? await call(rpc, [:]), !Task.isCancelled else { break }
@@ -39,7 +42,7 @@ final class OpenClawPrompts {
                 let rows = method == "approval" ? result.array : result.object?["questions"]?.array
                 for row in rows ?? [] {
                     guard let payload = row.object, let id = Self.text(payload["id"], limit: 4_096) else { continue }
-                    _ = admit(method, id: id, payload: payload) { key in
+                    _ = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list") { key in
                         key.utf8.elementsEqual(sessionKey.utf8) ? sessionID : nil
                     }
                 }
@@ -57,7 +60,7 @@ final class OpenClawPrompts {
     }
 
     func receive(_ event: String, payload: [String: JSON],
-                 sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
+                 presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
         var messages: [Message] = []
         for (id, entry) in entries where entry.expiresAtMs <= now {
             entries.removeValue(forKey: id)
@@ -65,20 +68,23 @@ final class OpenClawPrompts {
         }
         let method: String
         switch event {
-        case "exec.approval.requested", "exec.approval.resolved": method = "approval"
+        case "exec.approval.requested", "exec.approval.resolved",
+             "plugin.approval.requested", "plugin.approval.resolved": method = "approval"
         case "question.requested", "question.resolved": method = "clarify"
         default: return messages
         }
         guard let id = Self.text(payload["id"], limit: 4_096) else { return messages }
+        let plugin = event.hasPrefix("plugin.")
         if event.hasSuffix(".resolved") {
             resolutionRevision &+= 1
-            if let existing = existing(id: id, method: method) {
+            if let existing = existing(id: id, method: method), existing.plugin == plugin {
                 entries.removeValue(forKey: existing.request.id)
                 messages.append(existing.cancellation)
             }
             return messages
         }
-        if let request = admit(method, id: id, payload: payload, sessionID: sessionID) {
+        if let request = admit(method, id: id, payload: payload, plugin: plugin,
+                               presenting: presenting, sessionID: sessionID) {
             messages.append(.request(request))
         }
         return messages
@@ -88,22 +94,34 @@ final class OpenClawPrompts {
         entries.values.first { $0.request.method == method && $0.remoteID.utf8.elementsEqual(id.utf8) }
     }
 
-    private func admit(_ method: String, id: String, payload: Object,
-                       sessionID: (String) -> String?) -> DirectHermesServerRequest? {
+    private func admit(_ method: String, id: String, payload: Object, plugin: Bool,
+                       presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> DirectHermesServerRequest? {
         let source = method == "approval" ? payload["request"]?.object : payload
         guard existing(id: id, method: method) == nil, entries.count < DirectHermesServerRequestState.maximumOpenRequests,
               let expires = payload["expiresAtMs"]?.integer, expires > now,
               let source, let key = Self.text(source["sessionKey"], limit: 4_096),
-              let runtime = sessionID(key), !runtime.isEmpty else { return nil }
+              let physical = sessionID(key), !physical.isEmpty,
+              let runtime = presenting(physical), !runtime.isEmpty else { return nil }
+        for reported in [source["sessionId"], payload["sessionId"]].compactMap({ $0 }) where reported != .null {
+            guard reported == .string(physical) else { return nil }
+        }
+        if let agent = source["agentId"]?.string, !key.hasPrefix("agent:" + agent + ":") { return nil }
 
         var params: Object
         var questions: [Question] = []
         if method == "approval" {
-            guard payload["approvalKind"] == nil || payload["approvalKind"] == .string("exec"),
+            guard payload["approvalKind"] == .string(plugin ? "plugin" : "exec") || (!plugin && payload["approvalKind"] == nil),
                   payload["canDecide"] == nil || payload["canDecide"] == .boolean(true),
+                  payload["hasReviewEvidence"] != .boolean(true),
                   source["hasReviewEvidence"] == nil || source["hasReviewEvidence"] == .boolean(false),
-                  let approval = Self.approval(source, id: id) else { return nil }
-            params = approval
+                  source["reviewEvidence"] == nil else { return nil }
+            if plugin {
+                guard let approval = Self.pluginApproval(source, id: id) else { return nil }
+                params = approval
+            } else {
+                guard let approval = Self.approval(source, id: id) else { return nil }
+                params = approval
+            }
         } else {
             guard payload["status"] == .string("pending"), payload["answers"] == nil,
                   let rows = payload["questions"]?.array, (1...3).contains(rows.count) else { return nil }
@@ -119,14 +137,18 @@ final class OpenClawPrompts {
             }
             params["openclaw_question"] = .boolean(true)
         }
+        if physical != runtime, method == "approval" {
+            params["description"] = .string("Background task\n" + (params["description"]?.string ?? ""))
+        }
         params["session_id"] = .string(runtime)
         let request = DirectHermesServerRequest(id: UUID().uuidString, method: method, params: params)
-        entries[request.id] = Pending(remoteID: id, expiresAtMs: expires, request: request, questions: questions)
+        entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
+                                      request: request, questions: questions)
         return request
     }
 
     func resolve(_ request: DirectHermesServerRequest,
-                 response: DirectHermesServerResponse) throws -> (method: String, params: [String: JSON])? {
+                 response: DirectHermesServerResponse) throws -> (method: String, params: [String: JSON], physicalID: String)? {
         guard let entry = entries[request.id], entry.request == request else { return nil }
         resolutionRevision &+= 1
         entries.removeValue(forKey: request.id)
@@ -140,9 +162,10 @@ final class OpenClawPrompts {
                 throw DirectHermesError.invalidResponse
             }
             let decision = choice == .string("once") ? "allow-once" : "deny"
-            return ("exec.approval.resolve", ["id": id, "decision": .string(decision)])
+            return (entry.plugin ? "plugin.approval.resolve" : "exec.approval.resolve",
+                    ["id": id, "decision": .string(decision)], entry.physicalID)
         }
-        if fields.isEmpty { return ("question.resolve", ["id": id, "cancel": .boolean(true)]) }
+        if fields.isEmpty { return ("question.resolve", ["id": id, "cancel": .boolean(true)], entry.physicalID) }
         guard fields.count == 1 else { throw DirectHermesError.invalidResponse }
         var answers: Object = [:]
         if entry.questions.count == 1 {
@@ -154,12 +177,34 @@ final class OpenClawPrompts {
             }
             for question in entry.questions { answers[question.id] = try question.answers(values[question.id]) }
         }
-        return ("question.resolve", ["id": id, "answers": .object(["answers": .object(answers)])])
+        return ("question.resolve", ["id": id, "answers": .object(["answers": .object(answers)])], entry.physicalID)
     }
 
     private static func text(_ value: JSON?, limit: Int) -> String? {
         guard let text = value?.string, !text.isEmpty, text.utf8.count <= limit, !text.contains("\0") else { return nil }
         return text
+    }
+
+    /// Only ordinary, explicitly offered decisions belong on a one-time
+    /// confirmation sheet. Specialized evidence and grants stay in OpenClaw.
+    private static func pluginApproval(_ row: Object, id: String) -> Object? {
+        guard id.hasPrefix("plugin:"), row["scope"] == nil || row["scope"] == .null,
+              let plugin = text(row["pluginId"], limit: 128),
+              let title = text(row["title"], limit: 1_024),
+              let description = text(row["description"], limit: 16_384),
+              let offered = row["allowedDecisions"]?.array, offered.contains(.string("deny")) else { return nil }
+        let choices = offered.contains(.string("allow-once")) ? ["once", "deny"] : ["deny"]
+        var lines = ["OpenClaw plugin · " + plugin, description]
+        for key in ["severity", "toolName", "detail"] {
+            if let field = row[key], field != .null {
+                guard let value = text(field, limit: 16_384) else { return nil }
+                lines.append(value)
+            }
+        }
+        return ["request_id": .string(id), "command": .string(title),
+                "description": .string(lines.joined(separator: "\n")), "tool_name": .string("plugin"),
+                "choices": .array(choices.map(JSON.string)), "allow_permanent": .boolean(false),
+                "allow_session": .boolean(false)]
     }
 
     private static func approval(_ row: Object, id: String) -> Object? {

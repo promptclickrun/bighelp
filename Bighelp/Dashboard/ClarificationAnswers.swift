@@ -73,6 +73,6 @@ extension DashboardClarificationQuestion {
 extension DirectHermesPrompt.Question {
     var answerShape: ClarificationAnswers.Question {
         .init(choices: choices, isMultiSelect: isMultiSelect, lockedAnswer: lockedAnswer,
-              allowsCustomResponse: lockedAnswer == nil)
+              allowsCustomResponse: lockedAnswer == nil && allowsCustomResponse)
     }
 }

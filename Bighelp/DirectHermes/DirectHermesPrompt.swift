@@ -66,15 +66,23 @@ struct DirectHermesPrompt: Identifiable, Equatable {
         let choices: [String]
         let isMultiSelect: Bool
         let lockedAnswer: String?
+        // Stock Hermes permits typed answers. OpenClaw can require an offered option.
+        var allowsCustomResponse = true
     }
 
-    var title: String { kind == .approval ? "Approval requested" : "Hermes has a question" }
+    var title: String {
+        if kind == .approval { return "Approval requested" }
+        return payload["openclaw_question"] == .boolean(true) ? "Question" : "Hermes has a question"
+    }
     var detail: String {
         switch kind {
         case .approval:
             return approval?.description ?? approval?.command ?? "Review this request before responding."
         case .clarification:
             guard let clarification else { return "Review this request before responding." }
+            if payload["openclaw_question"] == .boolean(true) {
+                return clarification.isBatch ? "\(clarification.questions.count) questions" : clarification.questions.first?.question ?? title
+            }
             return clarification.isBatch
                 ? "Hermes has \(clarification.questions.count) questions."
                 : clarification.questions.first?.question ?? "Hermes has a question."
@@ -404,7 +412,7 @@ final class DirectHermesPromptStore {
                         id: question.id,
                         question: question.question,
                         choices: question.choices,
-                        allowsCustomResponse: question.lockedAnswer == nil,
+                        allowsCustomResponse: question.lockedAnswer == nil && question.allowsCustomResponse,
                         isMultiSelect: question.isMultiSelect,
                         lockedAnswer: question.lockedAnswer
                     )
@@ -762,6 +770,10 @@ final class DirectHermesPromptStore {
             // Keys this app doesn't know are ignored and null means absent: rejecting the
             // request makes Hermes give the agent a blank answer instead of waiting for you.
             func present(_ key: String) -> Bool { request.params[key].map { $0 != .null } ?? false }
+            func allowsCustom(_ row: [String: BighelpJSONValue], choices: [String]) -> Bool {
+                choices.isEmpty || request.params["openclaw_question"] != .boolean(true)
+                    || row["allows_custom_response"]?.boolean != false
+            }
             let hasSingle = present("question")
             let hasBatch = present("questions")
             guard hasSingle != hasBatch else { throw DirectHermesError.invalidResponse }
@@ -781,7 +793,8 @@ final class DirectHermesPromptStore {
                     content: .clarification(.init(
                         questions: [.init(
                             id: "$single", question: question, choices: choices,
-                            isMultiSelect: multi, lockedAnswer: nil
+                            isMultiSelect: multi, lockedAnswer: nil,
+                            allowsCustomResponse: allowsCustom(request.params, choices: choices)
                         )],
                         isBatch: false
                     ))
@@ -811,7 +824,8 @@ final class DirectHermesPromptStore {
                     question: question,
                     choices: choices,
                     isMultiSelect: multi,
-                    lockedAnswer: locked[Data(qid.utf8)]
+                    lockedAnswer: locked[Data(qid.utf8)],
+                    allowsCustomResponse: allowsCustom(object, choices: choices)
                 ))
             }
             guard locked.keys.allSatisfy(qids.contains) else { throw DirectHermesError.invalidResponse }
@@ -875,13 +889,19 @@ final class DirectHermesPromptStore {
     static func validatedAnswer(_ answer: String,
                                 for question: DirectHermesPrompt.Question) throws -> String {
         guard validAnswer(answer) else { throw DirectHermesWorkspaceError.expiredPrompt }
-        guard question.isMultiSelect else { return answer }
+        guard question.isMultiSelect else {
+            guard question.allowsCustomResponse || question.choices.contains(where: { $0.utf8.elementsEqual(answer.utf8) }) else {
+                throw DirectHermesWorkspaceError.expiredPrompt
+            }
+            return answer
+        }
         guard let data = answer.data(using: .utf8) else {
             throw DirectHermesWorkspaceError.expiredPrompt
         }
         guard let selected = try? JSONDecoder().decode([String].self, from: data) else {
             // The stock Clarify UI treats typed “Other” text as the whole
             // multi-select answer. The tool turns it into a one-item response.
+            guard question.allowsCustomResponse else { throw DirectHermesWorkspaceError.expiredPrompt }
             return answer
         }
         guard
@@ -906,7 +926,7 @@ final class DirectHermesPromptStore {
                 customCount += 1
             }
         }
-        guard customCount <= 1,
+        guard customCount <= (question.allowsCustomResponse ? 1 : 0),
               let encoded = try? JSONEncoder().encode(selected),
               let value = String(data: encoded, encoding: .utf8) else {
             throw DirectHermesWorkspaceError.expiredPrompt

@@ -117,7 +117,7 @@ struct SkillHubPageView: View {
         VStack(alignment: .leading, spacing: BighelpTokens.space8) {
             if model.isOpenClawInventory {
                 if let installedDocument {
-                    Text("SKILL.md").font(.bighelp(.label, weight: .semibold))
+                    Text("SKILL.md").font(.bighelp(BighelpTokens.labelTextStyle, weight: .semibold))
                     Text(verbatim: installedDocument)
                         .font(.bighelp(.footnote, design: .monospaced))
                         .textSelection(.enabled)

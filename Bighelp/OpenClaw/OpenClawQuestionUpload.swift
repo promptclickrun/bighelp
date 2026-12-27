@@ -58,6 +58,10 @@ struct OpenClawQuestionUpload: Sendable {
 
     private mutating func add(_ url: URL, relativePath: String?, accept: [String]) throws {
         try Task.checkCancellation()
+        var url = url
+        #if canImport(Darwin)
+        url.removeAllCachedResourceValues() // a cached size would misreport a file that changed
+        #endif
         let name = url.lastPathComponent
         let path = relativePath ?? name
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])

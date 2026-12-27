@@ -19,7 +19,8 @@ final class WatchRelay: NSObject {
     private let hasHost: @MainActor () -> Bool
     private let hostKey: @MainActor () -> String
     /// Messages already sent, so a repeat from the Watch isn't sent twice.
-    private var sentSessions: [UUID: String] = [:]
+    private var sentSessions: [UUID: (host: String, chat: String)] = [:]
+    private let requiresBinding: @MainActor () -> Bool
     private var sentOrder: [UUID] = []
 
     init(
@@ -27,13 +28,15 @@ final class WatchRelay: NSObject {
         workspace: @escaping WorkspaceProvider,
         boards: @escaping BoardProvider,
         hasHost: @escaping @MainActor () -> Bool,
-        hostKey: @escaping @MainActor () -> String
+        hostKey: @escaping @MainActor () -> String,
+        requiresBinding: @escaping @MainActor () -> Bool = { false }
     ) {
         self.session = session
         self.workspace = workspace
         self.boards = boards
         self.hasHost = hasHost
         self.hostKey = hostKey
+        self.requiresBinding = requiresBinding
         super.init()
     }
 
@@ -64,20 +67,25 @@ final class WatchRelay: NSObject {
 
     private func connected() async throws -> BighelpShortcutWorkspace {
         guard hasHost() else { throw WatchRelayError.noHost }
-        do { return try await workspace() } catch { throw WatchRelayError.unreachable }
+        let source = hostKey()
+        let result = try await workspace()
+        guard source == hostKey() else { throw WatchRelayError.unreachable }
+        return result
     }
 
     private func home() async -> WatchHome {
         guard hasHost() else { return .unavailable(.noHost) }
-        guard let workspace = try? await workspace() else { return .unavailable(.unreachable) }
+        let source = hostKey()
+        guard let workspace = try? await connected() else { return .unavailable(.unreachable) }
         try? await workspace.catalog.load()
         await workspace.featureStore.dashboardModel.refreshAfterExternalChange()
+        guard source == hostKey() else { return .unavailable(.unreachable) }
         let agents = workspace.agents.profiles
         let names = Dictionary(agents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let summaries = workspace.catalog.recentSummaries(includeCronSessions: false)
         return WatchHome(
             status: .ready,
-            hostKey: hostKey(),
+            hostKey: source, bindsComputer: true,
             agents: agents.prefix(WatchLimits.agents).map {
                 WatchAgent(id: $0.id, name: WatchWire.bounded($0.name, bytes: WatchLimits.name),
                            role: WatchWire.bounded($0.role, bytes: WatchLimits.name))
@@ -108,7 +116,11 @@ final class WatchRelay: NSObject {
     }
 
     private func send(_ outgoing: WatchOutgoing) async throws -> String {
-        if let sessionID = sentSessions[outgoing.id] { return sessionID }
+        let source = hostKey()
+        if let previous = sentSessions[outgoing.id] {
+            guard previous.host == source else { throw WatchRelayError.chatGone }
+            return previous.chat
+        }
         let text = outgoing.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw WatchRelayError.empty }
         let workspace = try await connected()
@@ -120,10 +132,11 @@ final class WatchRelay: NSObject {
             guard let record else { throw WatchRelayError.chatGone }
             agentID = record.agentIDs.first
         }
-        guard let agent = workspace.agents.resolvedAgent(explicitID: agentID) else { throw WatchRelayError.agentGone }
+        guard source == hostKey(), let agent = workspace.agents.resolvedAgent(explicitID: agentID) else { throw WatchRelayError.agentGone }
         let (sessionID, chat) = try await BighelpShortcutService.holdingHostConnection(named: "Bighelp Watch") {
             try await workspace.readyChat(agentID: agent.id, reusing: outgoing.sessionID)
         }
+        guard source == hostKey() else { throw WatchRelayError.chatGone }
         remember(outgoing.id, sessionID: sessionID)
         Telemetry.featureUsed(.watchChat)
 
@@ -133,8 +146,10 @@ final class WatchRelay: NSObject {
         chat.draft = text
         Task { @MainActor [weak self] in
             await BighelpShortcutService.holdingHostConnection(named: "Bighelp Watch reply") {
+                guard self?.hostKey() == source else { return }
                 await chat.send()
             }
+            guard self?.hostKey() == source else { return }
             workspace.featureStore.flushChatPersistence()
             self?.push(.replyReady(sessionID: sessionID))
         }
@@ -164,16 +179,18 @@ final class WatchRelay: NSObject {
     }
 
     private func decide(_ needID: String, _ choice: WatchDecision) async throws {
+        let source = hostKey()
         let workspace = try await connected()
         let dashboard = workspace.featureStore.dashboardModel
         await dashboard.refreshAfterExternalChange()
-        guard let item = dashboard.snapshot?.attentionItems.first(where: { $0.id == needID }),
+        guard source == hostKey(), let item = dashboard.snapshot?.attentionItems.first(where: { $0.id == needID }),
               case .approval(let summary) = item.interaction, !summary.isExpired(at: .now) else {
             throw WatchRelayError.needGone
         }
         guard let decision = ApprovalDecision(rawValue: choice.rawValue),
               summary.allowedDecisions.contains(decision) else { throw WatchRelayError.needGone }
         await BighelpShortcutService.holdingHostConnection(named: "Bighelp Watch approval") {
+            guard source == self.hostKey() else { return }
             await dashboard.respondToApproval(itemID: needID, decision: decision)
         }
         guard dashboard.snapshot?.attentionItems.contains(where: { $0.id == needID }) != true else {
@@ -182,11 +199,12 @@ final class WatchRelay: NSObject {
     }
 
     private func answer(_ needID: String, _ text: String) async throws {
+        let source = hostKey()
         let workspace = try await connected()
         let dashboard = workspace.featureStore.dashboardModel
         await dashboard.refreshAfterExternalChange()
         let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let item = dashboard.snapshot?.attentionItems.first(where: { $0.id == needID }),
+        guard source == hostKey(), let item = dashboard.snapshot?.attentionItems.first(where: { $0.id == needID }),
               case .clarification(let request) = item.interaction,
               WatchRelayProjection.isSimple(request), !request.isExpired(at: .now) else {
             throw WatchRelayError.needGone
@@ -195,6 +213,7 @@ final class WatchRelay: NSObject {
             throw WatchRelayError.empty
         }
         await BighelpShortcutService.holdingHostConnection(named: "Bighelp Watch answer") {
+            guard source == self.hostKey() else { return }
             await dashboard.respondToClarification(itemID: needID, response: answer)
         }
         guard dashboard.snapshot?.attentionItems.contains(where: { $0.id == needID }) != true else {
@@ -236,7 +255,7 @@ final class WatchRelay: NSObject {
     }
 
     private func remember(_ id: UUID, sessionID: String) {
-        sentSessions[id] = sessionID
+        sentSessions[id] = (hostKey(), sessionID)
         sentOrder.append(id)
         while sentOrder.count > 64 { sentSessions.removeValue(forKey: sentOrder.removeFirst()) }
     }
@@ -278,16 +297,21 @@ extension WatchRelay: WCSessionDelegate {
                              replyHandler: @escaping ([String: Any]) -> Void) {
         let reply = WatchReplyHandler(call: replyHandler)
         // Decode here: WatchConnectivity calls in on its own queue.
-        guard let request = try? WatchWire.decode(WatchRequest.self, key: WatchWire.requestKey, from: message) else {
+        let bound = try? WatchWire.decode(WatchComputerRequest.self, key: WatchWire.computerRequestKey, from: message)
+        guard let request = bound?.request ?? (try? WatchWire.decode(WatchRequest.self, key: WatchWire.requestKey, from: message)) else {
             reply.call(WatchRelay.payload(for: .failed(WatchRelayError.update.message)))
             return
         }
         Task { @MainActor [weak self] in
             guard let self else { return reply.call([:]) }
+            let source = self.hostKey()
+            let changed = WatchReply.failed("The selected computer changed. Refresh Home on your Watch.")
             let answer = await BighelpShortcutService.holdingHostConnection(named: "Bighelp Watch") {
-                await self.handle(request)
+                guard source == self.hostKey(), request == .home ||
+                    (bound?.matches(source) ?? !self.requiresBinding()) else { return changed }
+                return await self.handle(request)
             }
-            reply.call(WatchRelay.payload(for: answer))
+            reply.call(WatchRelay.payload(for: self.hostKey() == source ? answer : changed))
         }
     }
 }

@@ -436,7 +436,8 @@ struct BighelpApp: App {
                     supportsFeedback: connections.capabilities.supports(.agentBoardFeedback, owner: owner))
             },
             hasHost: { connections.hosts.selectedHostID != nil },
-            hostKey: { WatchRelay.hostKey(for: connections.hosts.selectedHostID) }
+            hostKey: { WatchRelay.hostKey(for: connections.hosts.selectedHostID) },
+            requiresBinding: { connections.hosts.hosts.contains(where: \.isOpenClaw) }
         )
     }
     #endif

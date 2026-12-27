@@ -52,6 +52,9 @@ struct OpenClawAdministrationView: View {
                 case .settings:
                     if settings != nil {
                         Section {
+                            if service.gateway.methods.contains("talk.speak"), service.gateway.canSend {
+                                NavigationLink("Read replies aloud") { OpenClawSpeechView(service: service, host: host) }
+                            }
                             if service.gateway.methods.contains("approval.history") {
                                 NavigationLink("Approval history") { OpenClawApprovalHistoryView(service: service) }
                             }

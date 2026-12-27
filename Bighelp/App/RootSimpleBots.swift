@@ -420,6 +420,17 @@ extension RootShellView {
         }
         #endif
         guard let connections else { return nil }
+        if connections.hosts.selectedHost?.isOpenClaw == true {
+            return SimpleBotVoiceSettings(settings: settings, computer: computer,
+                connection: { [weak connections] in connections?.owner?.cacheScopeID }, makeStore: { nil },
+                gateway: { [weak connections] in
+                    guard let connections, let owner = connections.owner, owner.cacheScopeID == computer,
+                          let direct = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
+                    return direct.gatewayAdministration(profile: agentID, current: { [weak connections] in
+                        connections?.owner == owner
+                    })
+                }, gatewayHost: workspaceHostName)
+        }
         return SimpleBotVoiceSettings(settings: settings, computer: computer,
             connection: { [weak connections] in
                 // The capabilities count too: a store can only be made once they say the computer speaks.

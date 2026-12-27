@@ -61,6 +61,46 @@ extension OpenClawGateway {
             methods.isSuperset(of: ["talk.catalog", "talk.client.create", "talk.client.close", "sessions.describe"])
     }
 
+    /// A live call stays on the transport where it started. A Gemini
+    /// constrained websocket uses the companion's one-use token. OpenClaw's
+    /// Google Duplex WebRTC ticket cannot authorize that websocket.
+    func handlesTalk(_ operation: String, _ fields: Object, hasCompanion: Bool) async throws -> Bool {
+        if operation == "native.voice.close" || operation == "native.voice.poll" {
+            return talks[fields["voiceId"]?.string ?? ""] != nil
+        }
+        guard supportsTalk, fields["provider"] != .string("gemini") else { return false }
+        guard hasCompanion else { return true }
+        let profile = try OpenClawWorkspace.required(fields["agentId"])
+        let stored = try OpenClawWorkspace.required(fields["sessionId"])
+        let session = try await resolve(id: stored, profile: profile)
+        guard session.attached else { throw WorkspaceClientError.ownerChanged }
+        let model = try Self.talkModel(fields)
+        let available = try await talkAvailable(session.key, model: model)
+        try Task.checkCancellation()
+        guard sessions[stored] === session, session.attached else { throw WorkspaceClientError.ownerChanged }
+        // A failed catalog read is not an invitation to start a paid call on
+        // a different transport. Only an authoritative absence falls through.
+        return available
+    }
+
+    private static func talkModel(_ fields: Object) throws -> String {
+        switch fields["provider"]?.string {
+        case "codex_subscription": return "gpt-live-1.1-codex"
+        case "api_key": return "gpt-live-1"
+        default: throw WorkspaceClientError.invalidRequest
+        }
+    }
+
+    private func talkAvailable(_ key: String, model: String) async throws -> Bool {
+        let result = try await call("talk.catalog", ["sessionKey": .string(key)])
+        let providers = try OpenClawWorkspace.rows(result.object?["realtime"]?.object?["providers"])
+        return providers.contains { provider in
+            provider["id"] == .string("openai") && provider["configured"] == .boolean(true) &&
+                provider["models"]?.array?.contains(.string(model)) == true &&
+                provider["transports"]?.array?.contains(.string("webrtc")) == true
+        }
+    }
+
     func closeTalk(_ voice: OpenClawTalk) async {
         if talks[voice.localID] === voice { talks[voice.localID] = nil }
         guard let id = voice.remoteID else { return }
@@ -94,21 +134,9 @@ extension OpenClawGateway {
         guard session.attached else { throw WorkspaceClientError.ownerChanged }
         try await refresh(session)
         let key = JSON.string(session.key)
-        let model: String
-        switch fields["provider"]?.string {
-        case "codex_subscription": model = "gpt-live-1.1-codex" // OAuth only, no API-key fallback.
-        case "api_key": model = "gpt-live-1"
-        default: throw WorkspaceClientError.invalidRequest
-        }
+        let model = try Self.talkModel(fields)
         if op == "native.voice.status" {
-            let result = try await call("talk.catalog", ["sessionKey": key])
-            let speech = result.object?["realtime"]?.object
-            let providers = try OpenClawWorkspace.rows(speech?["providers"])
-            let available = providers.contains { provider in
-                provider["id"] == .string("openai") && provider["configured"] == .boolean(true) &&
-                    provider["models"]?.array?.contains(.string(model)) == true &&
-                    provider["transports"]?.array?.contains(.string("webrtc")) == true
-            }
+            let available = try await talkAvailable(session.key, model: model)
             return ["enabled": .boolean(true), "available": .boolean(available), "interruptSupported": .boolean(false)]
         }
         guard op == "native.voice.offer", !local.isEmpty, local.utf8.count <= 128,

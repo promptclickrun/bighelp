@@ -18,6 +18,61 @@ struct OpenClawSpeechTests {
               body: ["text": .string(text)])
     }
 
+    @Test func talkOverridesAreScopedToComputerAndAgentWithAStaleRevisionGuard() async throws {
+        let scope = UUID().uuidString
+        let workspace = OpenClawWorkspace(scope: scope) { method, params in
+            if method == "agents.list" { return directory }
+            if params["text"] == .string("one") {
+                #expect(method == "talk.speak")
+                #expect(params["voiceId"] == .string("warm"))
+                #expect(params["modelId"] == .string("standard"))
+                #expect(params["speed"] == .number(1.5))
+            } else {
+                #expect(method == "tts.speak")
+                #expect(Set(params.keys) == ["text"])
+            }
+            return .object(["provider": .string("local"), "audioBase64": .string(first)])
+        }
+        let before = try await workspace.speechChoices(agent: "main")
+        #expect(!before.onGateway)
+        let selected = OpenClawWorkspace.SpeechOptions(voice: "warm", model: "standard", speed: 1.5)
+        try await workspace.setSpeech(selected, before: before, current: { true })
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await workspace.setSpeech(.init(), before: before, current: { true })
+        }
+        _ = try await workspace.speech(request("default", "one"), supportsTalkSpeech: true)
+        _ = try await workspace.speech(request("notes", "two"), supportsTalkSpeech: true)
+        let updated = try await workspace.speechChoices(agent: "main")
+        try await workspace.setSpeech(.init(), before: updated, current: { true })
+    }
+
+    @Test func sharedVoiceWritesPreserveOtherChoicesAndNeverFallBackAfterConflict() async throws {
+        var revision = 1
+        var settings: [String: JSON] = ["other": .string("keep")]
+        let workspace = OpenClawWorkspace(scope: UUID().uuidString) { method, params in
+            #expect(method == "bighelp.preferences")
+            #expect(params["agent"] == .string("notes"))
+            #expect(params["item"] == .string("voice"))
+            if let value = params["value"]?.object {
+                guard params["revision"] == .integer(revision) else { return .object(["conflict": .boolean(true)]) }
+                revision += 1
+                settings = value
+                return .object(["revision": .integer(revision)])
+            }
+            return .object(["revision": .integer(revision), "value": .object(settings)])
+        }
+        workspace.sharedAvailable = true
+        let baseline = try await workspace.speechChoices(agent: "notes")
+        #expect(baseline.onGateway)
+        try await workspace.setSpeech(.init(voice: "warm"), before: baseline, current: { true })
+        #expect(settings["other"] == .string("keep"))
+        #expect(settings["voiceId"] == .string("warm"))
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await workspace.setSpeech(.init(), before: baseline, current: { true })
+        }
+        #expect(settings["voiceId"] == .string("warm"))
+    }
+
     @Test func concurrentRequestsKeepClipsSeparateAndOnlySendText() async throws {
         let workspace = OpenClawWorkspace { method, params in
             if method == "agents.list" { return directory }

@@ -86,13 +86,15 @@ export function visiblePrefix(rows, through) {
 export function registerAgentCopy(api, sdk) {
   for (const method of ["bighelp.clone", "bighelp.checkpoint"]) {
     if (method === "bighelp.checkpoint" && api.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) continue;
+    const scope = method === "bighelp.clone" ? "operator.admin" : "operator.write";
     api.registerGatewayMethod(method, async ({ client, params, respond }) => {
       try {
         const auth = sdk.authority();
         const config = api.config;
         ensure(client?.connId && !client.internal?.syntheticClient && client.connect?.role === "operator" &&
           !auth?.personProfileId && !auth?.requiredGrantPluginId && auth?.attributionProfileId === "gateway-owner" &&
-          config.gateway?.auth?.mode === "token" && auth.scopes.includes("operator.admin"));
+          config.gateway?.auth?.mode === "token" && (auth.scopes.includes("operator.admin") ||
+            (scope === "operator.write" && auth.scopes.includes("operator.read") && auth.scopes.includes("operator.write"))));
         await auth.revalidate();
         const current = () => auth.assertCurrent();
         const call = async (name, fields) => {
@@ -169,6 +171,6 @@ export function registerAgentCopy(api, sdk) {
       } catch {
         respond(false, undefined, { code: "INVALID_REQUEST", message: "Agent copy could not be confirmed. Refresh before retrying." });
       }
-    }, { scope: "operator.admin" });
+    }, { scope });
   }
 }

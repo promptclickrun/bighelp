@@ -56,19 +56,20 @@ struct OpenClawUsageTests {
              "sessions": .array([.object(["agentId": .string("writer"), "sessionId": .string(id),
                   "usage": .object(["firstActivity": .integer(1_735_689_600_000)])])])]
         }
-        var duplicate = false
-        let workspace = OpenClawWorkspace { method, payload in
-            #expect(method == "sessions.usage")
-            #expect(payload["offset"] == .integer(1))
-            return .object(report(offset: 1, id: duplicate ? "first" : "second"))
+        func reader(secondID: String) -> OpenClawWorkspace {
+            OpenClawWorkspace { method, payload in
+                #expect(method == "sessions.usage")
+                #expect(payload["offset"] == .integer(1))
+                return .object(report(offset: 1, id: secondID))
+            }
         }
+        let workspace = reader(secondID: "second")
         let first = report(offset: 0, id: "first")
         let params: Object = ["agentId": .string("writer")]
         let output = try await workspace.usageHours(first, params: params, zone: zone)
         #expect(output?.array?.count == 24)
         #expect(output?.array?[1] == .integer(2))
-        duplicate = true
-        #expect(try await workspace.usageHours(first, params: params, zone: zone) == nil)
+        #expect(try await reader(secondID: "first").usageHours(first, params: params, zone: zone) == nil)
     }
 
     @Test func activityDoesNotEstimateHoursFromIncompleteSessionPages() throws {

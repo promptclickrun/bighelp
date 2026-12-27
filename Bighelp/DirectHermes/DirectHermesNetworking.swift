@@ -634,8 +634,11 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         let outboundLimit = isAttachment && openClaw != nil ? 24 * 1_024 * 1_024 : Self.outboundLimit(method: method, params: params)
         try DirectHermesWire.validateValueSize(object, limit: outboundLimit)
         let data: Data
-        do { data = try JSONEncoder().encode(object) }
-        catch { throw DirectHermesError.invalidResponse }
+        do {
+            let encoder = JSONEncoder()
+            if openClaw != nil { encoder.outputFormatting = .withoutEscapingSlashes }
+            data = try encoder.encode(object)
+        } catch { throw DirectHermesError.invalidResponse }
         guard data.count <= outboundLimit else { throw DirectHermesError.messageTooLarge }
         let queuedLimit = isAttachment ? DirectHermesFileAttachments.maximumFrameBytes : Self.maximumQueuedBytes
         guard queuedBytes + data.count <= queuedLimit else { throw DirectHermesError.tooManyRequests }

@@ -92,3 +92,22 @@ struct OpenClawAgentFeaturesTests {
         #expect(host.documents["main/SOUL.md"] == "Changed remotely.")
     }
 }
+
+extension OpenClawAgentFeaturesTests {
+    @Test func policyCopyDoesNotShareDirectoriesProvidersOrSandboxMounts() {
+        let policy = OpenClawWorkspace.copyablePolicy([
+            "workspace": .string("/private/workspace"),
+            "model": .object(["primary": .string("fixture/demo"), "extra": .string("private")]),
+            "tools": .object(["allow": .array([.string("read")]), "exec": .object(["pathPrepend": .string("/private")])]),
+            "sandbox": .object(["mode": .string("all"), "scope": .string("shared"), "docker": .object(["binds": .array([.string("/private")])])]),
+            "memorySearch": .object(["enabled": .boolean(true), "extraPaths": .array([.string("/private")])]),
+            "params": .object(["extraHeaders": .object(["value": .string("private")])])
+        ])
+        #expect(policy["model"] == .object(["primary": .string("fixture/demo")]))
+        #expect(policy["tools"] == .object(["allow": .array([.string("read")])]))
+        #expect(policy["sandbox"] == .object(["mode": .string("all"), "scope": .string("agent")]))
+        #expect(policy["memorySearch"] == .object(["enabled": .boolean(true)]))
+        #expect(policy["workspace"] == nil)
+        #expect(policy["params"] == nil)
+    }
+}

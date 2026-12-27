@@ -105,7 +105,7 @@ extension OpenClawGateway {
             child = try remember(row, profile: session.profile)
             _ = try await edit(child, fields: ["title": title])
         } else {
-            guard methods.contains("bighelp.checkpoint"), scopes.contains("operator.admin"),
+            guard methods.contains("bighelp.checkpoint"), canSend,
                   let entry = rows[count - 1].object?["entry_id"]?.string, !entry.isEmpty else {
                 throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
                     "This checkpoint requires Bighelp conversation access on the OpenClaw host."))

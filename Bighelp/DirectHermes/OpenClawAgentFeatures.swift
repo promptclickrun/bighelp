@@ -76,6 +76,36 @@ extension OpenClawWorkspace {
         }
     }
 
+    /// Never copy an entire settings section. A sandbox may include mounts,
+    /// and a memory provider may point to a shared database or external path.
+    static func copyablePolicy(_ source: Object) -> Object {
+        var policy: Object = [:]
+        if let model = source["model"]?.string { policy["model"] = .string(model) }
+        if let skills = source["skills"]?.array, skills.allSatisfy({ $0.string != nil }) {
+            policy["skills"] = .array(skills)
+        }
+        let fields: [String: Set<String>] = [
+            "model": ["primary", "fallbacks"],
+            "tools": ["profile", "allow", "alsoAllow", "deny"],
+            "sandbox": ["mode", "scope", "workspaceAccess"],
+            "subagents": ["allowAgents", "model", "thinking", "maxConcurrent", "maxSpawnDepth", "maxChildrenPerAgent"],
+            "memorySearch": ["enabled"]
+        ]
+        for (section, keys) in fields {
+            guard let config = source[section]?.object else { continue }
+            var values = config.filter { keys.contains($0.key) && $0.value.object == nil }
+            if section == "sandbox", values["scope"] == .string("shared") {
+                values["scope"] = .string("agent")
+            }
+            if section == "subagents", let model = config["model"]?.object {
+                let selection = model.filter { ["primary", "fallbacks"].contains($0.key) }
+                if !selection.isEmpty { values["model"] = .object(selection) }
+            }
+            if !values.isEmpty { policy[section] = .object(values) }
+        }
+        return policy
+    }
+
     /// Use Gateway merge-by-id and an exact base hash. Exclude identity,
     /// other agents' directories, routing, secrets and ownership grants.
     func copyPolicy(from: String, to: String) async throws {
@@ -87,10 +117,10 @@ extension OpenClawWorkspace {
             if keyed { return agents["entries"]?.object?[id]?.object }
             return agents["list"]?.array?.first(where: { $0.object?["id"] == .string(id) })?.object
         }
-        guard entry(agents, id: to) != nil else { throw WorkspaceClientError.conflict }
-        let source = entry(agents, id: from) ?? [:]
-        let keys: Set<String> = ["model", "skills", "tools", "subagents", "sandbox", "memorySearch", "params"]
-        var agent = source.filter { keys.contains($0.key) }
+        guard entry(agents, id: to) != nil, let source = entry(agents, id: from) else {
+            throw WorkspaceClientError.conflict
+        }
+        var agent = Self.copyablePolicy(source)
         guard !agent.isEmpty else { return }
         if !keyed { agent["id"] = .string(to) }
         let updates: Object = keyed ? ["entries": .object([to: .object(agent)])] : ["list": .array([.object(agent)])]

@@ -31,8 +31,10 @@ final class OpenClawPrompts {
     var secureTransport = false
     var gatewayBaseURL: URL?
 
-    func isPending(id: String, sessionID: String) -> Bool {
-        entries.values.contains { $0.remoteID == id && $0.physicalID == sessionID && $0.expiresAtMs > now }
+    func isPending(id: String, sessionID: String, localID: String?) -> Bool {
+        guard let localID, let entry = entries[localID] else { return false }
+        return entry.request.method == "clarify" && entry.remoteID.utf8.elementsEqual(id.utf8)
+            && entry.physicalID.utf8.elementsEqual(sessionID.utf8) && entry.expiresAtMs > now
     }
 
     func needsEvidence(_ row: [String: JSON]) -> Bool {
@@ -143,6 +145,7 @@ final class OpenClawPrompts {
         }
         if let agent = source["agentId"]?.string, !key.hasPrefix("agent:" + agent + ":") { return nil }
 
+        let localID = UUID().uuidString
         var params: Object
         var questions: [Question] = []
         if method == "approval" {
@@ -183,7 +186,7 @@ final class OpenClawPrompts {
                   let rows = payload["questions"]?.array, (1...10).contains(rows.count) else { return nil }
             for row in rows {
                 guard let fields = row.object, let question = Question(fields, message: payload["message"]?.string,
-                    secure: secureTransport, baseURL: gatewayBaseURL, requestID: id, sessionID: physical, sessionKey: key),
+                    secure: secureTransport, baseURL: gatewayBaseURL, requestID: id, sessionID: physical, sessionKey: key, localID: localID),
                       !questions.contains(where: { $0.id == question.id }) else { return nil }
                 questions.append(question)
             }
@@ -198,7 +201,7 @@ final class OpenClawPrompts {
             params["description"] = .string("Background task\n" + (params["description"]?.string ?? ""))
         }
         params["session_id"] = .string(runtime)
-        let request = DirectHermesServerRequest(id: UUID().uuidString, method: method, params: params)
+        let request = DirectHermesServerRequest(id: localID, method: method, params: params)
         entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
                                       request: request, questions: questions)
         return request
@@ -319,7 +322,7 @@ final class OpenClawPrompts {
 
         @MainActor
         init?(_ row: Object, message: String?, secure: Bool, baseURL: URL?, requestID: String,
-              sessionID: String, sessionKey: String) {
+              sessionID: String, sessionKey: String, localID: String) {
             guard let id = text(row["questionId"], limit: 4_096),
                   let question = text(row["question"], limit: 65_536),
                   let rows = row["options"]?.array, rows.count <= 64,
@@ -387,6 +390,7 @@ final class OpenClawPrompts {
             input["isSecret"] = .boolean(secret)
             input["allowEmpty"] = .boolean(allowEmpty)
             input["requestId"] = .string(requestID)
+            input["localId"] = .string(localID)
             input["sessionId"] = .string(sessionID)
             input["sessionKey"] = .string(sessionKey)
             input["gatewayBaseURL"] = baseURL.map { .string($0.absoluteString) }

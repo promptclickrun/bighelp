@@ -316,11 +316,18 @@ extension OpenClawPromptTests {
                 "selection": .string("explicit"), "userOptions": .object(["kind": .string("file")])])]
         let ask = try request(bridge, "question.requested", question([field, resource]))
         let rows = try #require(ask.params["questions"]?.array)
-        #expect(rows[0].object?["gateway_input"]?.object?["sessionId"] == .string(runtime))
+        let metadata = try #require(rows[0].object?["gateway_input"]?.object)
+        let remote = try #require(metadata["requestId"]?.string)
+        #expect(metadata["sessionId"] == .string(runtime))
+        #expect(metadata["localId"] == .string(ask.id))
+        #expect(bridge.isPending(id: remote, sessionID: runtime, localID: ask.id))
         #expect(rows[1].object?["gateway_input"]?.object?["resource"] == resource["resource"])
         let response: Object = ["desk": .string("Done"), "files": .string(#"["file:a","file:b"]"#)]
         let answer = try #require(try bridge.resolve(ask, response: .result(.object(["answers": .object(response)]))))
         #expect(answer.params["answers"]?.object?["answers"]?.object?["files"] == .array([.string("file:a"), .string("file:b")]))
+        let replacement = try request(bridge, "question.requested", question([field]))
+        #expect(!bridge.isPending(id: remote, sessionID: runtime, localID: ask.id))
+        #expect(bridge.isPending(id: remote, sessionID: runtime, localID: replacement.id))
         let shape = ClarificationAnswers.Question(choices: [], isMultiSelect: false, lockedAnswer: nil,
                                                   allowsCustomResponse: true, gatewayInput: [:])
         #expect(ClarificationAnswers.answers(for: [shape, shape], selections: [:], ownWords: "unrelated") == nil)

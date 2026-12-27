@@ -62,15 +62,16 @@ enum WorkspaceInventoryDecoder {
         try D.unique(D.rows(payload["servers"]).map {
             let row = try D.object($0)
             let enabled = try bool(row, "enabled")
-            let environment = try D.rows(row["env"]).map { try D.text($0, maximum: 128) }
+            let openClaw = payload["source"] == .string("openclaw")
+            let environment = try openClaw ? nil : D.rows(row["env"]).map { try D.text($0, maximum: 128) }
             return try .init(
                 id: D.text(row["name"], maximum: 200),
                 title: D.text(row["name"], maximum: 200),
-                summary: "Connection managed by Hermes",
+                summary: openClaw ? "Connection managed by OpenClaw" : "Connection managed by Hermes",
                 status: enabled ? "Enabled in configuration" : "Disabled",
                 details: [
                     .init(label: "Transport", value: D.text(row["transport"], maximum: 32)),
-                    .init(label: "Environment variables", value: environment.count.formatted()),
+                    .init(label: "Environment variables", value: environment?.count.formatted() ?? "Not reported"),
                     .init(label: "Runtime connection", value: "Not checked by this inventory")
                 ]
             )

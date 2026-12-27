@@ -152,8 +152,8 @@ struct OpenClawWorkspaceTests {
             ])])])])
         }
         let result = try await workspace.rpc("mcp.servers.list", [:])
-        #expect(result == .object(["servers": .array([.object(["name": .string("issues"),
-            "transport": .string("http"), "enabled": .boolean(true), "args": .array([])])])]))
+        #expect(result == .object(["source": .string("openclaw"), "servers": .array([.object(["name": .string("issues"),
+            "transport": .string("sse"), "enabled": .boolean(true), "args": .array([])])])]))
     }
 
     @Test func scheduleMutationChecksAgentAndUsesConfigRevision() async throws {

@@ -70,7 +70,14 @@ struct HostPluginFeatureSection: View {
     }
 
     var body: some View {
-        if let lead {
+        if registry?.selectedWorkspace?.savedConnection?.isOpenClaw == true {
+            Section {
+                if let lead { lead.bighelpFont(.metadata).foregroundStyle(.secondary) }
+                if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
+                    Link("Optional OpenClaw plugin setup", destination: guide)
+                }
+            }
+        } else if let lead {
             // A row, not a header: a section whose rows are all hidden may not keep its modifiers
             // alive, and the check must run to find out whether the rows are needed at all.
             Section {

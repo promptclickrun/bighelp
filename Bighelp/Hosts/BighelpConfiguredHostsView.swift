@@ -129,7 +129,8 @@ enum HostStatus {
 
     /// "In use · Connected" for the computer in use; otherwise where it is.
     static func line(_ connection: HostConnectionStatus?, host: BighelpConfiguredHost) -> String {
-        connection.map { "In use · \($0.label)" } ?? host.endpoint.host
+        let status = connection.map { "In use · \($0.label)" } ?? host.endpoint.host
+        return host.isOpenClaw ? "OpenClaw · \(status)" : status
     }
 }
 
@@ -224,7 +225,14 @@ struct BighelpConfiguredHostView<Extras: View>: View {
         Form {
             if let host {
                 ComputerHeaderSection(host: host, registry: registry) { dismiss() }
-                if let operations, operations.ownsScope {
+                if host.isOpenClaw {
+                    Section("OpenClaw") {
+                        Text("Chat connects directly to the Gateway. The optional Bighelp plugin adds features such as boards and device access.")
+                        if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
+                            Link("Optional OpenClaw plugin setup", destination: guide)
+                        }
+                    }
+                } else if let operations, operations.ownsScope {
                     HostUpdatesSections(store: operations, plugin: updateModel)
                     if updateModel?.state == .notInstalled, let pluginModel {
                         HostPluginInstallationSection(model: pluginModel)
@@ -234,7 +242,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                 }
                 thisComputerSection(host)
                 ComputerAccessSection(host: host, registry: registry)
-                if let operations, operations.ownsScope {
+                if !host.isOpenClaw, let operations, operations.ownsScope {
                     HostAdvancedSections(store: operations, administration: tools,
                                          permissionCenter: permissionCenter)
                 }
@@ -254,7 +262,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .bighelpRefreshable {
-            await operations?.load()
+            if host?.isOpenClaw != true { await operations?.load() }
             await updateModel?.check()
         }
         .modifier(HostRenamePrompt(host: $renaming, registry: registry))
@@ -277,6 +285,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                 )
                 notificationModel = HostNotificationSetupModel(host: host, registry: registry)
                 await pluginModel?.refreshInstalledState()
+                guard !host.isOpenClaw else { return }
                 let update = HostPluginUpdateModel.model(for: host.id, registry: registry)
                 updateModel = update
                 await update.checkIfNeeded()
@@ -285,7 +294,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
         // The computer in use, while connected: its operations, over the registry's own connection.
         .task(id: ConnectionKey(inUse: isInUse, isConnected: isInUse && registry.selectedWorkspace?.isConnected == true,
                                 generation: registry.generation)) {
-            guard suppliedOperations == nil, isInUse, registry.selectedWorkspace?.isConnected == true else {
+            guard host?.isOpenClaw != true, suppliedOperations == nil, isInUse, registry.selectedWorkspace?.isConnected == true else {
                 kept = nil
                 return
             }
@@ -334,7 +343,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("hosts.providers")
             }
-            if let notificationModel {
+            if let notificationModel, !host.isOpenClaw || pluginIsInstalled {
                 NavigationLink {
                     Form { HostNotificationSetupSection(model: notificationModel) }
                         .bighelpFormSurface()

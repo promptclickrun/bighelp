@@ -116,7 +116,7 @@ struct FirstRunOnboardingView: View {
     private var progressHeader: some View {
         HStack(spacing: BighelpTokens.space16) {
             Group {
-                if step.allowsBack && !(step == .host && hostConnectionCommitted) {
+                if step.allowsBack && !(step == .host && hostConnectionCommitted) && !(step == .mode && usesOpenClaw) {
                     Button {
                         moveBack()
                     } label: {
@@ -199,7 +199,7 @@ struct FirstRunOnboardingView: View {
                 },
                 onFinished: {
                     isAfterConnect = true
-                    move(to: .plugin)
+                    move(to: usesOpenClaw ? .mode : .plugin)
                 }
             )
             .transition(stepTransition)
@@ -236,7 +236,7 @@ struct FirstRunOnboardingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityAddTraits(.isHeader)
 
-                    Text("Chat with the Hermes bots running on your computer. No separate Bighelp account required.")
+                    Text("Chat with Hermes or OpenClaw bots running on your computer. No separate Bighelp account required.")
                         .bighelpFont(.body)
                         .foregroundStyle(theme.secondaryText)
                         .multilineTextAlignment(.center)
@@ -420,10 +420,14 @@ struct FirstRunOnboardingView: View {
         }
     }
 
+    private var usesOpenClaw: Bool { registry.selectedWorkspace?.savedConnection?.isOpenClaw == true }
+
     private func restoreSavedProgress() {
         let destination: Step
         if registry.onboardingHostID != nil {
             destination = .host
+        } else if isAfterConnect && usesOpenClaw {
+            destination = .mode
         } else if isAfterConnect {
             // Connected already: pick up at the plugin, notifications or how-to-start step.
             destination = Step(rawValue: savedStepRawValue).flatMap { $0.rawValue > Step.host.rawValue ? $0 : nil }

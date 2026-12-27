@@ -49,9 +49,10 @@ struct HostSetupDraft: Equatable {
     var address = ""
     var port = ""
     var name = ""
+    var software: BighelpHostSoftware?
 }
 
-/// The address-first host wizard, used both at first run and by Add Host.
+/// Pick the software before any discovery. Reauthentication stays with the saved computer.
 @MainActor
 struct HostSetupView: View {
     let registry: BighelpHostRegistry
@@ -71,6 +72,10 @@ struct HostSetupView: View {
     /// What stands in front of Hermes at this address, found by trying it.
     @State private var protection: Protection?
     @State private var address = ""
+    @State private var software: BighelpHostSoftware?
+    private var openClaw: Bool { software == .openClaw }
+    @State private var openClawAdmin = false
+    @State private var deviceKey = OpenClawHandshake.newKey()
     @State private var port = ""
     @State private var name = ""
     /// Cloudflare Access service token; never kept in the retained draft.
@@ -104,13 +109,13 @@ struct HostSetupView: View {
 
     private enum Method: String, Identifiable { case dashboard, token, password, browser; var id: Self { self } }
     private enum Protection: Equatable { case cloudflareAccess, password }
-    private enum Step { case address, protection(Protection), signIn(HostAuthenticationDiscovery), connected }
+    private enum Step { case software, address, protection(Protection), signIn(HostAuthenticationDiscovery), connected }
 
     private var step: Step {
         if connectedHost != nil { return .connected }
         if let protection { return .protection(protection) }
         if let discovery { return .signIn(discovery) }
-        return .address
+        return software == nil && hostToAuthenticate == nil ? .software : .address
     }
 
     var body: some View {
@@ -118,6 +123,8 @@ struct HostSetupView: View {
             header
             connectionCheck
             switch step {
+            case .software:
+                softwareStep
             case .connected:
                 connectedStep
             case .address:
@@ -137,13 +144,15 @@ struct HostSetupView: View {
                 }
                 .listRowBackground(theme.surface)
             }
-            if connectedHost == nil, !firstRunPresentation {
+            if connectedHost == nil, !firstRunPresentation, software != nil {
                 Section { connectionAction }
                     .listRowBackground(Color.clear)
             }
             if case .address = step {
                 Section {
-                    Link("Need help connecting?", destination: URL(string: "https://hermes-agent.nousresearch.com/docs/user-guide/desktop#connecting-to-a-remote-backend")!)
+                    Link("Need help connecting?", destination: URL(string: openClaw
+                        ? "https://docs.openclaw.ai/gateway/remote"
+                        : "https://hermes-agent.nousresearch.com/docs/user-guide/desktop#connecting-to-a-remote-backend")!)
                         .bighelpFont(.label, weight: .regular)
                 }
                 .listRowBackground(Color.clear)
@@ -161,7 +170,7 @@ struct HostSetupView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if firstRunPresentation {
+            if firstRunPresentation, software != nil {
                 VStack(spacing: 0) {
                     Divider().overlay(theme.border)
                     if connectedHost != nil {
@@ -190,6 +199,7 @@ struct HostSetupView: View {
             if connectedHost == nil, hostToAuthenticate == nil,
                let onboardingHostID = registry.onboardingHostID,
                let host = registry.hosts.first(where: { $0.id == onboardingHostID }) {
+                software = host.software ?? .hermes
                 connectedHost = host
                 notifications = HostNotificationSetupModel(host: host, registry: registry)
                 onConnectionCommitted?(host)
@@ -200,12 +210,22 @@ struct HostSetupView: View {
                 address = draft.address
                 port = draft.port
                 name = draft.name
+                software = draft.software
             }
             guard let host = hostToAuthenticate else { return }
+            software = host.software ?? .hermes
             address = host.endpoint.identity
             name = host.name
             pendingID = host.id
             workspace = registry.workspace(for: host)
+            if host.isOpenClaw {
+                guard let key = workspace?.savedConnection?.openClawDeviceKey else {
+                    errorMessage = "Unlock this device to use the saved OpenClaw pairing."
+                    return
+                }
+                deviceKey = key
+                openClawAdmin = workspace?.savedConnection?.openClawAdmin == true
+            }
             discover()
         }
         .onChange(of: address) { _, _ in needsProxyPassword = false; invalidateDiscovery(); saveRetainedDraft() }
@@ -251,7 +271,7 @@ struct HostSetupView: View {
                     }
                         .bighelpFont(.label, weight: .regular)
                         .disabled(isWorking)
-                        .accessibilityIdentifier("host-setup.back")
+                        .accessibilityIdentifier(isEnteringAddress ? "host-setup.change-software" : "host-setup.back")
                 } else if !firstRunPresentation {
                     BighelpLogo(presentation: .mark, height: 36, motion: .idle, playback: .automatic).accessibilityHidden(true)
                 }
@@ -274,19 +294,21 @@ struct HostSetupView: View {
 
     private var headerTitle: String {
         switch step {
+        case .software: String(localized: "Connect a computer")
         case .address: hostToAuthenticate == nil ? String(localized: "Connect your computer") : String(localized: "Sign in again")
         case .protection(.cloudflareAccess): String(localized: "Cloudflare Access")
         case .protection(.password): String(localized: "Password needed")
-        case .signIn: hostToAuthenticate == nil ? String(localized: "Sign in to Hermes") : String(localized: "Sign in again")
+        case .signIn: hostToAuthenticate == nil ? (openClaw ? String(localized: "Sign in to OpenClaw") : String(localized: "Sign in to Hermes")) : String(localized: "Sign in again")
         case .connected: String(localized: "Connected")
         }
     }
 
     private var headerDetail: String {
         switch step {
-        case .address: hostToAuthenticate?.name ?? String(localized: "Where is Hermes running?")
+        case .software: String(localized: "Which software is running on this computer? You can add more computers and switch between them later.")
+        case .address: hostToAuthenticate?.name ?? (openClaw ? String(localized: "Where is OpenClaw running?") : String(localized: "Where is Hermes running?"))
         case .protection(.cloudflareAccess): String(localized: "This address is protected by Cloudflare Access. Enter its service token.")
-        case .protection(.password): String(localized: "This address asks for a username and password before Hermes.")
+        case .protection(.password): String(localized: "This address asks for a username and password before connecting.")
         case .signIn(let discovery): signInDetail(discovery)
         case .connected: String(localized: "Your bots are ready to chat.")
         }
@@ -325,17 +347,31 @@ struct HostSetupView: View {
         return URLComponents(string: entered.contains("://") ? entered : "https://" + entered)?.host ?? entered
     }
 
+    private var isEnteringAddress: Bool {
+        if case .address = step { true } else { false }
+    }
+
     private var canGoBack: Bool {
         switch step {
         case .protection: true
         case .signIn: hostToAuthenticate == nil
-        case .address, .connected: false
+        case .address: hostToAuthenticate == nil
+        case .software, .connected: false
         }
     }
 
     private func goBack() {
         BighelpKeyboard.dismiss()
         cancel()
+        if isEnteringAddress {
+            software = nil
+            openClawAdmin = false
+            customHeaderRows = []
+            accessClientID = ""
+            proxyUsername = ""
+            username = ""
+            saveRetainedDraft()
+        }
         if isSigningIn, usesCloudflareAccess || usesProxyPassword || needsProxyPassword {
             // Back from sign-in to the protection step it came through.
             protection = usesCloudflareAccess ? .cloudflareAccess : .password
@@ -351,9 +387,44 @@ struct HostSetupView: View {
         invalidateDiscovery()
     }
 
+    private var softwareStep: some View {
+        Section {
+            ForEach(BighelpHostSoftware.allCases) { option in
+                Button {
+                    software = option
+                    if option == .openClaw { deviceKey = OpenClawHandshake.newKey() }
+                    saveRetainedDraft()
+                } label: {
+                    HStack(spacing: BighelpTokens.space12) {
+                        Image(systemName: option == .hermes ? "terminal" : "network")
+                            .foregroundStyle(theme.action)
+                            .frame(width: 32)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(option.rawValue).bighelpFont(.label, weight: .semibold)
+                                .foregroundStyle(theme.primaryText)
+                            Text(option == .hermes ? String(localized: "Connect to a Hermes dashboard")
+                                 : String(localized: "Connect directly to an OpenClaw Gateway"))
+                                .bighelpFont(.metadata).foregroundStyle(theme.secondaryText)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(theme.secondaryText)
+                    }
+                    .padding(.vertical, BighelpTokens.space8)
+                    .contentShape(.rect)
+                }
+                .accessibilityIdentifier(option == .hermes ? "host-setup.hermes" : "host-setup.openclaw")
+            }
+        }
+        .listRowBackground(theme.surface)
+    }
+
     private var addressStep: some View {
         Section {
-            TextField("hermes.example.com or 192.168.1.20", text: $address)
+            if openClaw {
+                Text("Include the Gateway port. For an unencrypted Gateway on a private network, start with ws://. Chat works without a plugin.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            TextField(openClaw ? "gateway.example.com or 192.168.1.20:18789" : "hermes.example.com or 192.168.1.20", text: $address)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.continue)
                 .onSubmit { if !isWorking { discover() } }
@@ -437,7 +508,7 @@ struct HostSetupView: View {
                 }
                 .listRowBackground(Color.clear)
             }
-            if showsNotificationSetup {
+            if showsNotificationSetup && !openClaw {
                 HostNotificationSetupSection(model: notifications)
                     .listRowBackground(theme.surface)
             }
@@ -488,6 +559,7 @@ struct HostSetupView: View {
         case .protection(.cloudflareAccess): !accessClientID.isEmpty && !accessClientSecret.isEmpty
         case .protection(.password): !proxyUsername.isEmpty && !proxyPassword.isEmpty
         case .signIn(let discovery): canConnect(discovery)
+        case .software: false
         case .address, .connected: true
         }
     }
@@ -510,6 +582,12 @@ struct HostSetupView: View {
                 }.accessibilityIdentifier("direct-hermes.auth-picker")
             }
             if method == .token && discovery.supportsToken {
+                if openClaw {
+                    Toggle("Manage this Gateway", isOn: $openClawAdmin)
+                        .accessibilityIdentifier("host-setup.openclaw-admin")
+                    Text("Requests admin access for changes to bots, schedules and chat settings. Leave off for ordinary chat.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 SecureField(discovery.requiresAuthentication ? String(localized: "Access token") : String(localized: "Dashboard session token"), text: $token)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .accessibilityIdentifier("direct-hermes.token")
@@ -551,6 +629,8 @@ struct HostSetupView: View {
         switch method {
         case .dashboard:
             String(localized: "This computer doesn't need a sign-in.")
+        case .token where openClaw:
+            String(localized: "Paste your Gateway token. If OpenClaw asks to pair this device, approve it on your computer and connect again.")
         case .token where discovery.requiresAuthentication:
             String(localized: "Paste an access token from your sign-in provider.")
         case .token:
@@ -579,6 +659,11 @@ struct HostSetupView: View {
         }
     }
     private func discover() {
+        guard software != nil else { return }
+        if let host = hostToAuthenticate, host.isOpenClaw, workspace?.savedConnection?.openClawDeviceKey == nil {
+            errorMessage = "Unlock this device to use the saved OpenClaw pairing."
+            return
+        }
         // Each step swaps the form's rows. A field still holding the keyboard when its
         // row goes, while the keyboard closes, trips a UICollectionView assertion.
         BighelpKeyboard.dismiss()
@@ -618,7 +703,11 @@ struct HostSetupView: View {
     /// accepted for private addresses alone.
     private func endpointCandidates() throws -> [DirectHermesEndpoint] {
         if let host = hostToAuthenticate { return [host.endpoint] }
-        let typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        var typed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if openClaw {
+            if typed.lowercased().hasPrefix("wss://") { typed = "https://" + typed.dropFirst(6) }
+            if typed.lowercased().hasPrefix("ws://") { typed = "http://" + typed.dropFirst(5) }
+        }
         if typed.contains("://") {
             let plain = typed.lowercased().hasPrefix("http://")
             return [try HostAddressInput.endpoint(address: typed, port: port, allowPrivateHTTP: plain)]
@@ -633,6 +722,10 @@ struct HostSetupView: View {
         for (index, endpoint) in candidates.enumerated() {
             let sentProxyPassword = try stageAccess(for: endpoint)
             do {
+                if openClaw {
+                    return HostAuthenticationDiscovery(endpoint: endpoint, requiresAuthentication: true,
+                                                       nativePKCE: false, providers: [])
+                }
                 return try await HostAuthenticationDiscovery.discover(endpoint: endpoint)
             } catch let error as DirectHermesError where Self.mayBePlainHTTP(error) {
                 unstage(endpoint)
@@ -682,7 +775,7 @@ struct HostSetupView: View {
         let auth: DirectHermesAuthInput
         switch method {
         case .dashboard: auth = .dashboard
-        case .token: auth = .token(token)
+        case .token: auth = openClaw ? .openClaw(token: token, deviceKey: deviceKey, admin: openClawAdmin) : .token(token)
         case .password: auth = .passwordProvider(provider: provider, username: username, password: password)
         case .browser: auth = .browser(provider: provider.isEmpty ? nil : provider)
         }
@@ -795,7 +888,8 @@ struct HostSetupView: View {
         retainedDraft?.wrappedValue = HostSetupDraft(
             address: address,
             port: port,
-            name: name
+            name: name,
+            software: software
         )
     }
 }
@@ -810,6 +904,7 @@ extension HostSetupView {
               let scope = registry.accountScope,
               let endpoint = try? DirectHermesEndpoint(address: "https://studio.example.com") else { return false }
         let mode = arguments[index + 1]
+        software = .hermes
         name = "Studio Mac"
         if mode != "connected" {
             isWorking = true

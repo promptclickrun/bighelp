@@ -71,10 +71,10 @@ struct ScheduledTaskDetailView: View {
                 } message: {
                     Text(presentation(for: task).deleteConfirmationMessage)
                 }
-                .confirmationDialog("Run and resume this task?", isPresented: $isRunConfirmationPresented, titleVisibility: .visible) {
-                    Button("Run and resume") { Task { try? await store.runNow(id: task.id, agentID: task.agentID) } }
+                .confirmationDialog(store.usesOpenClaw ? "Run this OpenClaw task now?" : "Run and resume this task?", isPresented: $isRunConfirmationPresented, titleVisibility: .visible) {
+                    Button(store.usesOpenClaw ? "Run now" : "Run and resume") { Task { try? await store.runNow(id: task.id, agentID: task.agentID) } }
                 } message: {
-                    Text("Hermes resumes a paused schedule when it runs now. Future scheduled runs will be enabled too.")
+                    Text(store.usesOpenClaw ? task.openClawPolicy : "Hermes resumes a paused schedule when it runs now. Future scheduled runs will be enabled too.")
                 }
             } else {
                 ContentUnavailableView("Task unavailable", systemImage: "exclamationmark.triangle",
@@ -267,6 +267,10 @@ struct ScheduledTaskDetailView: View {
             detailLine("When", ScheduledTaskCopy.friendlySchedule(task), systemImage: "calendar")
             detailLine("Next run", nextRunValue(task), systemImage: "clock")
             detailLine("Results go to", deliveryName(task), systemImage: "paperplane")
+            if store.usesOpenClaw {
+                detailLine("Tools", task.openClawPolicy, systemImage: "wrench")
+                if let zone = task.openClawTimeZone { detailLine("Time zone", zone, systemImage: "globe") }
+            }
             detailLine(
                 "Last run",
                 store.lastRun(for: task)?.formatted(date: .abbreviated, time: .shortened) ?? "No runs yet",
@@ -317,7 +321,9 @@ struct ScheduledTaskDetailView: View {
                         detailLine("Model", model, systemImage: "cpu")
                     }
                     detailLine("Delivery target", task.deliveryTarget, systemImage: "point.3.connected.trianglepath.dotted")
-                    detailLine("Time zone", task.schedule.timeZoneDisclosure, systemImage: "globe")
+                    if !store.usesOpenClaw {
+                        detailLine("Time zone", task.schedule.timeZoneDisclosure, systemImage: "globe")
+                    }
                     if let execution = task.hostExecution {
                         if let script = execution.scriptName {
                             detailLine("Script", script, systemImage: "terminal")
@@ -386,7 +392,7 @@ struct ScheduledTaskDetailView: View {
     // MARK: - Helpers
 
     private func requestRun(_ task: ScheduledTask) {
-        if task.isPaused {
+        if task.isPaused || store.usesOpenClaw {
             isRunConfirmationPresented = true
         } else {
             Task { try? await store.runNow(id: task.id, agentID: task.agentID) }

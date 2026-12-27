@@ -291,6 +291,13 @@ struct ScheduledTask: Identifiable, Equatable, Sendable {
     var lastError: String? = nil
     var model: String? = nil
     var provider: String? = nil
+    var openClawTools: Bool? = nil
+    var openClawManaged: Bool? = nil
+    var openClawTimeZone: String? = nil
+
+    var openClawPolicy: String {
+        openClawTools == false ? "Runs without tools." : "This task can use the bot’s configured tools, including any allowed commands and messaging."
+    }
 
     var isPaused: Bool { status == .paused }
     var identity: ScheduledTaskIdentity { .init(profileID: agentID, jobID: id) }
@@ -308,24 +315,28 @@ struct ScheduledTaskHostExecution: Equatable, Sendable {
 }
 
 struct ScheduledTaskDraft: Equatable, Sendable {
+    var allowOpenClawTools = false
     let agentID: String
     var name: String
     var instructions: String
     var schedule: ScheduleInput
     var deliveryTarget: String
+    var openClawModel: String?
 
     init(
         agentID: String,
         name: String,
         instructions: String,
         schedule: ScheduleInput,
-        deliveryTarget: String = "loopdy"
+        deliveryTarget: String = "loopdy",
+        openClawModel: String? = nil
     ) {
         self.agentID = agentID
         self.name = name
         self.instructions = instructions
         self.schedule = schedule
         self.deliveryTarget = deliveryTarget
+        self.openClawModel = openClawModel
     }
 }
 
@@ -334,17 +345,20 @@ struct ScheduledTaskChanges: Equatable, Sendable {
     var instructions: String
     var schedule: ScheduleInput
     var deliveryTarget: String
+    var openClawModel: String?
 
     init(
         name: String,
         instructions: String,
         schedule: ScheduleInput,
-        deliveryTarget: String = "loopdy"
+        deliveryTarget: String = "loopdy",
+        openClawModel: String? = nil
     ) {
         self.name = name
         self.instructions = instructions
         self.schedule = schedule
         self.deliveryTarget = deliveryTarget
+        self.openClawModel = openClawModel
     }
 }
 
@@ -546,6 +560,12 @@ struct ScheduledTaskPresentation: Sendable {
     }
 
     func action(_ action: ScheduledTaskAction) -> ScheduledTaskActionAvailability {
+        if task.openClawManaged == false {
+            return .init(isVisible: true, isEnabled: false, reason: "Manage this task in OpenClaw.")
+        }
+        if task.openClawTools == true, action == .duplicate {
+            return .init(isVisible: true, isEnabled: false, reason: "Create a new task to choose its tool permissions.")
+        }
         if task.status == .completed, [.edit, .pauseOrResume, .runNow].contains(action) {
             return .init(isVisible: true, isEnabled: false, reason: "This task has completed. Create a new schedule for more work.")
         }

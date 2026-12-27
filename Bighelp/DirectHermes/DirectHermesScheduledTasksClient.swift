@@ -3,6 +3,10 @@ import Foundation
 @MainActor
 final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
     private let scope: DirectHermesCoreRequestScope
+    var openClawWorkspace: DirectHermesWorkspaceClient? {
+        guard let workspace = scope.workspace as? DirectHermesWorkspaceClient, workspace.usesOpenClaw else { return nil }
+        return workspace
+    }
     private let servingProfileID: String?
     private let http: (any DirectHermesAuthenticatedHTTP)?
     private var blueprintCatalog: [String: ScheduledTaskBlueprint] = [:]
@@ -289,8 +293,13 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
     func create(_ draft: ScheduledTaskDraft) async throws -> ScheduledTask {
         let profile = try DirectHermesCoreRequestScope.profile(draft.agentID)
         try scope.require(.schedulesEdit, profile: profile)
-        let fields = try await fields(name: draft.name, instructions: draft.instructions,
+        var fields = try await fields(name: draft.name, instructions: draft.instructions,
             schedule: draft.schedule, delivery: draft.deliveryTarget, profile: profile)
+        if openClawWorkspace != nil {
+            fields["allow_bot_tools"] = .boolean(draft.allowOpenClawTools)
+            fields["timezone"] = .string(draft.schedule.timeZoneID)
+            if let model = draft.openClawModel, !model.isEmpty { fields["model"] = .string(model) }
+        }
         try scope.require(.schedulesEdit, profile: profile)
         let response = try await scope.perform(.scheduledTaskCreate, fields.merging(["profile": .string(profile)]) { _, new in new })
         return try confirmed(response, profile: profile, id: nil, fields: fields)
@@ -302,9 +311,13 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         try scope.require(.schedulesEdit, profile: profile)
         // Blank instructions are for a task whose script or skills are the job; Hermes refuses
         // an update that leaves a task with nothing to run.
-        let fields = try await fields(name: changes.name, instructions: changes.instructions,
+        var fields = try await fields(name: changes.name, instructions: changes.instructions,
             schedule: changes.schedule, delivery: changes.deliveryTarget, profile: profile,
             allowsEmptyInstructions: true)
+        if openClawWorkspace != nil {
+            if let zone = changes.schedule.requestedTimeZoneID { fields["timezone"] = .string(zone) }
+            if let model = changes.openClawModel { fields["model"] = model.isEmpty ? .null : .string(model) }
+        }
         try scope.require(.schedulesEdit, profile: profile)
         let response = try await scope.perform(.scheduledTaskUpdate, [
             "profile": .string(profile), "id": .string(id), "updates": .object(fields)
@@ -374,6 +387,14 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                            fields: [String: BighelpJSONValue]) throws -> ScheduledTask {
         let task = try DirectHermesScheduledTaskCodec.task(.object(response), profile: profile)
         if let id, !task.id.utf8.elementsEqual(id.utf8) { throw WorkspaceClientError.outcomeUnknown }
+        if openClawWorkspace != nil {
+            if let zone = fields["timezone"]?.string, response["schedule"]?.object?["kind"] == .string("cron"),
+               response["openclaw_timezone"] != .string(zone) { throw WorkspaceClientError.outcomeUnknown }
+            if let value = fields["model"] {
+                let saved = [task.provider, task.model].compactMap { $0 }.joined(separator: "/")
+                guard saved == (value.string ?? "") else { throw WorkspaceClientError.outcomeUnknown }
+            }
+        }
         guard let name = fields["name"]?.string, task.name.utf8.elementsEqual(name.utf8),
               let prompt = fields["prompt"]?.string, task.instructions.utf8.elementsEqual(prompt.utf8),
               let deliver = fields["deliver"]?.string, task.deliveryTarget.utf8.elementsEqual(deliver.utf8),

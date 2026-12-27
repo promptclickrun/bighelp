@@ -27,6 +27,16 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
     var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    func scheduleModels(profile: String) async throws -> [String] {
+        try check(capturedOwner)
+        guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw,
+              gateway.methods.contains("models.list") else { return [] }
+        let models = try await gateway.workspace.scheduleModels(profile)
+        try check(capturedOwner)
+        guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+        return models
+    }
+
     func gatewayAdministration(profile: String) -> OpenClawAdministration? {
         (rpc as? DirectHermesClient)?.gatewayAdministration(profile: profile, current: { [weak self] in
             guard let self else { return false }
@@ -166,7 +176,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             try check(expectedOwner)
             return result
         }
-        let route = try Self.route(operation, payload: payload)
+        let route = try Self.route(operation, payload: payload, openClaw: usesOpenClaw)
         let result: BighelpJSONValue
         do {
             switch route {
@@ -299,7 +309,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case http(DirectHermesHTTPRequest)
     }
 
-    static func route(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue]) throws -> Route {
+    static func route(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue], openClaw: Bool = false) throws -> Route {
         try DirectHermesWire.validateValueSize(.object(payload),
                                               limit: operation == .profilesSetAsset ? 2_800_000 : 1_048_576)
         switch operation {
@@ -720,9 +730,10 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .scheduledTaskDeliveryTargets:
             return try get("/api/cron/delivery-targets", payload, allowed: [])
         case .scheduledTaskCreate:
-            try fields(payload, allowed: ["profile", "schedule", "prompt", "name", "paused", "paused_reason",
-                                          "deliver", "skills", "model", "provider", "context_from", "workdir"],
-                       required: ["profile", "schedule"])
+            var allowed: Set<String> = ["profile", "schedule", "prompt", "name", "paused", "paused_reason",
+                                        "deliver", "skills", "model", "provider", "context_from", "workdir"]
+            if openClaw { allowed.formUnion(["timezone", "allow_bot_tools"]) }
+            try fields(payload, allowed: allowed, required: ["profile", "schedule"])
             return .http(.init(path: "/api/cron/jobs", method: .post,
                                query: try queryItems(["profile": payload["profile"] ?? .null]),
                                body: removing("profile", from: payload)))

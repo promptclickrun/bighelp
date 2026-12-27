@@ -8,6 +8,9 @@ struct ScheduledTaskEditorView: View {
     let task: ScheduledTask?
     let directory: AgentDirectoryStore?
     let onBrowseIdeas: (() -> Void)?
+    @State private var modelOptions: [String] = []
+    @State private var selectedModel: String
+    @State private var allowBotTools = false
     @State private var name: String
     @State private var instructions: String
     @State private var selectedAgentID: String
@@ -48,7 +51,8 @@ struct ScheduledTaskEditorView: View {
         _selectedAgentID = State(initialValue: task?.agentID ?? agent.id)
         _cadence = State(initialValue: ScheduleCadence(picker: picker, describing: isDescribed))
         _descriptionText = State(initialValue: description)
-        let delivery = task?.deliveryTarget ?? "loopdy"
+        _selectedModel = State(initialValue: [task?.provider, task?.model].compactMap { $0 }.joined(separator: "/"))
+        let delivery = task?.deliveryTarget ?? (store.usesOpenClaw ? "local" : "loopdy")
         _selectedDeliveryID = State(initialValue: delivery.contains(":")
             ? ScheduledTaskDeliverySelection.manualID
             : delivery)
@@ -63,6 +67,7 @@ struct ScheduledTaskEditorView: View {
             whatSection
             agentSection
             whenSection
+            if store.usesOpenClaw { openClawSettings }
             deliverySection
             if nerdModeEnabled { advancedSection }
 
@@ -104,6 +109,13 @@ struct ScheduledTaskEditorView: View {
                     )
                     .accessibilityIdentifier("scheduled-task.editor.save")
             }
+        }
+        .task(id: selectedAgentID) {
+            guard store.usesOpenClaw else { return }
+            let models = await store.scheduleModels(agentID: selectedAgentID)
+            guard !Task.isCancelled else { return }
+            modelOptions = models
+            if task == nil, !models.contains(selectedModel) { selectedModel = "" }
         }
         .task {
             await store.loadDeliveryTargets()
@@ -303,11 +315,34 @@ struct ScheduledTaskEditorView: View {
             TextField("For example, Every weekday at 8 AM", text: $descriptionText, axis: .vertical)
                 .lineLimit(2...5)
                 .accessibilityIdentifier("scheduled-task.editor.describe")
-            Text("You’ll confirm this exact schedule before saving. If Hermes can’t understand it, your text stays here.")
+            Text(store.usesOpenClaw ? "Review the schedule and time zone before saving." : "You’ll confirm this exact schedule before saving. If Hermes can’t understand it, your text stays here.")
                 .bighelpFont(.metadata)
                 .foregroundStyle(theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var openClawSettings: some View {
+        Section {
+            Picker("Model", selection: $selectedModel) {
+                Text("Bot default").tag("")
+                if !selectedModel.isEmpty, !modelOptions.contains(selectedModel) {
+                    Text(selectedModel).tag(selectedModel)
+                }
+                ForEach(modelOptions, id: \.self) { model in Text(model).tag(model) }
+            }
+            if task == nil {
+                Toggle("Allow the bot’s tools", isOn: $allowBotTools)
+            }
+            LabeledContent("Time zone", value: timeZoneID)
+        } header: {
+            Text("OpenClaw")
+        } footer: {
+            Text(task?.openClawPolicy ?? (allowBotTools
+                ? "Every run can use configured tools, including allowed commands and messaging."
+                : "Runs without tools. Results stay on this computer."))
+        }
+        .listRowBackground(theme.surface)
     }
 
     // MARK: - Delivery
@@ -322,12 +357,14 @@ struct ScheduledTaskEditorView: View {
                         .tag(target.id)
                         .disabled(!target.homeTargetSet)
                 }
-                Text("Other channel…")
-                    .tag(ScheduledTaskDeliverySelection.manualID)
+                if !store.usesOpenClaw {
+                    Text("Other channel…")
+                        .tag(ScheduledTaskDeliverySelection.manualID)
+                }
             }
             .accessibilityIdentifier("scheduled-task.editor.delivery")
 
-            if selectedDeliveryID == ScheduledTaskDeliverySelection.manualID {
+            if !store.usesOpenClaw, selectedDeliveryID == ScheduledTaskDeliverySelection.manualID {
                 TextField("platform:channel[:thread]", text: $manualDeliveryValue)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -415,7 +452,8 @@ struct ScheduledTaskEditorView: View {
     }
 
     private var timeZoneDisclosure: String {
-        task?.schedule.timeZoneDisclosure
+        if store.usesOpenClaw { return timeZoneID }
+        return task?.schedule.timeZoneDisclosure
             ?? "Requested time zone: \(timeZoneID). Hermes does not yet confirm the saved time zone."
     }
 
@@ -477,16 +515,20 @@ struct ScheduledTaskEditorView: View {
                     instructions: trimmedInstructions,
                     schedule: schedule,
                     deliveryTarget: deliveryTarget,
+                    openClawModel: store.usesOpenClaw ? selectedModel : nil,
                     agentID: task.agentID
                 )
             } else {
-                _ = try await store.create(ScheduledTaskDraft(
+                var draft = ScheduledTaskDraft(
                     agentID: selectedAgent.id,
                     name: trimmedName,
                     instructions: trimmedInstructions,
                     schedule: schedule,
-                    deliveryTarget: deliveryTarget
-                ))
+                    deliveryTarget: deliveryTarget,
+                    openClawModel: store.usesOpenClaw ? selectedModel : nil
+                )
+                draft.allowOpenClawTools = store.usesOpenClaw && allowBotTools
+                _ = try await store.create(draft)
             }
             dismiss()
         } catch let error as ScheduledTasksError {

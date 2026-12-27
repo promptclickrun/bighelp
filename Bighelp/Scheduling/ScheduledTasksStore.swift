@@ -49,6 +49,20 @@ final class ScheduledTasksStore {
         agentFilterID = initialAgentID
     }
 
+    private var openClaw: DirectHermesWorkspaceClient? {
+        // Resolve the current owner on every read. Holding the underlying
+        // client here would keep the previous computer after a host switch.
+        if let proxy = client as? WorkspaceScheduledTasksProxy,
+           let current = try? proxy.box.value() {
+            return (current as? DirectHermesScheduledTasksClient)?.openClawWorkspace
+        }
+        return (client as? DirectHermesScheduledTasksClient)?.openClawWorkspace
+    }
+    var usesOpenClaw: Bool { openClaw != nil }
+    func scheduleModels(agentID: String) async -> [String] {
+        (try? await openClaw?.scheduleModels(profile: agentID)) ?? []
+    }
+
     var visibleTasks: [ScheduledTask] {
         tasks
             .filter { task in
@@ -415,6 +429,7 @@ final class ScheduledTasksStore {
         instructions: String,
         schedule: ScheduleInput,
         deliveryTarget: String? = nil,
+        openClawModel: String? = nil,
         agentID: String? = nil
     ) async throws {
         let task = try requireTask(id: id, agentID: agentID)
@@ -423,7 +438,8 @@ final class ScheduledTasksStore {
             name: name,
             instructions: instructions,
             schedule: schedule,
-            deliveryTarget: resolvedDeliveryTarget
+            deliveryTarget: resolvedDeliveryTarget,
+            openClawModel: openClawModel
         )
         try await mutate(task, operation: {
             self.errorMessage = nil
@@ -437,7 +453,8 @@ final class ScheduledTasksStore {
                 name: name,
                 instructions: instructions,
                 schedule: schedule,
-                deliveryTarget: resolvedDeliveryTarget
+                deliveryTarget: resolvedDeliveryTarget,
+                openClawModel: openClawModel
             )
         })
     }

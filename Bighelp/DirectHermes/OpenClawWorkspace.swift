@@ -151,8 +151,10 @@ final class OpenClawWorkspace {
             return try await usage(profile, days: Int(query["days"] ?? "30"))
         case (.get, "/api/dashboard/plugins/hub"): return try await plugins()
         case (.get, "/api/mcp/servers"): return try await mcpServers()
-        case (.get, "/api/skills"), (.get, "/api/skills/content"):
-            return try await skills(profile, name: request.path == "/api/skills" ? nil : query["name"])
+        case (.get, "/api/skills"), (.get, "/api/skills/content"),
+             (.get, "/api/skills/hub/sources"), (.get, "/api/skills/hub/official"),
+             (.get, "/api/skills/hub/search"), (.get, "/api/skills/hub/preview"):
+            return try await skills(profile, route: request.path, query: query)
         case (.get, "/api/tools/toolsets"): return try await toolsets(profile)
         case (.get, "/api/messaging/platforms"): return try await channels()
         case (.get, "/api/files"), (.get, "/api/files/read"), (.get, "/api/fs/list"), (.get, "/api/fs/read-text"):

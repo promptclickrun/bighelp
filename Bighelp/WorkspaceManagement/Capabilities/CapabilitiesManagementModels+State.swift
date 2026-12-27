@@ -337,6 +337,19 @@ final class SkillsHubManagementModel: CapabilityActionTrackingState {
         searchResult = nil
     }
 
+    // OpenClaw's installed inventory is read-only. Its enable switch on the
+    // Gateway changes every bot, whereas this screen describes one bot.
+    var isOpenClawInventory: Bool {
+        snapshot?.sources.contains { $0.id == "openclaw-installed" } == true
+    }
+
+    func installedPreview(_ item: SkillHubItem) async throws -> SkillHubPreview {
+        guard isOpenClawInventory, item.isInstalled, snapshot?.installedIdentifiers.contains(item.id) == true else {
+            throw CapabilitiesManagementError.invalidRequest
+        }
+        return try await client.preview(identifier: item.id)
+    }
+
     func inspect(_ item: SkillHubItem) async {
         await perform {
             async let previewValue = client.preview(identifier: item.id)

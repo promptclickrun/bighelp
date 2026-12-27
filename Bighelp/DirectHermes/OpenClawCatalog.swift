@@ -3,34 +3,80 @@ import Foundation
 // MARK: - OpenClaw catalogs and workspace browsing
 
 extension OpenClawWorkspace {
-    func skills(_ profile: String, name: String?) async throws -> JSON {
+    /// OpenClaw's skills.update writes Gateway-wide configuration. Bighelp's
+    /// switches are per bot, so only expose the selected agent's read paths.
+    func skills(_ profile: String, route: String, query: [String: String]) async throws -> JSON {
         let id = try await agentID(profile)
+        let source = "openclaw-installed"
+        if route == "/api/skills/hub/official" {
+            // The Hermes editorial collection does not apply to OpenClaw.
+            return .object(["skills": .array([])])
+        }
         let result = try await call("skills.status", ["agentId": .string(id)]).object
         guard result?["agentId"]?.string == id else { throw WorkspaceClientError.invalidResponse }
         let rows = try Self.rows(result?["skills"])
-        if let name {
-            let matches = rows.filter { $0["name"]?.string == name }
-            guard matches.count == 1, let path = matches.first?["filePath"]?.string else {
-                throw WorkspaceClientError.invalidRequest
+        let groups = Dictionary(grouping: rows) { $0["name"]?.string ?? "" }
+        var entries: [(skill: Object, name: String, summary: String, origin: String, enabled: Bool)] = []
+        for row in rows {
+            guard let name = row["name"]?.string, name.utf8.count <= 64,
+                  name.range(of: "^[a-z0-9][a-z0-9._-]*$", options: .regularExpression) != nil,
+                  groups[name]?.count == 1, row["blockedByAgentFilter"] != .boolean(true),
+                  row["blockedByAllowlist"] != .boolean(true) else { continue }
+            let origin = row["source"]?.string ?? "OpenClaw"
+            let enabled = row["disabled"] != .boolean(true) && row["platformIncompatible"] != .boolean(true)
+                && row["eligible"] == .boolean(true)
+            let summary = row["description"]?.string ?? ""
+            guard origin.utf8.count <= 32, !origin.isEmpty, !origin.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  summary.utf8.count <= 4096, !summary.contains("\0") else { continue }
+            entries.append((row, name, summary, origin, enabled))
+        }
+        let installed: JSON = .array(entries.map { .string($0.name) })
+        func item(name: String, summary: String, origin: String) -> Object {
+            ["identifier": .string(name), "name": .string(name), "description": .string(summary),
+             "source": .string(source), "trust_level": .string("Installed"), "tags": .array([]),
+             "category": .string(origin), "installed": .boolean(true)]
+        }
+        switch route {
+        case "/api/skills":
+            // The Hub consumes the array directly. The workspace operation
+            // performer wraps this same array for the bot's skills catalog.
+            return .array(entries.map {
+                .object(["name": .string($0.name), "description": .string($0.summary),
+                    "category": .string($0.origin), "provenance": .string($0.origin), "enabled": .boolean($0.enabled)])
+            })
+        case "/api/skills/hub/sources":
+            let local: JSON = .object(["id": .string(source), "label": .string("OpenClaw"),
+                "available": .boolean(true), "searchable": .boolean(true)])
+            return .object(["sources": .array([local]), "featured": .array([]), "installed": installed,
+                "index_available": .boolean(true)])
+        case "/api/skills/hub/search":
+            guard ["all", source].contains(query["source"] ?? "all"), let term = query["q"], !term.isEmpty,
+                  term.utf8.count <= 512, let limit = Int(query["limit"] ?? "50"), (1...100).contains(limit)
+            else { throw WorkspaceClientError.invalidRequest }
+            let matches = entries.filter {
+                $0.name.localizedCaseInsensitiveContains(term) || $0.summary.localizedCaseInsensitiveContains(term)
             }
-            // Only the installed card discovered by the Gateway can be requested.
+            return .object(["results": .array(matches.prefix(limit).map {
+                .object(item(name: $0.name, summary: $0.summary, origin: $0.origin))
+            }), "source_counts": .object([source: .integer(matches.count)]), "installed": installed, "timed_out": .array([])])
+        default:
+            let preview = route == "/api/skills/hub/preview"
+            guard let name = query[preview ? "identifier" : "name"], let entry = entries.first(where: { $0.name == name }),
+                  let path = entry.skill["filePath"]?.string, !path.isEmpty else { throw WorkspaceClientError.invalidRequest }
+            // The path can only come from this agent's freshly discovered inventory.
             let file = try await call("skills.files.get", ["agentId": .string(id), "path": .string(path)]).object
-            guard file?["name"] == .string(name), let content = file?["content"]?.string else {
+            guard file?["name"] == .string(name), file?["path"]?.string?.utf8.elementsEqual(path.utf8) == true,
+                  let content = file?["content"]?.string, content.utf8.count <= 256_000, !content.contains("\0") else {
                 throw WorkspaceClientError.invalidResponse
+            }
+            if preview {
+                var card = item(name: name, summary: entry.summary, origin: entry.origin)
+                card["skill_md"] = .string(content)
+                card["files"] = .array([.string("SKILL.md")])
+                return .object(card)
             }
             return .object(["name": .string(name), "content": .string(content)])
         }
-        var names = Set<String>()
-        let entries: [JSON] = rows.compactMap { row in
-            guard let name = row["name"]?.string, name.utf8.count <= 64,
-                  name.range(of: "^[a-z0-9][a-z0-9._-]*$", options: .regularExpression) != nil,
-                  names.insert(name).inserted else { return nil }
-            let enabled = row["disabled"] != .boolean(true) && row["blockedByAllowlist"] != .boolean(true)
-                && row["eligible"] == .boolean(true)
-            return .object(["name": .string(name), "description": row["description"] ?? .string(""),
-                "category": row["source"] ?? .string("OpenClaw"), "enabled": .boolean(enabled)])
-        }
-        return .object(["skills": .array(entries)])
     }
 
     func plugins() async throws -> JSON {
@@ -92,10 +138,12 @@ extension OpenClawWorkspace {
             func state(_ key: String) -> Bool {
                 channel[key] == .boolean(true) || accounts.contains { $0[key] == .boolean(true) }
             }
-            return .object(["id": .string(id), "name": labels?[id] ?? .string(id),
-                "description": .string("Managed in OpenClaw"), "configured": .boolean(state("configured")),
-                "enabled": .boolean(state("enabled") || state("running")),
-                "gateway_running": .boolean(state("running")), "env_vars": .array([])])
+            let running = state("running"), configured = state("configured")
+            let enabled = state("enabled") || running
+            let summary = running ? "running" : (configured ? "configured" : (enabled ? "enabled" : "disabled"))
+            return .object(["id": .string(id), "name": labels?[id] ?? .string(id), "state": .string(summary),
+                "description": .string("Managed in OpenClaw"), "configured": .boolean(configured),
+                "enabled": .boolean(enabled), "gateway_running": .boolean(running), "env_vars": .array([])])
         }
         return .object(["platforms": .array(entries)])
     }

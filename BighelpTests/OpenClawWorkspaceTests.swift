@@ -259,4 +259,74 @@ struct OpenClawWorkspaceTests {
         #expect(!line.contains("personal-credential"))
         #expect(!line.contains("private-host"))
     }
+
+    @Test func openClawCatalogAndHubRespectAgentFiltersWithoutGlobalMutations() async throws {
+        var reads = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            #expect(params["agentId"] == .string("studio"))
+            if method == "skills.status" {
+                let allowed: JSON = .object(["name": .string("weather"), "source": .string("openclaw-bundled"),
+                    "eligible": .boolean(true), "filePath": .string("/skills/weather/SKILL.md")])
+                let excluded: JSON = .object(["name": .string("private"), "blockedByAgentFilter": .boolean(true),
+                    "eligible": .boolean(true), "filePath": .string("/skills/private/SKILL.md")])
+                let unavailable: JSON = .object(["name": .string("calendar"), "eligible": .boolean(false)])
+                return .object(["agentId": .string("studio"), "skills": .array([allowed, excluded, unavailable])])
+            }
+            #expect(method == "skills.files.get")
+            #expect(params["path"] == .string("/skills/weather/SKILL.md"))
+            reads += 1
+            return .object(["name": .string("weather"), "path": .string("/skills/weather/SKILL.md"),
+                "content": .string("Read the forecast.")])
+        }
+        let list = try await workspace.http(.init(path: "/api/skills", method: .get))
+        #expect(list?.array?.compactMap { $0.object?["name"]?.string } == ["weather", "calendar"])
+        #expect(list?.array?.last?.object?["enabled"] == .boolean(false))
+        #expect(list?.array?.first?.object?["provenance"] == .string("openclaw-bundled"))
+        let sources = try await workspace.http(.init(path: "/api/skills/hub/sources", method: .get))
+        #expect(sources?.object?["installed"] == .array([.string("weather"), .string("calendar")]))
+        let search = try await workspace.http(.init(path: "/api/skills/hub/search", method: .get,
+            query: [.init(name: "q", value: "WEATH")]))
+        #expect(search?.object?["results"]?.array?.count == 1)
+        let preview = try await workspace.http(.init(path: "/api/skills/hub/preview", method: .get,
+            query: [.init(name: "identifier", value: "weather")]))
+        #expect(preview?.object?["skill_md"] == .string("Read the forecast."))
+        await #expect(throws: WorkspaceClientError.invalidRequest) {
+            try await workspace.http(.init(path: "/api/skills/content", method: .get,
+                query: [.init(name: "name", value: "private")]))
+        }
+        let toggle = try await workspace.http(.init(path: "/api/skills/toggle", method: .put,
+            body: ["name": .string("weather"), "profile": .string("default"), "enabled": .boolean(false)]))
+        #expect(toggle == nil)
+        #expect(reads == 1)
+    }
+
+    @Test func mismatchedInstalledSkillDocumentIsRejected() async throws {
+        let workspace = OpenClawWorkspace { method, _ in
+            if method == "agents.list" { return directory }
+            if method == "skills.status" {
+                return .object(["agentId": .string("studio"), "skills": .array([
+                    .object(["name": .string("daily"), "filePath": .string("/studio/SKILL.md")])])])
+            }
+            return .object(["name": .string("daily"), "path": .string("/another/SKILL.md"), "content": .string("wrong")])
+        }
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await workspace.http(.init(path: "/api/skills/content", method: .get,
+                query: [.init(name: "name", value: "daily")]))
+        }
+    }
+
+    @Test func messagingStatesReflectAccountHealthWithoutProbing() async throws {
+        let workspace = OpenClawWorkspace { method, params in
+            #expect(method == "channels.status")
+            #expect(params == ["probe": .boolean(false)])
+            return .object(["channels": .object(["a": .object([:]), "b": .object(["configured": .boolean(true)]),
+                "c": .object([:])]), "channelAccounts": .object([
+                    "a": .array([.object(["running": .boolean(true)])])
+                ])])
+        }
+        let result = try await workspace.http(.init(path: "/api/messaging/platforms", method: .get))
+        let rows = try #require(result?.object?["platforms"]?.array)
+        #expect(rows.compactMap { $0.object?["state"]?.string } == ["running", "configured", "disabled"])
+    }
 }

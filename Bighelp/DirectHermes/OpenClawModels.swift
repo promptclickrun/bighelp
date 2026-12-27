@@ -140,13 +140,22 @@ extension OpenClawWorkspace {
         let now = Date()
         let day = ISO8601DateFormatter()
         day.formatOptions = [.withFullDate]
-        day.timeZone = TimeZone(secondsFromGMT: 0)
+        let zone = TimeZone.current
+        day.timeZone = zone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        guard let start = calendar.date(byAdding: .day, value: 1 - days, to: now) else {
+            throw WorkspaceClientError.invalidRequest
+        }
         let id = try await agentID(profile)
-        let report = try await call("sessions.usage", ["agentId": .string(id),
-            "startDate": .string(day.string(from: now.addingTimeInterval(-86400 * Double(days - 1)))),
-            "endDate": .string(day.string(from: now))]).object
-        guard let totals = report?["totals"]?.object, let aggregates = report?["aggregates"]?.object,
-              report?["partial"] != .boolean(true), report?["cacheStatus"]?.object?["status"] != .string("partial") else {
+        let params: Object = ["agentId": .string(id), "projection": .string("overview"),
+            "mode": .string("specific"), "timeZone": .string(zone.identifier),
+            "limit": .integer(50), "offset": .integer(0),
+            "startDate": .string(day.string(from: start)), "endDate": .string(day.string(from: now))]
+        guard let report = try await call("sessions.usage", params).object,
+              let totals = report["totals"]?.object, let aggregates = report["aggregates"]?.object,
+              report["partial"] == nil || report["partial"] == .boolean(false),
+              report["cacheStatus"]?.object?["status"] != .string("partial") else {
             throw WorkspaceClientError.transportUnavailable
         }
         // Attribute mixed-provider sessions by the Gateway's per-model totals.
@@ -180,9 +189,12 @@ extension OpenClawWorkspace {
         summary["total_output"] = totals["output"]
         summary["total_cache_read"] = totals["cacheRead"]
         summary["total_estimated_cost"] = counts(totals)["estimated_cost"]
+        var activity = OpenClawGateway.usageActivityProjection(aggregates)
+        activity["hours"] = try? await usageHours(report, params: params, zone: zone)
+        try Task.checkCancellation()
         return .object(["daily": .array(daily), "period_days": .integer(days), "models": .array(breakdown),
             "by_model": .array(breakdown), "totals": .object(summary),
-            "activity": .object(OpenClawGateway.usageActivityProjection(aggregates))])
+            "activity": .object(activity)])
     }
 }
 

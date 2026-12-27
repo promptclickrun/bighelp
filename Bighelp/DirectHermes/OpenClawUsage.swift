@@ -90,3 +90,51 @@ extension OpenClawGateway {
         return activity
     }
 }
+
+extension OpenClawWorkspace {
+    /// OpenClaw's overview hourTokens and hourlyMessages are different metrics.
+    /// Count each session at its first activity, across all pages, or omit the
+    /// histogram if the source changes under us or a page is incomplete.
+    func usageHours(_ first: Object, params: Object, zone: TimeZone) async throws -> JSON? {
+        guard let expected = first["aggregates"]?.object?["sessionCount"]?.integer,
+              let total = first["overview"]?.object?["total"]?.integer,
+              (0...20_000).contains(total), (0...total).contains(expected) else { return nil }
+        var page = first
+        var offset = 0
+        var started = 0
+        var seen = Set<String>()
+        var buckets = Array(repeating: 0, count: 24)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        repeat {
+            try Task.checkCancellation()
+            guard let rows = page["sessions"]?.array, rows.count <= 50,
+                  page["overview"]?.object?["offset"] == .integer(offset),
+                  page["overview"]?.object?["total"] == .integer(total),
+                  page["aggregates"]?.object?["sessionCount"] == .integer(expected),
+                  page["totals"] == first["totals"], page["partial"] == nil || page["partial"] == .boolean(false),
+                  page["cacheStatus"]?.object?["status"] != .string("partial") else { return nil }
+            for row in rows {
+                guard let object = row.object, object["computing"] != .boolean(true),
+                      object["agentId"] == nil || object["agentId"] == params["agentId"],
+                      let usage = object["usage"]?.object,
+                      let identity = object["sessionId"]?.string ?? usage["sessionId"]?.string ?? object["key"]?.string,
+                      !identity.isEmpty, seen.insert(identity).inserted else { return nil }
+                if let ms = usage["firstActivity"]?.number, (1...253_402_300_799_999).contains(ms) {
+                    let date = Date(timeIntervalSince1970: ms / 1_000)
+                    buckets[calendar.component(.hour, from: date)] += 1
+                    started += 1
+                } else if usage["messageCounts"]?.object?["total"]?.integer != 0 { return nil }
+            }
+            offset += rows.count
+            if offset == total { break }
+            guard !rows.isEmpty, offset < total else { return nil }
+            var request = params
+            request["offset"] = .integer(offset)
+            guard let next = try await call("sessions.usage", request).object else { return nil }
+            page = next
+        } while offset < total
+        guard started == expected else { return nil }
+        return .array(buckets.map(JSON.integer))
+    }
+}

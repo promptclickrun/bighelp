@@ -174,6 +174,32 @@ struct OpenClawAdministrationTests {
         #expect(try await service.settings().runtime == next)
     }
 
+    @Test func editorDiffsAuthoredValuesAndNeverResubmitsProtectedFields() async throws {
+        let fixture = Fixture()
+        fixture.host["mcp"] = .object(["servers": .object([
+            "existing": .object(["enabled": .boolean(false), "url": .string("https://example.invalid/mcp"),
+                "headers": .object(["Authorization": .string("Bearer private")])])
+        ])])
+        fixture.host["hooks"] = .object(["token": .string("sensitive"), "enabled": .boolean(true)])
+        let client = try fixture.client()
+        let full = try await client.document(.gateway)
+        #expect(!full.text.contains("sensitive"))
+        #expect(!full.text.contains("private"))
+        let doc = try await client.document(.servers)
+        let text = doc.text.replacingOccurrences(of: "false", with: "true")
+        let edit = try client.review(doc, text: text)
+        #expect(edit.paths == ["mcp.servers.existing.enabled"])
+        #expect(throws: WorkspaceClientError.unavailable(.policyRestricted)) {
+            try client.review(doc, text: text.replacingOccurrences(of: "__OPENCLAW_REDACTED__", with: "overwrite"))
+        }
+        try await client.save(edit)
+        let patch = try #require(fixture.calls.first { $0.0 == "config.patch" }?.1["raw"]?.string)
+        #expect(!patch.contains("headers"))
+        #expect(!patch.contains("url"))
+        #expect(!patch.contains("token"))
+        await #expect(throws: WorkspaceClientError.conflict) { try await client.save(edit) }
+    }
+
     @Test func configurationUsesSummaryAndRejectsUnappliedOrUnsupportedValues() async throws {
         let fixture = Fixture()
         let client = try fixture.client()

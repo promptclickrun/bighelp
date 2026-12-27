@@ -36,7 +36,7 @@ extension OpenClawAdministration {
         let agent = try await agentID()
         let provider = try await memoryProvider(agent)
         let response = try await request("memory.search", [
-            "agentId": .string(agent), "query": .string(text), "maxResults": .integer(20),
+            "agentId": .string(agent), "query": .string(text), "maxResults": .integer(20), "version": .integer(2),
             "sources": .array([.string("memory")])
         ])
         guard response["agentId"] == .string(agent),
@@ -50,17 +50,24 @@ extension OpenClawAdministration {
                   !excerpt.isEmpty, excerpt.utf8.count <= 32_768 else { return nil }
             let path = row["path"]?.string ?? ""
             var reference: Object?
+            var start = row["startLine"]?.integer ?? 1
             if let ref = row["reference"]?.object {
                 guard ref["providerId"] == .string(provider), let id = ref["id"]?.string, !id.isEmpty,
                       Set(ref.keys).isSubset(of: ["providerId", "id", "revision", "fragment"]),
                       ref.values.allSatisfy({ ($0.string?.utf8.count ?? Int.max) <= 2_048 }) else { return nil }
                 reference = ref
+                if provider == "memory-core", let fragment = ref["fragment"]?.string,
+                   fragment.range(of: #"^L[0-9]+(-L[0-9]+)?$"#, options: .regularExpression) != nil {
+                    // memory.get uses a line range and returns the document's
+                    // reference without the search-only line fragment.
+                    start = Int(fragment.dropFirst().prefix(while: \.isNumber)) ?? 1
+                    reference?["fragment"] = nil
+                }
             } else if provider == "memory-core", row["source"] == .string("memory"), Self.memoryPath(path) {
                 // Stock memory-core returns legacy snippets without a reference.
                 // Only construct identifiers for this bot's own Markdown files.
                 reference = ["providerId": .string(provider), "id": .string(path)]
             }
-            let start = row["startLine"]?.integer ?? 1
             guard (1...10_000_000).contains(start) else { return nil }
             return MemoryHit(title: Self.memoryPath(path) ? path : "Memory", excerpt: excerpt,
                 agent: agent, socket: gateway.connectID,

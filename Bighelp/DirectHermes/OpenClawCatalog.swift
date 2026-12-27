@@ -360,23 +360,36 @@ extension OpenClawWorkspace {
         guard let lines = tail.object?["lines"]?.array, lines.count <= 500 else {
             throw WorkspaceClientError.invalidResponse
         }
+        let result = Self.logRows(lines, minimum: minimum, file: file, component: component,
+                                  search: query["search"], limit: limit)
+        return .object(["file": .string(file), "lines": .array(result.map(JSON.string))])
+    }
+
+    nonisolated static func logRows(_ lines: [JSON], minimum: Int = 0, file: String = "agent",
+                                   component: String? = nil, search: String? = nil, limit: Int = 5_000) -> [String] {
+        let levels = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
         let date = ISO8601DateFormatter()
         date.formatOptions.insert(.withFractionalSeconds)
+        let seconds = ISO8601DateFormatter()
         let local = DateFormatter()
         local.locale = Locale(identifier: "en_US_POSIX")
         local.timeZone = .current
         local.dateFormat = "yyyy-MM-dd HH:mm:ss,SSS"
         let decoder = JSONDecoder()
         let aliases = ["TRACE": "DEBUG", "WARN": "WARNING", "FATAL": "CRITICAL"]
-        var matches: [JSON] = []
+        var matches: [String] = []
         for line in lines.reversed() {
             guard let raw = line.string, raw.utf8.count <= 32768,
                   let row = try? decoder.decode(Object.self, from: Data(raw.utf8)),
-                  let meta = row["_meta"]?.object, let level = meta["logLevelName"]?.string,
+                  let meta = row["_meta"]?.object,
+                  let level = (meta["logLevelName"]?.string ?? row["level"]?.string)?.uppercased(),
                   let severity = levels.firstIndex(of: aliases[level] ?? level), severity >= minimum,
                   file != "errors" || severity >= 3,
-                  let time = row["time"]?.string, let timestamp = date.date(from: time),
-                  let message = row["message"]?.string, !message.contains("\0") else { continue }
+                  let time = row["time"]?.string ?? meta["date"]?.string,
+                  let timestamp = date.date(from: time) ?? seconds.date(from: time),
+                  let message = row["message"]?.string ?? row["1"]?.string ?? row["0"]?.string,
+                  !message.hasPrefix("{"), !message.contains("\0"), !message.contains("\n"),
+                  !message.contains("\r"), !message.contains("-----BEGIN") else { continue }
             let name = meta["name"]?.string ?? "openclaw"
             let context = try? decoder.decode(Object.self, from: Data(name.utf8))
             let subsystem = context?["subsystem"]?.string ?? context?["module"]?.string ?? name
@@ -386,11 +399,11 @@ extension OpenClawWorkspace {
             guard (file == "agent" || file == "errors" || parts.contains(file)),
                   component.map({ parts.contains($0) }) != false else { continue }
             let text = HermesLogRedactor.redact("\(local.string(from: timestamp)) \(levels[severity]) \(logger): \(message)")
-            guard text.utf8.count <= 32768, query["search"].map({ text.localizedCaseInsensitiveContains($0) }) != false
+            guard text.utf8.count <= 32768, search.map({ text.localizedCaseInsensitiveContains($0) }) != false
             else { continue }
-            matches.append(.string(text))
+            matches.append(text)
             if matches.count == limit { break }
         }
-        return .object(["file": .string(file), "lines": .array(matches.reversed())])
+        return matches.reversed()
     }
 }

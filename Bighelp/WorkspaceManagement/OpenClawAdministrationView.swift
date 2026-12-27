@@ -51,6 +51,19 @@ struct OpenClawAdministrationView: View {
                 switch page {
                 case .settings:
                     if settings != nil {
+                        Section {
+                            if service.gateway.methods.contains("approval.history") {
+                                NavigationLink("Approval history") { OpenClawApprovalHistoryView(service: service) }
+                            }
+                            NavigationLink("Edit Gateway JSON") {
+                                OpenClawConfigurationView(service: service, section: .gateway, host: host,
+                                    onSaved: { await load() })
+                            }
+                            NavigationLink("MCP servers") {
+                                OpenClawConfigurationView(service: service, section: .servers, host: host,
+                                    onSaved: { await load() })
+                            }
+                        }
                         configuration.disabled(!service.capabilities.contains(.configEdit))
                         if !service.capabilities.contains(.configEdit) {
                             Text("Editing Gateway settings requires administrator access.")
@@ -132,6 +145,17 @@ struct OpenClawAdministrationView: View {
                 Text("Use a separate random token of at least 24 characters. Changing it requires updating every sender. Leave the field blank to keep the current token.")
             }
             Section {
+                if service.supportsSubscriptions {
+                    NavigationLink("Signed subscriptions") { OpenClawDeliveryView(service: service, host: host) }
+                }
+                NavigationLink("All webhook mappings and delivery") {
+                    OpenClawConfigurationView(service: service, section: .hooks, host: host,
+                        onSaved: { await load(); await onSaved?() })
+                }
+            } footer: {
+                Text("Review every incoming route, including mappings created outside Bighelp. Set deliver, channel and to for an agent’s outgoing reply.")
+            }
+            Section {
                 ForEach(state.managedRoutes, id: \.self) { route in
                     HStack {
                         Text(route)
@@ -142,7 +166,7 @@ struct OpenClawAdministrationView: View {
                 TextField("Route name", text: $hookName).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button("Review new route") { review = .addHook }.disabled(hookName.isEmpty)
             } header: { Text("Routes to this bot") } footer: {
-                Text("A sender with the shared token can POST a text field to this path under the Gateway’s hooks URL. Bighelp only removes unchanged routes it created. Manage custom templates in OpenClaw.")
+                Text("A sender with the shared token can POST a text field to this path under the Gateway’s hooks URL. Bighelp only removes unchanged routes it created. Use All webhook mappings to edit custom routes.")
             }
         }
     }

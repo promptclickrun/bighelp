@@ -90,7 +90,7 @@ struct AdvancedOptionsPage: View {
                 rows: [.sendWhileWorking, .page(.skillsAndTools), .page(.memory)]),
                 context: context, editing: $editing)
             AdvancedGroupCard(group: AdvancedGroup(id: "openclaw.gateway", title: String(localized: "OpenClaw Gateway"),
-                rows: [.page(.rawConfiguration), .page(.messaging), .page(.webhooks), .page(.logs)]),
+                rows: [.page(.rawConfiguration), .page(.toolServers), .page(.messaging), .page(.webhooks), .page(.logs)]),
                 context: context, editing: $editing)
         } else {
             hermesOptions

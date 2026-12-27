@@ -9,6 +9,7 @@ struct CapabilitiesManagementView: View {
     let profileName: String
 
     @State private var skillsModel: SkillsHubManagementModel
+    private let mcpAdministration: OpenClawAdministration?
     @State private var mcpModel: MCPManagementModel
     @State private var pluginModel: PluginLifecycleManagementModel
     @State private var toolsetModel: ToolsetManagementModel
@@ -23,6 +24,7 @@ struct CapabilitiesManagementView: View {
         self.hostName = hostName
         self.profileName = profileName
         _skillsModel = State(initialValue: SkillsHubManagementModel(client: dependencies.skills, keptCopies: .shared))
+        mcpAdministration = (dependencies.mcp as? DirectHermesMCPClient)?.gatewayAdministration
         _mcpModel = State(initialValue: MCPManagementModel(client: dependencies.mcp))
         _pluginModel = State(initialValue: PluginLifecycleManagementModel(client: dependencies.plugins, keptCopies: .shared))
         _toolsetModel = State(initialValue: ToolsetManagementModel(client: dependencies.toolsets))
@@ -44,7 +46,12 @@ struct CapabilitiesManagementView: View {
             case .skills:
                 SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
             case .mcp:
-                MCPManagementView(model: mcpModel, hostName: hostName, profileName: profileName)
+                if let service = mcpAdministration {
+                    OpenClawConfigurationView(service: service, section: .servers, host: hostName)
+                        .id(service.gateway.connectID)
+                } else {
+                    MCPManagementView(model: mcpModel, hostName: hostName, profileName: profileName)
+                }
             case .plugins:
                 PluginLifecycleManagementView(model: pluginModel, hostName: hostName)
             case .toolsets:

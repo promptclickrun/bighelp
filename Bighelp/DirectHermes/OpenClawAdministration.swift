@@ -27,6 +27,7 @@ final class OpenClawAdministration {
     typealias Object = [String: JSON]
     let gateway: OpenClawGateway
     let profile: String
+    let baseURL: URL?
     let secureTransport: Bool
     private let isCurrent: @MainActor () -> Bool
     private var changing = false
@@ -34,10 +35,11 @@ final class OpenClawAdministration {
     var capabilities: Set<WorkspaceCapability> { gateway.administrationCapabilities }
     var active: Bool { isCurrent() }
 
-    init(gateway: OpenClawGateway, profile: String, secureTransport: Bool = true,
+    init(gateway: OpenClawGateway, profile: String, secureTransport: Bool = true, baseURL: URL? = nil,
          isCurrent: @escaping @MainActor () -> Bool) {
         self.gateway = gateway
         self.profile = profile
+        self.baseURL = baseURL
         self.secureTransport = secureTransport
         self.isCurrent = isCurrent
     }

@@ -48,6 +48,29 @@ struct OpenClawUsageTests {
         }
     }
 
+    @Test func hourBucketsRequireCompleteDistinctSessionPages() async throws {
+        let zone = try #require(TimeZone(secondsFromGMT: 3_600))
+        func report(offset: Int, id: String) -> Object {
+            ["aggregates": .object(["sessionCount": .integer(2)]),
+             "overview": .object(["offset": .integer(offset), "total": .integer(2)]),
+             "sessions": .array([.object(["agentId": .string("writer"), "sessionId": .string(id),
+                  "usage": .object(["firstActivity": .integer(1_735_689_600_000)])])])]
+        }
+        var duplicate = false
+        let workspace = OpenClawWorkspace { method, payload in
+            #expect(method == "sessions.usage")
+            #expect(payload["offset"] == .integer(1))
+            return .object(report(offset: 1, id: duplicate ? "first" : "second"))
+        }
+        let first = report(offset: 0, id: "first")
+        let params: Object = ["agentId": .string("writer")]
+        let output = try await workspace.usageHours(first, params: params, zone: zone)
+        #expect(output?.array?.count == 24)
+        #expect(output?.array?[1] == .integer(2))
+        duplicate = true
+        #expect(try await workspace.usageHours(first, params: params, zone: zone) == nil)
+    }
+
     @Test func activityDoesNotEstimateHoursFromIncompleteSessionPages() throws {
         let item: JSON = .object(["date": .string("2025-01-01"), "model": .string("test/model"),
                                   "tokens": .integer(40), "cost": .number(0.06)])

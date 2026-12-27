@@ -69,7 +69,13 @@ struct WorkspaceManagementView: View {
                 }
             }
             if let service = gatewayAdministration {
-                if destination == .keys, service.capabilities.contains(.keysEdit) {
+                if destination == .memory, service.supportsMemorySearch {
+                    Section {
+                        NavigationLink("Search memory") {
+                            OpenClawMemorySearchView(service: service, host: store.hostName)
+                        }.accessibilityIdentifier("openclaw.search-memory")
+                    }
+                } else if destination == .keys, service.capabilities.contains(.keysEdit) {
                     Section {
                         NavigationLink("Manage API keys") {
                             OpenClawAdministrationView(service: service, page: .providers,

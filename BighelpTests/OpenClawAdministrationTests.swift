@@ -13,6 +13,7 @@ struct OpenClawAdministrationTests {
         var current = true
         var hash = "v1"
         var partial = false
+        var wrongMemoryAgent = false
         var host: Object = ["skills": .object(["install": .object(["allowUploadedArchives": .boolean(true)])]), "agents": .object(["entries": .object(["writer": .object([:])])])]
         var savedKey = false
         var wrongReceipt = false
@@ -27,6 +28,7 @@ struct OpenClawAdministrationTests {
                 return try reply(method, input)
             }
             let methods = ["agents.list", "sessions.list", "chat.history", "config.get", "config.patch",
+                "memory.search", "memory.get", "memory.status",
                 "models.authStatus", "models.authSetApiKey", "models.authLogout", "skills.status",
                 "skills.upload.begin", "skills.upload.chunk", "skills.upload.commit", "skills.install"]
             let scopes = admin ? ["operator.admin"] : ["operator.read"]
@@ -44,6 +46,18 @@ struct OpenClawAdministrationTests {
                 return .object(["defaultId": .string("main"), "agents": .array([
                     .object(["id": .string("main")]),
                     .object(["id": .string("writer"), "workspace": .string("/work")])])])
+            case "memory.status":
+                return .object(["agentId": .string("writer"), "providerId": .string("memory-core")])
+            case "memory.search":
+                return .object(["agentId": .string("writer"), "results": .array([
+                    .object(["path": .string("MEMORY.md"), "snippet": .string("example"), "source": .string("memory")]),
+                    .object(["path": .string("memory/../private.md"), "snippet": .string("unsafe"), "source": .string("memory")]),
+                    .object(["snippet": .string("hidden"), "source": .string("sessions")])
+                ])])
+            case "memory.get":
+                return .object(["agentId": .string(wrongMemoryAgent ? "main" : "writer"),
+                    "providerId": .string("memory-core"), "status": .string("ok"),
+                    "reference": params["reference"] ?? .null, "text": .string("example")])
             case "config.get":
                 return .object(["config": .object(host), "sourceConfig": .object(host), "valid": .boolean(true),
                     "hash": .string(hash), "configRevisionHash": .string("revision"), "appliedConfigHash": .string(partial ? "pending" : "revision")])
@@ -96,6 +110,23 @@ struct OpenClawAdministrationTests {
             default: throw WorkspaceClientError.invalidRequest
             }
         }
+    }
+
+    @Test func memorySearchUsesProviderReferencesAndRejectsCrossAgentReads() async throws {
+        let fixture = Fixture()
+        let client = try fixture.client(admin: false)
+        let hits = try await client.searchMemory("example")
+        #expect(hits.results.count == 2)
+        let first = try #require(hits.results.first)
+        #expect(hits.results.last?.canRead == false)
+        #expect(try await client.previewMemory(first) == "example")
+        let request = try #require(fixture.calls.last?.1)
+        #expect(request["agentId"] == .string("writer"))
+        #expect(request["reference"] == .object(["id": .string("MEMORY.md"), "providerId": .string("memory-core")]))
+        fixture.wrongMemoryAgent = true
+        await #expect(throws: WorkspaceClientError.invalidResponse) { try await client.previewMemory(first) }
+        fixture.current = false
+        await #expect(throws: WorkspaceClientError.ownerChanged) { try await client.previewMemory(first) }
     }
 
     @Test func configurationUsesSummaryAndRejectsUnappliedOrUnsupportedValues() async throws {

@@ -129,6 +129,18 @@ struct CrossComputerRoomsTests {
         #expect(list["rooms"] == .array([]))
     }
 
+    @Test func damagedLocalHistoryNeverRoutesToHermesOrBlocksOtherRooms() async throws {
+        let f = Fixture()
+        f.install()
+        defer { f.remove() }
+        try FileManager.default.createDirectory(at: f.url, withIntermediateDirectories: true)
+        try Data("broken".utf8).write(to: f.url.appendingPathComponent(f.roomID + ".json"))
+        await #expect(throws: WorkspaceClientError.conflict) { try await f.send("private") }
+        f.roomID = "hosted"
+        _ = try await f.rpc(.groupsState)
+        #expect(f.forwarded == [.groupsState])
+    }
+
     @Test func keepsHermesRoomLinkAndSingleHostTransport() async throws {
         let f = Fixture()
         f.peerIsOpenClaw = false

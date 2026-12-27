@@ -23,6 +23,7 @@ final class CrossComputerRooms {
     private var retired = false
     var isCurrent: Bool { !retired && current() }
     private var rooms: [String: Room]?
+    private var unreadable = Set<String>()
 
     init(home: UUID, scopeID: String, directory: URL, deviceOnly: Bool, isOpenClaw: @escaping (UUID) -> Bool,
          scope: @escaping (UUID) throws -> String, current: @escaping () -> Bool, execute: @escaping Execute) {
@@ -96,15 +97,25 @@ final class CrossComputerRooms {
         try check()
         guard rooms == nil else { return }
         let fs = FileManager.default
-        try fs.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard fs.fileExists(atPath: directory.path) else { rooms = [:]; return }
         var loaded: [String: Room] = [:]
         for url in try fs.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) where url.pathExtension == "json" {
-            var room = try JSONDecoder().decode(Room.self, from: Data(contentsOf: url))
-            guard room.authority == authority, room.home == home,
-                  HermesBotModeWireCodec.identifier(room.id), url.lastPathComponent == room.id + ".json" else {
-                throw WorkspaceClientError.ownerChanged
+            let id = url.deletingPathExtension().lastPathComponent
+            guard HermesBotModeWireCodec.identifier(id) else { continue }
+            // A damaged or stale local journal cannot prevent the computer’s
+            // other rooms from opening. Reserve its ID so its contents can
+            // never be dispatched to the hosted transport by mistake.
+            var room: Room
+            do {
+                room = try JSONDecoder().decode(Room.self, from: Data(contentsOf: url))
+                guard room.authority == authority, room.home == home, room.id == id else {
+                    throw WorkspaceClientError.ownerChanged
+                }
+                try HermesBotModeWireCodec.room(room.summary)
+            } catch {
+                unreadable.insert(id)
+                continue
             }
-            try HermesBotModeWireCodec.room(room.summary)
             // No automatic resend after a crash. Only operations known to
             // have failed before admission can be retried.
             let interrupted = room.attempts.filter { [.preparing, .submitted].contains($0.phase) }
@@ -120,6 +131,7 @@ final class CrossComputerRooms {
     private func write(_ room: Room) throws {
         try check()
         let data = try JSONEncoder().encode(room)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         #if canImport(Darwin)
         try data.write(to: file(room.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else
@@ -156,6 +168,7 @@ final class CrossComputerRooms {
         try load()
         if operation == .groupsList { return try await list(input, native: native) }
         let id = try Room.identifier(input["room_id"])
+        guard !unreadable.contains(id) else { throw WorkspaceClientError.conflict }
         if operation == .groupsCreate, let encoded = input["members"] {
             let seats = try JSONDecoder().decode([HermesBotModeRoomMember].self, from: JSONEncoder().encode(encoded))
             if deviceOnly || seats.contains(where: { Self.peerHost($0) != nil }) {

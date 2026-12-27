@@ -121,7 +121,8 @@ extension OpenClawWorkspace {
         let action = try Self.required(params["action"])
         let current = try await bootstrap(id, "SOUL.md")
         let parsed = try Self.personalityParts(current.content)
-        var library = try definitions(id)
+        let shared = try await sharedRead(id, "personalities")
+        var library = try shared?.value ?? definitions(id)
         if !parsed.name.isEmpty, library[parsed.name]?.object?["system_prompt"] != .string(parsed.prompt) {
             library[parsed.name] = .object(["system_prompt": .string(parsed.prompt)])
         }
@@ -158,7 +159,8 @@ extension OpenClawWorkspace {
             content += Self.personalityHeader + active + " " + Self.digest(prompt) + " -->\n" + prompt + Self.personalityEnd
         }
         if !content.utf8.elementsEqual(current.content.utf8) { try await writeBootstrap(current, text: content) }
-        if let file = try libraryURL(id) {
+        if let shared { try await sharedSave(shared, library) }
+        else if let file = try libraryURL(id) {
             #if os(iOS) || os(visionOS)
             try bytes.write(to: file, options: [.atomic, .completeFileProtection])
             #else

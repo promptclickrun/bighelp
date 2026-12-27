@@ -732,7 +732,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .scheduledTaskCreate:
             var allowed: Set<String> = ["profile", "schedule", "prompt", "name", "paused", "paused_reason",
                                         "deliver", "skills", "model", "provider", "context_from", "workdir"]
-            if openClaw { allowed.formUnion(["timezone", "allow_bot_tools"]) }
+            if openClaw { allowed.formUnion(["timezone", "allow_bot_tools", "openclaw_schedule"]) }
             try fields(payload, allowed: allowed, required: ["profile", "schedule"])
             return .http(.init(path: "/api/cron/jobs", method: .post,
                                query: try queryItems(["profile": payload["profile"] ?? .null]),

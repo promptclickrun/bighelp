@@ -58,6 +58,7 @@ final class OpenClawGateway {
                       let grants = auth["scopes"]?.array else { throw DirectHermesError.invalidResponse }
                 methods = Set(advertised.compactMap(\.string))
                 scopes = Set(grants.compactMap(\.string))
+                workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
                       methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
                     throw DirectHermesError.unsupportedAuthentication

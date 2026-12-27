@@ -85,7 +85,7 @@ class Host:
         self.notifiers = {}
         self._install_services()
         from project_git import ProjectGit
-        self.project_git = ProjectGit(config.get("gitRoots", []))
+        self.project_git = ProjectGit(config.get("gitRoots", []), config.get("gitPushTargets", []))
         self._install_api()
 
     def _install_services(self):

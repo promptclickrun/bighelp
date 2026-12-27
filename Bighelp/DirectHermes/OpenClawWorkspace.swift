@@ -11,6 +11,7 @@ final class OpenClawWorkspace {
     typealias Call = @MainActor (String, Object) async throws -> JSON
 
     let call: Call
+    var sharedAvailable = false
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []
@@ -100,7 +101,9 @@ final class OpenClawWorkspace {
     func rpc(_ method: String, _ params: Object) async throws -> JSON? {
         switch method {
         case "profiles.list":
-            return .object(["profiles": .array(try await roster(refresh: true).map { summary($0) })])
+            var profiles: [JSON] = []
+            for row in try await roster(refresh: true) { profiles.append(try await summary(row)) }
+            return .object(["profiles": .array(profiles)])
         case "profiles.describe":
             let row = try await agent(Self.required(params["name"]))
             return .object(["name": .string(row.profile), "model": .object([
@@ -186,15 +189,16 @@ final class OpenClawWorkspace {
         }
     }
 
-    private func summary(_ agent: Agent, skillCount: Int? = nil) -> JSON {
-        let settings = preferences(agent.id)
+    private func summary(_ agent: Agent, skillCount: Int? = nil) async throws -> JSON {
+        let shared = try await sharedRead(agent.id, "display")
+        let settings = shared?.value ?? preferences(agent.id)
         var row: Object = [
             "name": .string(agent.profile), "is_default": .boolean(agent.profile == "default"),
             "display_name": agent.row["name"] ?? agent.row["identity"]?.object?["name"] ?? .string(agent.id),
             "description": settings["description"] ?? agent.row["description"] ?? .string(""),
             "ui_meta": .object(["hermes-bots": settings["metadata"] ?? .object([:])]),
             "ui_meta_revisions": .object(["hermes-bots": settings["revision"] ?? .integer(0)]),
-            "has_avatar": .boolean(avatarFile(agent.id).map { FileManager.default.fileExists(atPath: $0.path) }
+            "has_avatar": .boolean(shared?.hasAvatar ?? avatarFile(agent.id).map { FileManager.default.fileExists(atPath: $0.path) }
                 ?? (ephemeralAvatars[agent.id] != nil)),
         ]
         if let key = canonicalSessions[agent.profile] {
@@ -226,7 +230,9 @@ final class OpenClawWorkspace {
         guard params["asset"] == .string("avatar") else { throw WorkspaceClientError.invalidRequest }
         let id = try await agentID(Self.required(params["name"]))
         let file = avatarFile(id)
+        let shared = try await sharedRead(id, "avatar")
         if method == "profiles.get_asset" {
+            if let value = shared?.value { return .object(value) }
             if let file, FileManager.default.fileExists(atPath: file.path) {
                 return try JSONDecoder().decode(JSON.self, from: Data(contentsOf: file))
             }
@@ -234,6 +240,7 @@ final class OpenClawWorkspace {
         }
         var size = 0
         if params["clear"] == .boolean(true) {
+            if let shared { try await sharedSave(shared, ["found": .boolean(false)]) }
             if let file, FileManager.default.fileExists(atPath: file.path) {
                 try FileManager.default.removeItem(at: file)
             }
@@ -247,7 +254,8 @@ final class OpenClawWorkspace {
             size = bytes.count
             let avatar: JSON = .object(["found": .boolean(true), "data": .string(value),
                 "size": .integer(size), "mime": .string(mime)])
-            if let file {
+            if let shared { try await sharedSave(shared, avatar.object ?? [:]) }
+            else if let file {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(avatar).write(to: file, options: .atomic)
             } else {
@@ -269,8 +277,8 @@ final class OpenClawWorkspace {
             try await writeSoul(row.id, content: content)
             applied["soul"] = .boolean(true)
         }
-        // No suspension between comparing and committing this local revision.
-        var settings = preferences(row.id)
+        let shared = try await sharedRead(row.id, "display")
+        var settings = shared?.value ?? preferences(row.id)
         if let description = params["description"]?.string {
             guard description.utf8.count <= 4096 else { throw WorkspaceClientError.invalidRequest }
             settings["description"] = .string(description)
@@ -278,7 +286,7 @@ final class OpenClawWorkspace {
         }
         if let meta = params["ui_meta"]?.object?["hermes-bots"] {
             let revision = settings["revision"]?.integer ?? 0
-            guard params["ui_meta_expected_revisions"]?.object?["hermes-bots"]?.integer == revision else {
+            guard params["ui_meta_expected_revisions"]?.object?["hermes-bots"]?.integer == revision, (0..<Int.max).contains(revision) else {
                 return .object(["applied": .object(["ui_meta": .boolean(false),
                     "ui_meta_conflicts": .array([.string("hermes-bots")])])])
             }
@@ -289,7 +297,10 @@ final class OpenClawWorkspace {
             settings["revision"] = .integer(revision + 1)
             applied["ui_meta"] = .boolean(true)
         }
-        if applied["ui_meta"] != nil || applied["description"] != nil { try save(settings, for: row.id) }
+        if applied["ui_meta"] != nil || applied["description"] != nil {
+            if let shared { try await sharedSave(shared, settings) }
+            else { try save(settings, for: row.id) }
+        }
         return .object(["ok": .boolean(true), "name": .string(row.profile), "applied": .object(applied)])
     }
 
@@ -320,7 +331,9 @@ final class OpenClawWorkspace {
             do { try await applyClone(source, destination: name, directory: directory) }
             catch { throw WorkspaceClientError.outcomeUnknown }
         }
-        try save(["description": params["description"] ?? .string("")], for: name)
+        let settings = ["description": params["description"] ?? .string("")]
+        if let shared = try await sharedRead(name, "display") { try await sharedSave(shared, settings) }
+        else { try save(settings, for: name) }
         // No credentials or choice of model are copied from another agent.
         // As with agents created in OpenClaw, Gateway-wide defaults still apply.
         return .object(["ok": .boolean(true), "name": .string(name), "mirrored": .object([
@@ -358,7 +371,7 @@ final class OpenClawWorkspace {
             for row in try await roster(refresh: true) {
                 let skills = try await call("skills.status", ["agentId": .string(row.id), "projection": .string("names")])
                 guard let count = skills.object?["skills"]?.array?.count else { throw WorkspaceClientError.invalidResponse }
-                profiles.append(summary(row, skillCount: count))
+                profiles.append(try await summary(row, skillCount: count))
             }
             return .object(["profiles": .array(profiles)])
         }

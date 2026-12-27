@@ -4,7 +4,7 @@ extension OpenClawProjectState {
     typealias Object = [String: BighelpJSONValue]
 
     /// A Gateway project owns exactly one checkout. Bighelp can group other
-    /// registrations on this device, but never create filesystem aliases,
+    /// registrations for an agent, but never create filesystem aliases,
     /// transfer ownership, or turn a typed path into a Git authority.
     func linked(_ agent: String, id: String, root: String, registry: [Object]) -> [String: String] {
         let values = metadata(agent, id, root)
@@ -58,6 +58,6 @@ extension OpenClawProjectState {
             default: throw WorkspaceClientError.invalidRequest
             }
         }
-        defaults.set(values, forKey: key(agent, id, root))
+        replace(agent, id, root, values)
     }
 }

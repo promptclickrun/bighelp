@@ -92,7 +92,7 @@ function start(api, sdk, { stateDir, config }) {
   const worker = new Companion(options, join(stateDir, "bighelp", primary));
   const runtime = { worker, profiles, config, tools: [] };
   runtime.ready = worker.call({ op: "init", profiles: paths, defaultProfile: "default",
-    gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
+    gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
         manifest.contracts.tools.some(name => !names.has(name))) {

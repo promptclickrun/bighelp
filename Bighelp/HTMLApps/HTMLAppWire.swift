@@ -22,18 +22,25 @@ struct HTMLAppCard: Equatable, Sendable {
     let description: String
     let sendsAnswers: Bool
     let isLive: Bool
+    private let products: [ShoppingProduct]
 
-    init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool) {
+    func shoppingRows(previewsEnabled: Bool) -> [ShoppingProduct] {
+        previewsEnabled ? products : []
+    }
+
+    init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool,
+         products: [ShoppingProduct] = []) {
         self.appID = appID
         self.title = title
         self.description = description
         self.sendsAnswers = sendsAnswers
         self.isLive = isLive
+        self.products = products
     }
 
     init(props: [String: BighelpJSONValue], title: String) throws {
         let keys: Set<String> = ["app_id", "description", "sends_answers", "live"]
-        guard Set(props.keys) == keys,
+        guard Set(props.keys).subtracting(["products"]) == keys,
               let appID = props["app_id"]?.string, Self.isAppID(appID),
               case .string(let description)? = props["description"],
               // Counted as the plugin counts them (Unicode scalars, Python's `len`).
@@ -41,7 +48,8 @@ struct HTMLAppCard: Equatable, Sendable {
               !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               case .boolean(let sendsAnswers)? = props["sends_answers"],
               case .boolean(let isLive)? = props["live"] else { throw BighelpCardValidationError.invalid }
-        self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers, isLive: isLive)
+        self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers,
+                  isLive: isLive, products: ShoppingProduct.rows(props["products"]))
     }
 
     /// `a_` and 32 lowercase hex digits, as the plugin makes them.
@@ -65,6 +73,49 @@ struct HTMLAppCard: Equatable, Sendable {
     static func validateComposition(_ elements: [String: BighelpJSONValue]) throws {
         let apps = elements.values.filter { $0.object?["type"]?.string == HTMLAppWire.type }.count
         guard apps == 0 || elements.count == 1 else { throw BighelpCardValidationError.invalid }
+    }
+}
+
+/// Optional display data only. Never infer prices or links from the surrounding answer.
+struct ShoppingProduct: Equatable, Sendable {
+    let title: String
+    let destination: URL
+    let price: String?
+    let previousPrice: String?
+    let thumbnail: Data?
+
+    static func rows(_ value: BighelpJSONValue?) -> [Self] {
+        guard let items = value?.array, (1...5).contains(items.count) else { return [] }
+        var rows: [Self] = []
+        for item in items {
+            // An incomplete comparison falls back to the original app card.
+            guard let fields = item.object, let row = Self(fields) else { return [] }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private init?(_ fields: [String: BighelpJSONValue]) {
+        func text(_ key: String, limit: Int) -> String? {
+            guard let value = fields[key]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty, value.unicodeScalars.count <= limit,
+                  value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return value
+        }
+        guard let name = text("title", limit: 160),
+              let link = text("url", limit: 2048),
+              let url = URL(string: link, encodingInvalidCharacters: false),
+              let validated = try? BighelpCardNetworkPolicy.validate(url) else { return nil }
+        title = name
+        destination = validated.url
+        price = text("price", limit: 40)
+        previousPrice = price == nil ? nil : text("previous_price", limit: 40)
+        if let encoded = fields["thumbnail_jpeg"]?.string, encoded.utf8.count <= 8192,
+           let data = Data(base64Encoded: encoded), data.starts(with: [0xff, 0xd8, 0xff]) {
+            thumbnail = data
+        } else {
+            thumbnail = nil
+        }
     }
 }
 

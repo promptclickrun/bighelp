@@ -92,14 +92,38 @@ final class HTMLAppsUITests: BighelpUITestCase {
         browser.terminate()
     }
 
+    @MainActor
+    func testShoppingRowsRespectLinkPreviewsAndKeepOpenApp() throws {
+        for enabled in [true, false] {
+            let app = launch(appearance: enabled ? "light" : "dark", extra: [
+                "-test-shopping-cards", "-bighelp.chat.link-previews", enabled ? "YES" : "NO",
+            ])
+            let open = app.buttons.matching(identifier: "html-app.open").firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 15))
+            let first = element("html-app.product.0", in: app)
+            let second = element("html-app.product.1", in: app)
+            if enabled {
+                XCTAssertTrue(second.waitForExistence(timeout: 5))
+                XCTAssertTrue(first.exists)
+                XCTAssertTrue(first.label.contains("£39"))
+                XCTAssertTrue(second.label.contains("Folding travel bag"))
+            } else {
+                XCTAssertFalse(first.exists)
+                XCTAssertFalse(second.exists)
+            }
+            save("shopping-\(enabled)", app.screenshot())
+            app.terminate()
+        }
+    }
+
     // MARK: Helpers
 
     @MainActor
-    private func launch(appearance: String) -> XCUIApplication {
+    private func launch(appearance: String, extra: [String] = []) -> XCUIApplication {
         let app = makeApp()
         app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays", "-test-html-apps",
                                "-start-chat", "-loopdy.settings.nerd-mode", "NO",
-                               "-loopdy.demo.appearance", appearance]
+                               "-loopdy.demo.appearance", appearance] + extra
         app.launch()
         return app
     }

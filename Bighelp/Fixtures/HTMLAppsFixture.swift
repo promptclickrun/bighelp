@@ -1,6 +1,8 @@
 import Foundation
 
 #if DEBUG
+import UIKit
+
 /// `-test-html-apps`: the person asks for two apps and the agent answers with a card for each, as
 /// `bighelp_show_app` makes them. The demo computer (`DemoHTMLAppsClient`) serves their pages.
 enum HTMLAppsFixture {
@@ -17,15 +19,19 @@ enum HTMLAppsFixture {
     }
 
     /// A card holding one app, fenced the way hosts deliver cards in a reply.
-    static func fenced(_ app: HTMLAppCard) -> String {
+    static func fenced(_ app: HTMLAppCard, products: [BighelpJSONValue]? = nil) -> String {
+        var props: [String: BighelpJSONValue] = [
+            "app_id": .string(app.appID), "description": .string(app.description),
+            "sends_answers": .boolean(app.sendsAnswers), "live": .boolean(app.isLive),
+        ]
+        if let products { props["products"] = .array(products) }
         var document: [String: BighelpJSONValue] = [
             "schema": .string("loopdy.card"), "version": .integer(1), "title": .string(app.title),
             "spoken_summary": .string("An app to open in Bighelp: \(app.title)."), "data_sources": .array([]),
             "root": .string("app"),
             "elements": .object(["app": .object([
                 "type": .string(HTMLAppWire.type),
-                "props": .object(["app_id": .string(app.appID), "description": .string(app.description),
-                                  "sends_answers": .boolean(app.sendsAnswers), "live": .boolean(app.isLive)]),
+                "props": .object(props),
                 "children": .array([]),
             ])]),
         ]
@@ -42,9 +48,34 @@ enum HTMLAppsFixture {
 }
 
 extension ConversationFixtures {
+    @MainActor
     static var htmlAppsPreview: SessionRecord {
         let agent = TimelineSender.agent(id: "finance", snapshot: .init(name: "Avery Park"))
         let person = TimelineSender.user(snapshot: .init(name: "You"))
+        if ProcessInfo.processInfo.arguments.contains("-test-shopping-cards") {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96), format: format)
+            let picture = renderer.jpegData(withCompressionQuality: 0.8) { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 96, height: 96))
+                UIImage(systemName: "bag.fill")?.withTintColor(.systemIndigo, renderingMode: .alwaysOriginal)
+                    .draw(in: CGRect(x: 12, y: 8, width: 72, height: 80))
+            }
+            let comparison = HTMLAppsFixture.fenced(HTMLAppsFixture.tripBudget, products: [
+                .object(["title": .string("Canvas bag"), "url": .string("https://shop.example/canvas"),
+                         "thumbnail_jpeg": .string(picture.base64EncodedString()),
+                         "price": .string("£39"), "previous_price": .string("£45")]),
+                .object(["title": .string("Folding travel bag"), "url": .string("https://store.example/folding")]),
+            ])
+            let answer = "- [Canvas bag](https://shop.example/canvas) excludes delivery.\n\n" + comparison
+            return SessionRecord(id: "demo-finance", kind: .direct, agentIDs: ["finance"], title: "Apps", items: [
+                TimelineItem(id: "bags", role: .human, sender: person,
+                             content: .message("Compare two bags for the trip and help me budget."), metadata: .init(sourceOrder: 1)),
+                TimelineItem(id: "comparison", role: .assistant, sender: agent, content: .message(answer),
+                             metadata: .init(sourceOrder: 10)),
+            ], hasAcceptedMessage: true)
+        }
         let items = [
             TimelineItem(id: "html-apps-q1", role: .human, sender: person,
                          content: .message("Can you make a little app to split our weekend trip budget?"),

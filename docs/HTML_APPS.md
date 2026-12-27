@@ -20,7 +20,7 @@ docs/HTML_APPS.md.
 
 ## The card
 
-The card has one element, `html_app`, with exactly these props:
+The card has one element, `html_app`, with these props:
 
 | Prop | Value |
 |---|---|
@@ -28,12 +28,38 @@ The card has one element, `html_app`, with exactly these props:
 | `description` | 1 to 240 characters |
 | `sends_answers` | The app can send the person's answer to the agent |
 | `live` | The app has data that can change while it is open |
+| `products` (optional) | One to five static shopping rows, in display order |
 
 The card's `title` is the app's title. An app is its card's only element. `HTMLAppCard` reads the
 props, and the card validator uses the same reader, so a card that validates always opens.
 
 `HTMLAppCardView` shows an icon, the title, the description, a "Sends answers" or "Live data" tag,
 and **Open App**. After the person sent an answer from the app, the card says "You sent an answer".
+
+### Shopping rows
+
+This is a client-side extension. Older clients require exactly four props. Senders must omit
+`products` unless they know the recipient supports it. The existing `html_app` capability alone
+does not indicate support. The current plugin needs no changes to keep showing ordinary apps.
+
+```json
+"products": [
+  {"title": "Canvas bag", "url": "https://shop.example/canvas", "price": "£39", "previous_price": "£45"},
+  {"title": "Folding bag", "url": "https://store.example/folding"}
+]
+```
+
+Each row needs a title (up to 160 Unicode scalars) and a public HTTPS product URL (up to 2,048,
+subject to the card URL policy). The app shows the destination host and opens the URL only on tap.
+Supply optional prices as localized display strings (up to 40 scalars each). A previous price
+appears crossed out only alongside a current price. An optional `thumbnail_jpeg` is a base64 JPEG
+(up to 8,192 encoded bytes) embedded in the message. Keep the whole card within 65,536 bytes.
+No image request or separate cache is involved. Only include thumbnails suitable for chat history.
+
+With Link Previews off, an invalid title or URL, or too many rows, the original app card remains.
+Missing images and prices leave the product link usable. The surrounding Markdown stays visible.
+Try `-use-demo-fixtures -disable-demo-delays -test-html-apps -test-shopping-cards -start-chat` in Debug.
+
 
 ## The page
 

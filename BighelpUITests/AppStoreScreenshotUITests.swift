@@ -21,7 +21,7 @@ final class AppStoreScreenshotUITests: BighelpUITestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         start.tap()
         agreeToAIDataIfAsked(app)
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         sleep(1)
         save("10-connect", app)

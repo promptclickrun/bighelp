@@ -107,13 +107,8 @@ final class BotScreenHostUITests: BighelpUITestCase {
     }
 
     @MainActor private func signIn(_ app: XCUIApplication, host: String, user: String, password: String) {
-        let address = app.textFields["host-setup.address"]
-        if !address.waitForExistence(timeout: 8) {
-            let start = app.buttons["onboarding.get-started"]
-            XCTAssertTrue(start.waitForExistence(timeout: 20))
-            start.tap()
-            agreeToAIDataIfAsked(app)
-        }
+        startHostSetupIfNeeded(app)
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 20))
         address.tap()
         address.typeText(host)

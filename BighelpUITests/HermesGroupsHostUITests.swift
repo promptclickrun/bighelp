@@ -127,7 +127,7 @@ final class HermesGroupsHostUITests: BighelpUITestCase {
             }
             return false
         }
-        let field = app.textFields["host-setup.address"]
+        let field = hermesHostAddress(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 15))
         field.tap()
         field.typeText(try XCTUnwrap(host["address"]))

@@ -53,7 +53,7 @@ final class HTMLAppsHostUITests: BighelpUITestCase {
         let app = makeApp()
         app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays", "-test-no-configured-hosts"]
         app.launch()
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText(try XCTUnwrap(probe["address"]))

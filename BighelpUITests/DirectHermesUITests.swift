@@ -13,7 +13,7 @@ final class DirectHermesUITests: BighelpUITestCase {
         let app = makeApp()
         app.launchArguments = ["-use-demo-fixtures","-disable-demo-delays","-test-no-configured-hosts"]
         app.launch()
-        let address=app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout:8))
         address.tap(); address.typeText(try XCTUnwrap(config["address"]))
         app.buttons["host-setup.connect-host"].tap()
@@ -61,7 +61,7 @@ final class DirectHermesUITests: BighelpUITestCase {
         let app = makeApp()
         app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays", "-test-no-configured-hosts"]
         app.launch()
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 8))
         address.tap()
         address.typeText(try XCTUnwrap(config["address"]))

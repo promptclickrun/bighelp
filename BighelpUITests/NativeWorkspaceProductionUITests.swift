@@ -1068,7 +1068,7 @@ final class NativeWorkspaceProductionUITests: BighelpUITestCase {
         capture("native-production-welcome", app)
         getStarted.tap()
         agreeToAIDataIfAsked(app)
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 15), "A fresh native workspace must not require a Bighelp account.")
         guard address.exists else { capture("native-production-entry", app); return }
         address.tap()

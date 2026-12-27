@@ -17,20 +17,24 @@ const guest = { scopes: ["operator.read"] };
 const owner = { scopes: ["operator.write"], assertCurrent() {}, async revalidate() {} };
 
 function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
-  const plugin = { hooks: {} };
+  const plugin = { hooks: {}, entry: { sessionId, createdVia: "operator", chatType: "direct",
+    participants: [{ identity: { type: "profile", id: "gateway-owner" } }], participantCount: 1,
+    createdActor: { type: "human", source: "profile", id: "gateway-owner" } } };
   const config = { gateway: { auth: { mode: "token" } } };
   const api = {
     config, pluginConfig: { companionPath, allowWorkspaceWrites, liveVoice, python: process.env.PYTHON ?? "python3" },
-    runtime: { agent: {
+    runtime: { state: { resolveStateDir: () => workspace }, agent: {
       resolveAgentWorkspaceDir: (_, id) => join(workspace, id),
       session: {
         resolveStorePath() {},
         async getSessionEntryByIdAsync(query) {
           if (query.agentId === agentId && query.sessionId === sessionId) {
-            return { sessionKey, entry: { sessionId } };
+            return { sessionKey, entry: plugin.entry };
           }
         },
-        async getSessionEntryAsync() { return { sessionId }; },
+        async getSessionEntryAsync(query) {
+          if (query.agentId === agentId && query.sessionKey === sessionKey) return plugin.entry;
+        },
       },
     } },
     registerHttpRoute: route => plugin.route = route,
@@ -90,6 +94,8 @@ test("only Gateway-authorized operator requests enter the companion", async () =
   assert.equal((await plugin.request("context")).statusCode, 403);
   plugin.authority = { ...owner, personProfileId: "guest" };
   assert.equal((await plugin.request("context")).statusCode, 403);
+  plugin.authority = { ...owner, requiredGrantPluginId: "delegate" };
+  assert.equal((await plugin.request("context")).statusCode, 403);
   plugin.authority = owner;
   for (const authorization of [[], ["Bearer one", "Bearer two"], ["Basic test"]]) {
     assert.equal((await plugin.request("context", undefined, { authorization })).statusCode, 403);
@@ -126,6 +132,44 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
   plugin.context = response.headers.etag;
   return { plugin, workspace };
 }
+
+test("turns and HTTP requests require the same current operator chat", real, async t => {
+  const { plugin: p } = await launch(t);
+  const agent = { agentId: "default" };
+  const speaking = { ...agent, sessionId, name: "Sam", personId: randomUUID() };
+  const board = p.factory(ctx).find(tool => tool.name === "bighelp_board");
+  for (const patch of [{ jobId: randomUUID() }, { memoryFlush: {} }, { requesterProfile: { id: "other" } },
+      { inputProvenance: { kind: "inter_session" } }, { messageChannel: "external" },
+      { memoryAudience: { kind: "conversation", agentId, sessionKey, sessionId: randomUUID() } }]) {
+    assert.equal(p.factory({ ...ctx, ...patch }), null);
+  }
+  const entry = p.entry;
+  for (const patch of [{ sessionId: randomUUID() }, { archivedAt: Date.now() }, { incognito: true },
+      { spawnedBy: "agent:main:main" }, { createdActor: { ...entry.createdActor, id: "other" } },
+      { participantCount: 2 }, { participants: [{ identity: { type: "profile", id: "other" } }] },
+      { owner: { actor: { type: "human", id: "other" } } }, { chatType: "group" }]) {
+    p.entry = { ...entry, ...patch };
+    await assert.rejects(board.execute(randomUUID(), { action: "idea", title: "No", body: "No." }));
+    assert.equal(await p.hooks.before_prompt_build({ currentUserMessage: "No" }, ctx), undefined);
+    assert.equal((await p.request("people/speaking", speaking)).statusCode, 404);
+  }
+  p.entry = entry;
+  assert.deepEqual((await p.post("board/list", agent)).items, []);
+  const notice = "/api/plugins/loopdy/notifications/enrollments/" + randomUUID() + "/sessions";
+  const body = { version: 1, profile: "default", sessionId, enabled: true };
+  const mismatch = await p.request(notice + "?profile=other", body, {}, "PUT");
+  assert.equal(mismatch.body.error.code, "session_not_found");
+  await p.post("people/speaking", speaking);
+});
+
+test("two Gateway state directories sharing a companion checkout stay separate", real, async t => {
+  const { plugin: first } = await launch(t);
+  const { plugin: second } = await launch(t);
+  await first.tool("bighelp_board", { action: "idea", title: "First", body: "Only here." });
+  const agent = { agentId: "default" };
+  assert.equal((await first.post("board/list", agent)).items[0].title, "First");
+  assert.deepEqual((await second.post("board/list", agent)).items, []);
+});
 
 test("companion HTTP, lifecycle observers and tool contracts", real, async t => {
   const { plugin: p, workspace } = await launch(t);

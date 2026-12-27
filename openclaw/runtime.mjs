@@ -15,12 +15,42 @@ const headers = new Set(["content-type", "accept-language", "if-match", "x-loopd
 const workers = globalThis[Symbol.for("bighelp.openclaw.workers.v1")] ??= new Map();
 
 function scope(ctx, runtime) {
-  if (!runtime || ctx.sandboxed || ctx.backgroundRun || ctx.readOnly || ctx.oneShotCliRun) return;
-  const { agentId, sessionKey } = ctx;
-  if (!runtime.profiles.has(agentId) || !sessionId.test(ctx.sessionId ?? "")) return;
+  if (!runtime || ctx.sandboxed || ctx.backgroundRun || ctx.readOnly || ctx.oneShotCliRun ||
+      ctx.memoryFlush || ctx.jobId || ctx.hookInvocation?.cacheOnly) return;
+  if (ctx.requesterProfile && ctx.requesterProfile.id !== "gateway-owner") return;
+  if (ctx.inputProvenance && ctx.inputProvenance.kind !== "external_user") return;
+  const channel = ctx.messageChannel ?? ctx.messageProvider ?? ctx.requester?.channel;
+  if (channel && channel !== "webchat") return;
+  const { agentId, sessionKey, memoryAudience } = ctx;
+  if (!runtime.profiles.has(agentId) || typeof ctx.sessionId !== "string" || !sessionId.test(ctx.sessionId)) return;
+  if (memoryAudience && (memoryAudience.agentId !== agentId ||
+      (memoryAudience.kind === "conversation" &&
+       (memoryAudience.sessionKey !== sessionKey || memoryAudience.sessionId !== ctx.sessionId)))) return;
   const base = "agent:" + agentId + ":bighelp:";
   if (!sessionKey?.startsWith(base) || !chatName.test(sessionKey.slice(base.length))) return;
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
+}
+
+// A key survives reset and can be chosen by other Gateway clients. Bind the
+// exact physical chat and its operator before using personal data or tools.
+function eligible(entry, id) {
+  const actor = entry?.createdActor;
+  const participants = entry?.participants ?? [];
+  return entry?.sessionId === id && entry.createdVia === "operator" &&
+    actor?.type === "human" && actor.source === "profile" && actor.id === "gateway-owner" &&
+    (!entry.owner || (entry.owner.actor?.type === "human" && entry.owner.actor.id === "gateway-owner")) &&
+    (entry.participantCount ?? participants.length) === participants.length &&
+    participants.every(({ identity }) => identity?.type === "profile" && identity.id === "gateway-owner") &&
+    !entry.spawnedBy && !entry.incognito && !entry.archivedAt && !entry.sandbox &&
+    (!entry.chatType || entry.chatType === "direct");
+}
+
+async function currentSession(api, runtime, ctx) {
+  const { agentId, sessionKey } = ctx;
+  const { session } = api.runtime.agent;
+  const storePath = session.resolveStorePath(runtime.config.session?.store, { agentId });
+  const entry = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
+  return eligible(entry, ctx.sessionId);
 }
 
 function start(api, sdk, { stateDir, config }) {
@@ -64,7 +94,7 @@ function fail(res, status, code) {
   return true;
 }
 
-async function bindHttp(runtime, api, sdk, path, body, authority) {
+async function bindHttp(runtime, api, sdk, path, body, authority, noticeProfile) {
   let fields;
   try {
     fields = JSON.parse(body.toString("utf8"));
@@ -72,21 +102,21 @@ async function bindHttp(runtime, api, sdk, path, body, authority) {
     return false;
   }
   if (!fields || typeof fields !== "object") return false;
-  const profile = fields.agentId ?? fields.profile;
+  const profile = noticeProfile === undefined ? fields.agentId : fields.profile;
+  if (noticeProfile !== undefined && noticeProfile !== profile) return false;
   const agentId = [...runtime.profiles].find(([, value]) => value === profile)?.[0];
-  const id = fields.sessionId ?? fields.storedId;
+  const id = path.endsWith("/attachments/resolve") ? fields.storedId : fields.sessionId;
   if (!agentId || typeof id !== "string" || !sessionId.test(id)) return false;
   const { session } = api.runtime.agent;
   const storePath = session.resolveStorePath(runtime.config.session?.store, { agentId });
   const lookup = { agentId, storePath, sessionId: id };
-  const row = await session.getSessionEntryByIdAsync(lookup);
-  if (row?.entry?.sessionId !== id || !scope({ ...lookup, sessionKey: row.sessionKey }, runtime)) return false;
+  const row = await session.getSessionEntryByIdAsync({ ...lookup, readConsistency: "latest" });
+  if (!eligible(row?.entry, id) || !scope({ ...lookup, sessionKey: row.sessionKey }, runtime)) return false;
   const binding = { op: "session", profile, sessionId: id };
   if (path.endsWith("/attachments/resolve") || path.endsWith("/voice/offer")) {
     if (runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return false;
     const rows = await sdk.history({ agentId, storePath, sessionKey: row.sessionKey, limit: 50 });
-    const current = await session.getSessionEntryAsync({ agentId, storePath, sessionKey: row.sessionKey });
-    if (current?.sessionId !== id) return false;
+    if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey })) return false;
     binding.history = rows.map(({ role, text }) => ({ role, content: text.slice(0, 16384) }));
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
@@ -125,11 +155,13 @@ async function http(api, sdk, runtime, req, res) {
   await runtime.ready;
   await authority.revalidate(authority.requiredGrantPluginId);
   const sessionPost = req.method === "POST" &&
-    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/offer)$/.test(path);
+    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/offer|image-drafts\/[^/]+)$/.test(path);
   const sessionNotice = ["PUT", "POST"].includes(req.method) &&
     /\/notifications\/enrollments\/[^/]+\/(?:sessions|work|live-activities\/[^/]+)$/.test(path);
   if (sessionPost || sessionNotice) {
-    if (!await bindHttp(runtime, api, sdk, path, body, authority)) {
+    const profiles = new URL(req.url, "http://bighelp.invalid").searchParams.getAll("profile");
+    const noticeProfile = sessionNotice ? profiles[0] ?? "default" : undefined;
+    if (profiles.length > 1 || !await bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)) {
       return fail(res, 404, "session_not_found");
     }
   }
@@ -160,11 +192,16 @@ function finalText(messages) {
 }
 
 export function register(api, sdk) {
-  const key = api.pluginConfig?.companionPath;
+  // CLI metadata registration has no runtime. Resolve lazily for per-turn
+  // registrations, or use the service's authoritative state directory.
+  const workerKey = stateDir => JSON.stringify([stateDir, api.pluginConfig?.companionPath]);
+  let key;
+  const current = () => workers.get(key ??= workerKey(api.runtime.state.resolveStateDir(process.env)));
   let owned;
   api.registerService({
     id: "bighelp",
     start(ctx) {
+      key = workerKey(ctx.stateDir);
       owned = start(api, sdk, ctx);
       const current = owned;
       workers.set(key, current);
@@ -185,7 +222,7 @@ export function register(api, sdk) {
     path: prefix, match: "prefix", auth: "gateway",
     async handler(req, res) {
       try {
-        return await http(api, sdk, workers.get(key), req, res);
+        return await http(api, sdk, current(), req, res);
       } catch {
         if (!res.headersSent) return fail(res, 503, "companion_unavailable");
         res.end();
@@ -194,18 +231,26 @@ export function register(api, sdk) {
     },
   });
   api.registerTool(ctx => {
-    const runtime = workers.get(key);
+    const runtime = current();
     const binding = scope(ctx, runtime);
     if (!binding) return null;
+    const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
     return runtime.tools.map(tool => ({
       ...tool,
       label: tool.name,
       async execute(toolCallId, args, signal) {
+        signal?.throwIfAborted();
+        ctx.assertInvocationCurrent?.();
+        if (!await currentSession(api, runtime, chat) || workers.get(key) !== runtime) {
+          throw new Error("Bighelp session is unavailable");
+        }
         await runtime.worker.call({ op: "session", ...binding });
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
+        ctx.assertMemoryAudienceCurrent?.();
         const text = await runtime.worker.call({ op: "tool", ...binding,
           runId: ctx.runId, name: tool.name, args, toolCallId }, 365000, signal);
+        ctx.assertInvocationCurrent?.();
         return { content: [{ type: "text", text }], details: JSON.parse(text) };
       },
     }));
@@ -215,15 +260,20 @@ export function register(api, sdk) {
   // companion is offline. Never pass arbitrary tool arguments or results to observers.
   function hook(eventName, observe) {
     api.on(eventName, async (event, ctx) => {
-      const runtime = workers.get(key);
+      const runtime = current();
       const binding = scope(ctx, runtime);
-      if (!binding) return;
+      if (!binding || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
       try {
         await runtime.ready;
+        if (!await currentSession(api, runtime, ctx) || workers.get(key) !== runtime) return;
         ctx.hookInvocation?.assertActive();
+        ctx.assertMemoryAudienceCurrent?.();
         await runtime.worker.call({ op: "session", ...binding }, 3000);
-        const send = (name, fields) => runtime.worker.call({ op: "event", ...binding, name,
-          runId: ctx.runId ?? event.runId, ...fields }, 3000);
+        const send = (name, fields) => {
+          ctx.hookInvocation?.assertActive();
+          return runtime.worker.call({ op: "event", ...binding, name,
+            runId: ctx.runId ?? event.runId, ...fields }, 3000);
+        };
         return await observe(event, send, ctx);
       } catch {
         api.logger.warn("Bighelp companion observer unavailable");

@@ -54,7 +54,7 @@ Restart the Gateway and reconnect Bighelp. The Gateway supplies the plugin SDK. 
 
 ## What runs where
 
-OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`. The Gateway supplies the session ID and profile. A model argument cannot change them.
+OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
 
 The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. It checks operator access and a single bearer header and rejects delegated profile or plugin-grant requests. The companion treats this connection as a single owner with a null principal. Anyone with that Gateway token has access to its enabled features across the configured agents. Use a protected transport and never share the token. This installation does not support a shared multi-user Gateway.
 
@@ -85,6 +85,6 @@ Run the integration suite from this directory after the installation commands.
 BIGHELP_PLUGIN_PATH="$extras/companion" PYTHON="$extras/venv/bin/python" npm test
 ```
 
-The suite starts real workers with temporary state and a simulated SDK. It checks route authentication, stale ETags, profile separation, board operations, attachment provenance, upload hashes, speaker context, notification capabilities, form ownership, provider status and phone callback replay. Without the checkout variable, only the registration and authorization test runs. No live provider, notification enrollment or actual phone is required.
+The suite starts real workers with temporary state and a simulated SDK. It checks route authentication, stale ETags, replaced chats, wrong owners, profile and Gateway state separation, board operations, attachment provenance, upload hashes, speaker context, notification capabilities, form ownership, provider status and phone callback replay. Without the checkout variable, only the registration and authorization test runs. No live provider, notification enrollment or actual phone is required.
 
 The adapter follows OpenClaw's official [plugin registration](https://docs.openclaw.ai/plugins/building-plugins), [Gateway route authority](https://docs.openclaw.ai/plugins/architecture-internals/gateway-routes), [hook reference](https://docs.openclaw.ai/plugins/hooks/reference), [agent runtime](https://docs.openclaw.ai/plugins/sdk-runtime/agent) and [tool search](https://docs.openclaw.ai/tools/tool-search) documentation.

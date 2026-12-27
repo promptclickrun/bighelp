@@ -331,4 +331,22 @@ struct OpenClawAdministrationTests {
             #expect(!interrupted.calls.contains { $0.0 == "skills.install" })
         }
     }
+
+    @Test func steeringOptInChangesOnlyTheReviewedGatewayField() async throws {
+        let fixture = Fixture()
+        let client = try fixture.client()
+        let initial = try await client.settings()
+        #expect(!initial.steeringEnabled)
+        let agents = fixture.host["agents"]
+        try await client.configure(settings: initial, timeZone: nil, timeout: nil, concurrency: nil,
+                                   thinking: nil, steeringEnabled: true)
+        #expect(fixture.host["agents"] == agents)
+        #expect(try await client.settings().steeringEnabled)
+        #expect(fixture.host["gateway"] == .object(["sessionControl": .object(["steeringEnabled": .boolean(true)])]))
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await client.configure(settings: initial, timeZone: nil, timeout: nil, concurrency: nil,
+                                       thinking: nil, steeringEnabled: true)
+        }
+        #expect(fixture.calls.filter { $0.0 == "config.patch" }.count == 1)
+    }
 }

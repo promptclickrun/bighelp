@@ -13,6 +13,7 @@ extension OpenClawAdministration {
         let runtime: Runtime
         var thinking: String? { runtime.thinking }
         let childModelHasOptions: Bool
+        let steeringEnabled: Bool
         let hooksEnabled: Bool
         let hasToken: Bool
         let managedRoutes: [String]
@@ -60,6 +61,7 @@ extension OpenClawAdministration {
             timeZone: defaults?["userTimezone"]?.string, timeout: defaults?["timeoutSeconds"]?.integer,
             concurrency: defaults?["maxConcurrent"]?.integer, runtime: Runtime(entry: entry, defaults: defaults),
             childModelHasOptions: entry?["subagents"]?.object?["model"]?.object != nil,
+            steeringEnabled: effective["gateway"]?.object?["sessionControl"]?.object?["steeringEnabled"] == .boolean(true),
             hooksEnabled: hooks["enabled"] == .boolean(true), hasToken: hooks["token"]?.string?.isEmpty == false,
             managedRoutes: Array(Set(managed)).sorted()), mappings)
     }
@@ -81,7 +83,8 @@ extension OpenClawAdministration {
 
     static let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra", "persistent"]
 
-    func configure(settings: Settings, timeZone: String?, timeout: Int?, concurrency: Int?, thinking: String?) async throws {
+    func configure(settings: Settings, timeZone: String?, timeout: Int?, concurrency: Int?, thinking: String?,
+                   steeringEnabled: Bool? = nil) async throws {
         try begin(.configEdit)
         defer { end() }
         var defaults: Object = [:]
@@ -103,9 +106,14 @@ extension OpenClawAdministration {
             if let thinking, !Self.thinkingLevels.contains(thinking) { throw WorkspaceClientError.invalidRequest }
             agents["entries"] = .object([settings.agent: .object(["thinkingDefault": thinking.map(JSON.string) ?? .null])])
         }
-        guard !agents.isEmpty else { throw WorkspaceClientError.invalidRequest }
-        let after = try await patch(["agents": .object(agents)], settings: settings)
-        guard after.timeZone == timeZone, after.timeout == timeout, after.concurrency == concurrency,
+        var changes: Object = [:]
+        if !agents.isEmpty { changes["agents"] = .object(agents) }
+        if let steeringEnabled, steeringEnabled != settings.steeringEnabled {
+            changes["gateway"] = .object(["sessionControl": .object(["steeringEnabled": .boolean(steeringEnabled)])])
+        }
+        guard !changes.isEmpty else { throw WorkspaceClientError.invalidRequest }
+        let after = try await patch(changes, settings: settings)
+        guard after.steeringEnabled == (steeringEnabled ?? settings.steeringEnabled), after.timeZone == timeZone, after.timeout == timeout, after.concurrency == concurrency,
               after.thinking == thinking else { throw WorkspaceClientError.outcomeUnknown }
     }
 

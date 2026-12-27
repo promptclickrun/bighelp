@@ -19,6 +19,7 @@ struct OpenClawAdministrationView: View {
     @State private var concurrency = ""
     @State private var thinking = ""
     @State private var hookName = ""
+    @State private var steeringEnabled = false
     @State private var hooksEnabled = false
     @State private var providers: [Service.Provider] = []
     @State private var provider = ""
@@ -63,8 +64,10 @@ struct OpenClawAdministrationView: View {
                                     onSaved: { await load() })
                             }
                             NavigationLink("MCP servers") {
-                                OpenClawConfigurationView(service: service, section: .servers, host: host,
-                                    onSaved: { await load() })
+                                OpenClawMCPView(service: service, host: host)
+                            }
+                            if service.gateway.methods.contains("plugins.list") {
+                                NavigationLink("Plugins") { OpenClawPluginsView(service: service, host: host) }
                             }
                         }
                         configuration.disabled(!service.capabilities.contains(.configEdit))
@@ -129,8 +132,15 @@ struct OpenClawAdministrationView: View {
         } header: { Text("This bot") } footer: {
             Text("The model decides which thinking levels it can use.")
         }
+        if service.gateway.methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) {
+            Section {
+                Toggle("Allow active-only steering", isOn: $steeringEnabled)
+            } header: { Text("All bots") } footer: {
+                Text("Allow signed-in people with write access to correct a specific run without starting another turn. Token pairings use standard steering, which may queue the message or start a turn if the run finishes.")
+            }
+        }
         Button("Review settings") { review = .configuration }
-            .disabled(timeZone == (settings?.timeZone ?? "") && thinking == (settings?.thinking ?? "") &&
+            .disabled(steeringEnabled == settings?.steeringEnabled && timeZone == (settings?.timeZone ?? "") && thinking == (settings?.thinking ?? "") &&
                       timeout == (settings?.timeout.map { String($0) } ?? "") &&
                       concurrency == (settings?.concurrency.map { String($0) } ?? ""))
     }
@@ -262,7 +272,10 @@ struct OpenClawAdministrationView: View {
     private func summary(_ action: Review) -> String {
         let agent = settings?.agent ?? service.profile
         switch action {
-        case .configuration: return "Time zone, timeout and concurrency apply to all bots. Thinking applies to \(agent). The Gateway may reload."
+        case .configuration:
+            let change = steeringEnabled == settings?.steeringEnabled ? "" :
+                (steeringEnabled ? "Enable active-only steering on this Gateway. " : "Disable active-only steering on this Gateway. ")
+            return change + "Time zone, timeout and concurrency apply to all bots. Thinking applies to \(agent). The Gateway may reload."
         case .hookSettings: return "Update incoming webhooks for every bot on this Gateway. A replacement token will invalidate the previous one."
         case .addHook: return "A request to \(hookName) with the shared token can start a run on \(agent) and incur charges."
         case .removeHook(let name): return "Remove the route \(name) to \(agent). Senders using it may stop working."
@@ -297,6 +310,7 @@ struct OpenClawAdministrationView: View {
             timeout = state.timeout.map { String($0) } ?? ""
             concurrency = state.concurrency.map { String($0) } ?? ""
             thinking = state.thinking ?? ""
+            steeringEnabled = state.steeringEnabled
             hooksEnabled = state.hooksEnabled
             hookName = ""
             if page == .skills {
@@ -327,7 +341,8 @@ struct OpenClawAdministrationView: View {
                     throw WorkspaceClientError.invalidRequest
                 }
                 try await service.configure(settings: settings, timeZone: timeZone.isEmpty ? nil : timeZone,
-                    timeout: Int(timeout), concurrency: Int(concurrency), thinking: thinking.isEmpty ? nil : thinking)
+                    timeout: Int(timeout), concurrency: Int(concurrency), thinking: thinking.isEmpty ? nil : thinking,
+                    steeringEnabled: steeringEnabled)
             case .hookSettings:
                 guard let settings else { throw WorkspaceClientError.conflict }
                 try await service.setHooks(enabled: hooksEnabled, newToken: secret.isEmpty ? nil : secret, settings: settings)

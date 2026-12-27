@@ -5,7 +5,10 @@ The client never chooses a command, remote, executable, environment or cwd.
 """
 import asyncio
 from pathlib import Path
+import re
+import shutil
 import stat
+import tempfile
 import subprocess
 import threading
 
@@ -19,7 +22,7 @@ def refuse(status=409, code="project_changed"):
 
 
 class ProjectGit:
-    def __init__(self, roots):
+    def __init__(self, roots, push_targets=None):
         if not isinstance(roots, list) or len(roots) > 64:
             raise ValueError("Expected a list of approved repository roots")
         self.roots = {}
@@ -39,12 +42,118 @@ class ProjectGit:
             self.roots[item] = root
             self.identities[root] = self._identity(root)
         self.enabled = bool(self.roots)
+        self.push_targets = self._push_targets([] if push_targets is None else push_targets)
         # Reuse the companion's identity pinning, symlink checks, diff bounds,
         # index and worktree digests, and process environment isolation.
         self.reader = git.WorkspaceGitService(
             [dict(workspace_id=str(i), label="Project", root=key, operations=["status"], branches=[], remotes=[])
              for i, key in enumerate(self.roots)], read_only=True, timeout=12.0)
         self.ids = {key: str(i) for i, key in enumerate(self.roots)}
+
+    def _push_targets(self, targets):
+        if not isinstance(targets, list) or len(targets) > 64:
+            raise ValueError("Use an explicit GitHub push allowlist")
+        result = {}
+        for entry in targets:
+            if not isinstance(entry, dict) or set(entry) != {"root", "repository", "branches"}:
+                raise ValueError("Invalid push target")
+            root, repo, branches = entry["root"], entry["repository"], entry["branches"]
+            if (not isinstance(root, str) or root not in self.roots or root in result
+                    or not isinstance(repo, str) or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}", repo)
+                    or ".." in repo or repo.endswith(".git")
+                    or not isinstance(branches, list) or not 1 <= len(branches) <= 100
+                    or any(not isinstance(b, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,240}", b)
+                           or ".." in b or b.endswith((".", "/", ".lock")) for b in branches)):
+                raise ValueError("Push requires an approved root, GitHub owner/repo and exact branch names")
+            result[root] = repo, frozenset(branches)
+        return result
+
+    def _push_offer(self, root, run, head, status):
+        """No network traffic until the specific remote and commit are confirmed."""
+        target = self.push_targets.get(str(root))
+        if not target or status["dirty"] or head.get("detached") or not head.get("oid"):
+            return None
+        repo, branches = target
+        branch = head.get("branch")
+        if branch not in branches or "origin" not in run("remote").splitlines():
+            return None
+        urls = run("remote", "get-url", "--push", "--all", "origin").splitlines()
+        approved = {prefix + repo + suffix for prefix in ("https://github.com/", "git@github.com:")
+                    for suffix in ("", ".git")}
+        if len(urls) != 1 or urls[0] not in approved:
+            return None
+        refs = {}
+        for line in run("for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/origin").splitlines():
+            name, oid = line.split(" ", 1)
+            refs[name.removeprefix("refs/remotes/origin/")] = oid
+        # A new branch must descend from an already fetched origin revision.
+        base = next((b for b in (branch, "main", "master") if b in refs), None)
+        if not base:
+            return None
+        return dict(repository=repo, branch=branch, head=head["oid"], base=base, remoteHead=refs[base])
+
+    @staticmethod
+    def _push_transport(repository):
+        # Use GitHub CLI's installed credential helper without reading, returning
+        # or logging tokens. Never accept a URL, command or helper from the app.
+        search = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
+        cli = shutil.which("gh", path=search)
+        if not cli:
+            refuse(409, "github_cli_required")
+        env = {**git._FIXED_ENV, "PATH": search, "HOME": str(Path.home()),
+               "GIT_ALLOW_PROTOCOL": "https", "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1",
+               "GH_NO_UPDATE_NOTIFIER": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+        return ["git", "-c", "http.followRedirects=false", "-c", "credential.helper=",
+                "-c", f"credential.helper=!{cli} auth git-credential"], env, f"https://github.com/{repository}.git"
+
+    def _push(self, root, run, offer, identifier, token):
+        oid, branch = offer["head"], offer["branch"]
+        base = offer["remoteHead"]
+        if run("merge-base", oid, base).strip() != base:
+            refuse()
+        # Check the whole outgoing history, including changes later reverted.
+        names = run("log", "--no-show-signature", "--format=", "--name-only", "-z", "-m", f"{base}..{oid}")
+        history = run("log", "--no-show-signature", "--format=%B", "--no-ext-diff", "--no-textconv",
+                      "--binary", "-p", "-m", f"{base}..{oid}")
+        if (any(git.SECRET_PATH_RE.search(p) for p in names.split("\0") if p)
+                or git.SENSITIVE_CREDENTIAL_BYTES_RE.search(history.encode())):
+            refuse(403, "sensitive_change")
+        # A private, temporary bare repo keeps transport isolated from checkout
+        # hooks, URL rewrites, extra headers and local credential configuration.
+        command, env, url = self._push_transport(offer["repository"])
+        objects = (root / run("rev-parse", "--git-common-dir").strip() / "objects").resolve(strict=True)
+        if not objects.is_dir() or not str(objects).isprintable():
+            refuse()
+        with tempfile.TemporaryDirectory(prefix="bighelp-push-") as folder:
+            def remote(*args):
+                result = subprocess.run([*command, *args], cwd=folder, env=env, shell=False,
+                                        timeout=15, capture_output=True, check=True)
+                return result.stdout.decode("utf-8", "strict")
+
+            def revision(name):
+                ref = "refs/heads/" + name
+                rows = remote("ls-remote", "--heads", url, ref).splitlines()
+                if not rows:
+                    return None
+                if len(rows) != 1 or not rows[0].endswith("\t" + ref):
+                    refuse()
+                return rows[0].split("\t")[0]
+
+            remote("init", "--quiet", "--bare", "--template=", "--object-format=" +
+                   ("sha256" if len(oid) == 64 else "sha1"))
+            (Path(folder) / "objects/info/alternates").write_text(str(objects) + "\n", encoding="utf-8")
+            if revision(offer["base"]) != base or (offer["base"] != branch and revision(branch) is not None):
+                refuse()
+            self._check_root(root)
+            if self.reader.status(identifier)["status_token"] != token:
+                refuse()
+            remote("push", "--porcelain", "--no-follow-tags", url, oid + ":refs/heads/" + branch)
+            if revision(branch) != oid:
+                refuse(502, "push_unconfirmed")
+        previous = base if branch == offer["base"] else "0" * len(oid)
+        run("update-ref", "refs/remotes/origin/" + branch, oid, previous)
+        return {"ok": True, "pushed": oid, "token": self.reader.status(identifier)["status_token"]}
 
     @staticmethod
     def _identity(root):
@@ -140,13 +249,19 @@ class ProjectGit:
                 if oid != head["oid"]:
                     refuse()
                 revisions = {"HEAD": oid, "HEAD^": parents.split(" ")[0] or None, "HEAD^{tree}": tree}
-            return dict(token=token, files=rows, branch=head.get("branch"), branches=branches(),
+            return dict(token=token, push=self._push_offer(root, run, head, status), files=rows, branch=head.get("branch"), branches=branches(),
                         revisions=revisions,
                         ahead=head.get("ahead") or 0, behind=head.get("behind") or 0,
                         changed=len(rows), detached=bool(head.get("detached")),
                         added=status["changes"]["insertions"], removed=status["changes"]["deletions"])
         if token != body.get("token"):
             refuse()
+        if action == "push":
+            require_fields("token", "target")
+            offer = self._push_offer(root, run, head, status)
+            if not offer or body["target"] != offer:
+                refuse(403, "target_not_approved")
+            return self._push(root, run, offer, identifier, token)
         if action in ("stage", "unstage", "revert", "diff"):
             if action == "diff":
                 require_fields("token", "paths", "side")

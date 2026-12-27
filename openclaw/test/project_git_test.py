@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 from fastapi import FastAPI
@@ -98,6 +99,41 @@ class ProjectGitTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "link").symlink_to(target)
         with self.assertRaises((WorkspaceGitError, native_context.NativeAPIError)):
             self.mutate("diff", paths=["link"], side="head")
+
+    def test_push_verified_locally_to_a_bare_fixture_only(self):
+        bare = self.root.parent / "remote.git"
+        self.git("init", "--bare", str(bare))
+        self.git("push", str(bare), "main")
+        self.git("remote", "add", "origin", "https://github.com/example/test.git")
+        self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "HEAD"))
+        self.git("checkout", "-b", "fixture/feature")
+        self.file.write_text("work\n")
+        self.git("commit", "-a", "-m", "Fixture changes")
+        self.assertIsNone(self.snapshot()["push"])
+        approval = dict(root=str(self.root), repository="example/test", branches=["fixture/feature"])
+        for branch in ["*", "../invalid", "-bad-option"]:
+            with self.assertRaises(ValueError):
+                ProjectGit([str(self.root)], [{**approval, "branches": [branch]}])
+        self.service = ProjectGit([str(self.root)], [approval])
+        before = self.snapshot()
+        target = before["push"]
+        self.assertEqual(target["repository"], "example/test")
+        self.assertEqual(target["branch"], "fixture/feature")
+        with self.assertRaises(native_context.NativeAPIError):
+            self.action("push", token=before["token"], target={**target, "repository": "other/repo"})
+        self.git("remote", "set-url", "origin", "https://github.com/other/repo.git")
+        self.assertIsNone(self.snapshot()["push"])
+        self.git("remote", "set-url", "origin", "https://github.com/example/test.git")
+        # Only this local test replaces the fixed HTTPS transport. All calls
+        # below run real git commands against a fresh local bare repository.
+        env = dict(PATH=os.defpath, HOME=str(self.root.parent), GIT_CONFIG_NOSYSTEM="1",
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="file")
+        with patch.object(ProjectGit, "_push_transport", return_value=(["git"], env, str(bare))):
+            result = self.action("push", token=before["token"], target=target)
+            self.assertEqual(result["pushed"], self.git("rev-parse", "HEAD"))
+            self.assertEqual(result["pushed"], self.git("--git-dir", str(bare), "rev-parse", "fixture/feature"))
+            with self.assertRaises(native_context.NativeAPIError):
+                self.action("push", token=before["token"], target=target)
 
     def test_canonical_roots_only(self):
         alias = self.root.parent / "shortcut"

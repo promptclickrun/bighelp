@@ -93,6 +93,16 @@ final class HTMLAppsUITests: BighelpUITestCase {
     }
 
     @MainActor
+    func testShoppingComparisonHasNoPage() throws {
+        let app = launch(appearance: "light", extra: [
+            "-test-shopping-cards", "-test-products-only", "-bighelp.chat.link-previews", "YES",
+        ])
+        defer { app.terminate() }
+        XCTAssertTrue(element("html-app.product.1", in: app).waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons.matching(identifier: "html-app.open").firstMatch.exists)
+    }
+
+    @MainActor
     func testShoppingRowsRespectLinkPreviewsAndKeepOpenApp() throws {
         for enabled in [true, false] {
             let app = launch(appearance: enabled ? "light" : "dark", extra: [

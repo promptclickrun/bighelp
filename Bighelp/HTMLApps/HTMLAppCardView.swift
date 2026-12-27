@@ -25,6 +25,29 @@ struct HTMLAppCardView: View {
 
     var body: some View {
         let products = app.shoppingRows(previewsEnabled: showsPreviews)
+        if app.productsOnly {
+            if !products.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    productRows(products)
+                }
+                .padding(BighelpTokens.space16)
+                .frame(maxWidth: 560, alignment: .leading)
+                .background(theme.surface, in: .rect(cornerRadius: BighelpCardDesignTokens.cornerRadius))
+            }
+        } else {
+            appCard(products)
+        }
+    }
+
+    private func productRows(_ products: [ShoppingProduct]) -> some View {
+        ForEach(products.indices, id: \.self) { index in
+            if index > 0 || !app.productsOnly { Divider() }
+            ShoppingProductRow(product: products[index])
+                .accessibilityIdentifier("html-app.product.\(index)")
+        }
+    }
+
+    private func appCard(_ products: [ShoppingProduct]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: BighelpTokens.space12) {
                 Image(systemName: "apps.iphone")
@@ -52,11 +75,7 @@ struct HTMLAppCardView: View {
                     if app.isLive { tag("Live data", symbol: nil) }
                 }
             }
-            ForEach(products.indices, id: \.self) { index in
-                Divider()
-                ShoppingProductRow(product: products[index])
-                    .accessibilityIdentifier("html-app.product.\(index)")
-            }
+            productRows(products)
             if hasAnswered {
                 Label("You sent an answer", systemImage: "checkmark")
                     .font(.bighelp(.subheadline, weight: .medium))

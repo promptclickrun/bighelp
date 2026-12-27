@@ -15,13 +15,14 @@ enum HTMLAppWire {
 }
 
 /// A card's one `html_app` element: which app, what it says, and what it can do. The validator and
-/// the card read it through the same initializer, so a card that validates always opens.
+/// the card read it through the same initializer, including static comparisons that have no page.
 struct HTMLAppCard: Equatable, Sendable {
     let appID: String
     let title: String
     let description: String
     let sendsAnswers: Bool
     let isLive: Bool
+    let productsOnly: Bool
     private let products: [ShoppingProduct]
 
     func shoppingRows(previewsEnabled: Bool) -> [ShoppingProduct] {
@@ -29,18 +30,19 @@ struct HTMLAppCard: Equatable, Sendable {
     }
 
     init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool,
-         products: [ShoppingProduct] = []) {
+         products: [ShoppingProduct] = [], productsOnly: Bool = false) {
         self.appID = appID
         self.title = title
         self.description = description
         self.sendsAnswers = sendsAnswers
         self.isLive = isLive
         self.products = products
+        self.productsOnly = productsOnly
     }
 
     init(props: [String: BighelpJSONValue], title: String) throws {
         let keys: Set<String> = ["app_id", "description", "sends_answers", "live"]
-        guard Set(props.keys).subtracting(["products"]) == keys,
+        guard Set(props.keys).subtracting(["products", "products_only"]) == keys,
               let appID = props["app_id"]?.string, Self.isAppID(appID),
               case .string(let description)? = props["description"],
               // Counted as the plugin counts them (Unicode scalars, Python's `len`).
@@ -48,8 +50,13 @@ struct HTMLAppCard: Equatable, Sendable {
               !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               case .boolean(let sendsAnswers)? = props["sends_answers"],
               case .boolean(let isLive)? = props["live"] else { throw BighelpCardValidationError.invalid }
+        let productsOnly = props["products_only"] != nil
+        if productsOnly {
+            guard case .boolean(true)? = props["products_only"], props["products"] != nil,
+                  !sendsAnswers, !isLive else { throw BighelpCardValidationError.invalid }
+        }
         self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers,
-                  isLive: isLive, products: ShoppingProduct.rows(props["products"]))
+                  isLive: isLive, products: ShoppingProduct.rows(props["products"]), productsOnly: productsOnly)
     }
 
     /// `a_` and 32 lowercase hex digits, as the plugin makes them.

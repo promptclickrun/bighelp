@@ -67,6 +67,23 @@ struct HTMLAppTests {
         return try #require(HTMLAppCard.app(in: card))
     }
 
+    @Test func productOnlyCardsHaveNoPageAndRespectLinkPreviews() throws {
+        var props = Self.props(["products_only": .boolean(true), "sends_answers": .boolean(false),
+                                "products": .array([.object(["title": .string("Bag"),
+                                                             "url": .string("https://shop.example/bag")])])])
+        let app = try #require(HTMLAppCard.app(in: try Self.card(Self.document(props: props))))
+        #expect(app.productsOnly)
+        #expect(app.shoppingRows(previewsEnabled: false).isEmpty)
+        #expect(app.shoppingRows(previewsEnabled: true).count == 1)
+        for key in ["live", "sends_answers"] {
+            var invalid = props
+            invalid[key] = .boolean(true)
+            #expect(throws: Error.self) { try Self.card(Self.document(props: invalid)) }
+        }
+        props.removeValue(forKey: "products")
+        #expect(throws: Error.self) { try Self.card(Self.document(props: props)) }
+    }
+
     @Test func eachProductKeepsItsOwnLinkAndFormattedPrices() throws {
         let app = try shoppingApp([
             .object(["title": .string("Case"), "url": .string("https://shop.example/case?id=1"),

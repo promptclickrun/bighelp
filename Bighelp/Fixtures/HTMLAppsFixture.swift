@@ -25,6 +25,10 @@ enum HTMLAppsFixture {
             "sends_answers": .boolean(app.sendsAnswers), "live": .boolean(app.isLive),
         ]
         if let products { props["products"] = .array(products) }
+        if products != nil && ProcessInfo.processInfo.arguments.contains("-test-products-only") {
+            props["products_only"] = .boolean(true)
+            props["sends_answers"] = .boolean(false)
+        }
         var document: [String: BighelpJSONValue] = [
             "schema": .string("loopdy.card"), "version": .integer(1), "title": .string(app.title),
             "spoken_summary": .string("An app to open in Bighelp: \(app.title)."), "data_sources": .array([]),

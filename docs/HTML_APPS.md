@@ -56,7 +56,12 @@ appears crossed out only alongside a current price. An optional `thumbnail_jpeg`
 (up to 8,192 encoded bytes) embedded in the message. Keep the whole card within 65,536 bytes.
 No image request or separate cache is involved. Only include thumbnails suitable for chat history.
 
-With Link Previews off, an invalid title or URL, or too many rows, the original app card remains.
+A comparison embedded in an ordinary reply can set `products_only: true` alongside `products`.
+It has no page. The ID is inert and both `live` and `sends_answers` must be false. Only the rows
+are shown, with no Open App action or page request. If previews are off or the comparison is
+invalid, only the original Markdown remains. Add `-test-products-only` to the demo below to try it.
+
+For cards with pages, disabling previews, an invalid title or URL, or too many rows leaves the original app card.
 Missing images and prices leave the product link usable. The surrounding Markdown stays visible.
 Try `-use-demo-fixtures -disable-demo-delays -test-html-apps -test-shopping-cards -start-chat` in Debug.
 

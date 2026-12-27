@@ -200,6 +200,30 @@ struct OpenClawAdministrationTests {
         await #expect(throws: WorkspaceClientError.conflict) { try await client.save(edit) }
     }
 
+    @Test func removingAnMCPServerWithCredentialsRequiresASeparateDestructiveReview() async throws {
+        let fixture = Fixture()
+        fixture.host["mcp"] = .object(["servers": .object([
+            "demo": .object(["args": .array([.string("private")]), "env": .object(["KEY": .string("hidden")])])
+        ])])
+        let client = try fixture.client()
+        let full = try await client.document(.gateway)
+        #expect(throws: WorkspaceClientError.unavailable(.policyRestricted)) {
+            try client.review(full, text: "{}")
+        }
+        let doc = try await client.document(.servers)
+        #expect(!doc.text.contains("private"))
+        #expect(!doc.text.contains("hidden"))
+        let replacing = try client.review(doc, text: #"{"demo":{"args":["--help"],"env":"__OPENCLAW_REDACTED__"}}"#)
+        #expect(replacing.removesProtectedSettings)
+        #expect(replacing.paths == ["mcp.servers.demo.args"])
+        let removing = try client.review(doc, text: "{}")
+        #expect(removing.removesProtectedSettings)
+        try await client.save(removing)
+        let patch = try #require(fixture.calls.first { $0.0 == "config.patch" }?.1["raw"]?.string)
+        let delta = try JSONDecoder().decode(JSON.self, from: Data(patch.utf8))
+        #expect(delta.object?["mcp"]?.object?["servers"]?.object?["demo"] == .null)
+    }
+
     @Test func configurationUsesSummaryAndRejectsUnappliedOrUnsupportedValues() async throws {
         let fixture = Fixture()
         let client = try fixture.client()

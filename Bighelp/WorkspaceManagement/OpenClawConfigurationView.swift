@@ -46,6 +46,9 @@ struct OpenClawConfigurationView: View {
                     }
                 } header: { Text(section.path.isEmpty ? "Authored JSON" : section.path.joined(separator: ".")) } footer: {
                     Text("Delete a field to restore its default. Keep masked values in place, including their array positions. Use secret references for new credentials. OpenClaw validates changes before applying them.")
+                    if section == .servers {
+                        Text("To replace masked command arguments, supply the complete args array. Removing a server also removes its saved settings.")
+                    }
                 }
                 if service.gateway.methods.contains("config.schema.lookup") {
                     Section {
@@ -80,11 +83,13 @@ struct OpenClawConfigurationView: View {
         .confirmationDialog("Apply changes on \(host)?", isPresented: Binding(
             get: { review != nil }, set: { if !$0 { review = nil } }
         ), titleVisibility: .visible, presenting: review) { change in
-            Button("Apply to Gateway", role: .destructive) { work = Task { await save(change) } }
+            Button(change.removesProtectedSettings ? "Delete hidden settings and apply" : "Apply to Gateway",
+                   role: .destructive) { work = Task { await save(change) } }
         } message: { change in
             let names = change.paths.prefix(15).joined(separator: "\n")
             let suffix = change.paths.count > 15 ? "\n…and \(change.paths.count - 15) more." : ""
-            Text("Review all \(change.paths.count) changed settings. Arrays are replaced in full. OpenClaw may disconnect or restart.\n\n\(names)\(suffix)")
+            let warning = change.removesProtectedSettings ? "This removes hidden MCP settings, which may include credentials.\n\n" : ""
+            Text("\(warning)Review all \(change.paths.count) changed settings. Arrays are replaced in full. OpenClaw may disconnect or restart.\n\n\(names)\(suffix)")
         }
     }
 

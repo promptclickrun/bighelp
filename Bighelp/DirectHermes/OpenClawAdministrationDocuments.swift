@@ -27,6 +27,7 @@ extension OpenClawAdministration {
         fileprivate let delta: Object
         fileprivate let replacements: [String]
         let paths: [String]
+        let removesProtectedSettings: Bool
     }
 
     // Use the Gateway's redaction sentinel, and mask sensitive custom plugin
@@ -112,6 +113,7 @@ extension OpenClawAdministration {
             throw WorkspaceClientError.invalidRequest
         }
         var paths: [String] = []
+        var removesProtectedSettings = false
         var replacements: [String] = []
         func containsMask(_ value: JSON?) -> Bool {
             switch value {
@@ -133,10 +135,20 @@ extension OpenClawAdministration {
                     if children.isEmpty { paths.append(destination.joined(separator: ".")) }
                     continue
                 }
-                // Masked values must remain in place. Arrays containing them
-                // cannot be reordered safely because the index is their identity.
-                guard !containsMask(old[key]), !containsMask(new[key]), new[key] != .null else {
+                // Deleting a whole server or supplying a completely new command
+                // argument list is a separate, destructive action in the MCP editor.
+                // A masked credential can never be moved, substituted or submitted.
+                guard !containsMask(new[key]), new[key] != .null else {
                     throw WorkspaceClientError.unavailable(.policyRestricted)
+                }
+                if containsMask(old[key]) {
+                    let removingServer = path == SectionKind.servers.path && new[key] == nil
+                    let replacingArgs = path.count == 3 && path.starts(with: SectionKind.servers.path)
+                        && key == "args" && (new[key] == nil || new[key]?.array != nil)
+                    guard document.section == .servers, removingServer || replacingArgs else {
+                        throw WorkspaceClientError.unavailable(.policyRestricted)
+                    }
+                    removesProtectedSettings = true
                 }
                 let field = destination.joined(separator: ".")
                 if new[key]?.array != nil || old[key]?.array != nil {
@@ -153,7 +165,8 @@ extension OpenClawAdministration {
         var changes = try delta(old, proposed, path: document.section.path)
         guard !changes.isEmpty, !paths.isEmpty, paths.count <= 1_024 else { throw WorkspaceClientError.invalidRequest }
         for key in document.section.path.reversed() { changes = [key: .object(changes)] }
-        return Change(document: document, delta: changes, replacements: replacements, paths: paths)
+        return Change(document: document, delta: changes, replacements: replacements, paths: paths,
+                      removesProtectedSettings: removesProtectedSettings)
     }
 
     func save(_ change: Change) async throws {

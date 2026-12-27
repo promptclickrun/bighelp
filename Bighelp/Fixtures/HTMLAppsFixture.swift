@@ -20,24 +20,24 @@ enum HTMLAppsFixture {
 
     /// A card holding one app, fenced the way hosts deliver cards in a reply.
     static func fenced(_ app: HTMLAppCard, products: [BighelpJSONValue]? = nil) -> String {
-        var props: [String: BighelpJSONValue] = [
+        let props: [String: BighelpJSONValue] = [
             "app_id": .string(app.appID), "description": .string(app.description),
             "sends_answers": .boolean(app.sendsAnswers), "live": .boolean(app.isLive),
         ]
-        if let products { props["products"] = .array(products) }
-        if products != nil && ProcessInfo.processInfo.arguments.contains("-test-products-only") {
-            props["products_only"] = .boolean(true)
-            props["sends_answers"] = .boolean(false)
+        let comparison = products != nil && ProcessInfo.processInfo.arguments.contains("-test-products-only")
+        let root = comparison ? "comparison" : "app"
+        var element: [String: BighelpJSONValue] = [
+            "type": .string(comparison ? "text" : HTMLAppWire.type),
+            "props": .object(comparison ? ["value": .object(["literal": .string("Canvas bag — £39\nFolding travel bag — £25")])] : props),
+            "children": .array([]),
+        ]
+        if let products {
+            element["products"] = .array(ProcessInfo.processInfo.arguments.contains("-test-empty-products") ? [] : products)
         }
         var document: [String: BighelpJSONValue] = [
             "schema": .string("loopdy.card"), "version": .integer(1), "title": .string(app.title),
             "spoken_summary": .string("An app to open in Bighelp: \(app.title)."), "data_sources": .array([]),
-            "root": .string("app"),
-            "elements": .object(["app": .object([
-                "type": .string(HTMLAppWire.type),
-                "props": .object(props),
-                "children": .array([]),
-            ])]),
+            "root": .string(root), "elements": .object([root: .object(element)]),
         ]
         let hash = HTMLAppHash.sha256(Data(app.appID.utf8))
         document["content_hash"] = .string(hash)
@@ -70,7 +70,7 @@ extension ConversationFixtures {
                 .object(["title": .string("Canvas bag"), "url": .string("https://shop.example/canvas"),
                          "thumbnail_jpeg": .string(picture.base64EncodedString()),
                          "price": .string("£39"), "previous_price": .string("£45")]),
-                .object(["title": .string("Folding travel bag"), "url": .string("https://store.example/folding")]),
+                .object(["title": .string("Folding travel bag"), "price": .string("£25"), "url": .string("https://store.example/folding")]),
             ])
             let answer = "- [Canvas bag](https://shop.example/canvas) excludes delivery.\n\n" + comparison
             return SessionRecord(id: "demo-finance", kind: .direct, agentIDs: ["finance"], title: "Apps", items: [

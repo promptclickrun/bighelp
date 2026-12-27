@@ -25,26 +25,7 @@ struct HTMLAppCardView: View {
 
     var body: some View {
         let products = app.shoppingRows(previewsEnabled: showsPreviews)
-        if app.productsOnly {
-            if !products.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    productRows(products)
-                }
-                .padding(BighelpTokens.space16)
-                .frame(maxWidth: 560, alignment: .leading)
-                .background(theme.surface, in: .rect(cornerRadius: BighelpCardDesignTokens.cornerRadius))
-            }
-        } else {
-            appCard(products)
-        }
-    }
-
-    private func productRows(_ products: [ShoppingProduct]) -> some View {
-        ForEach(products.indices, id: \.self) { index in
-            if index > 0 || !app.productsOnly { Divider() }
-            ShoppingProductRow(product: products[index])
-                .accessibilityIdentifier("html-app.product.\(index)")
-        }
+        appCard(products)
     }
 
     private func appCard(_ products: [ShoppingProduct]) -> some View {
@@ -75,7 +56,7 @@ struct HTMLAppCardView: View {
                     if app.isLive { tag("Live data", symbol: nil) }
                 }
             }
-            productRows(products)
+            ShoppingRows(products: products, standalone: false)
             if hasAnswered {
                 Label("You sent an answer", systemImage: "checkmark")
                     .font(.bighelp(.subheadline, weight: .medium))
@@ -137,6 +118,36 @@ struct HTMLAppCardView: View {
     }
 }
 
+struct ShoppingComparisonView: View {
+    let products: [ShoppingProduct]
+    @AppStorage(LinkPreviewPreferences.enabledKey) private var showsPreviews = true
+    @BighelpThemeReader private var theme
+
+    var body: some View {
+        if showsPreviews {
+            VStack(alignment: .leading, spacing: 14) {
+                ShoppingRows(products: products, standalone: true)
+            }
+            .padding(BighelpTokens.space16)
+            .frame(maxWidth: 560, alignment: .leading)
+            .background(theme.surface, in: .rect(cornerRadius: BighelpCardDesignTokens.cornerRadius))
+        }
+    }
+}
+
+private struct ShoppingRows: View {
+    let products: [ShoppingProduct]
+    let standalone: Bool
+
+    var body: some View {
+        ForEach(products.indices, id: \.self) { index in
+            if index > 0 || !standalone { Divider() }
+            ShoppingProductRow(product: products[index])
+                .accessibilityIdentifier("html-app.product.\(index)")
+        }
+    }
+}
+
 private struct ShoppingProductRow: View {
     let product: ShoppingProduct
     @BighelpThemeReader private var theme
@@ -181,6 +192,8 @@ private struct ShoppingProductRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: product.spokenLabel))
+        .accessibilityAddTraits(.isLink)
     }
 
     private var picture: UIImage? {

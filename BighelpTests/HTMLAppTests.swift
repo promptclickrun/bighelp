@@ -61,27 +61,59 @@ struct HTMLAppTests {
         #expect(!app.isLive)
     }
 
+    private func shoppingDocument(_ items: [BighelpJSONValue], comparison: Bool = false) -> [String: BighelpJSONValue] {
+        var document = Self.document()
+        let root = comparison ? "comparison" : "app"
+        document["root"] = .string(root)
+        document["elements"] = .object([root: .object([
+            "type": .string(comparison ? "text" : "html_app"), "children": .array([]),
+            "props": .object(comparison ? ["value": .object(["literal": .string("Bag — £39")])] : Self.props()),
+            "products": .array(items),
+        ])])
+        return document
+    }
+
     private func shoppingApp(_ items: [BighelpJSONValue]) throws -> HTMLAppCard {
-        let props = Self.props(["products": .array(items)])
-        let card = try Self.card(Self.document(props: props))
+        let card = try Self.card(shoppingDocument(items))
         return try #require(HTMLAppCard.app(in: card))
     }
 
-    @Test func productOnlyCardsHaveNoPageAndRespectLinkPreviews() throws {
-        var props = Self.props(["products_only": .boolean(true), "sends_answers": .boolean(false),
-                                "products": .array([.object(["title": .string("Bag"),
-                                                             "url": .string("https://shop.example/bag")])])])
-        let app = try #require(HTMLAppCard.app(in: try Self.card(Self.document(props: props))))
-        #expect(app.productsOnly)
-        #expect(app.shoppingRows(previewsEnabled: false).isEmpty)
-        #expect(app.shoppingRows(previewsEnabled: true).count == 1)
-        for key in ["live", "sends_answers"] {
-            var invalid = props
-            invalid[key] = .boolean(true)
-            #expect(throws: Error.self) { try Self.card(Self.document(props: invalid)) }
+    @Test func replayKeepsTheOriginalFourAppPropertiesOrAnOrdinaryTextElement() throws {
+        let bag = BighelpJSONValue.object(["title": .string("Bag"), "url": .string("https://shop.example/bag"),
+                                           "price": .string("£39")])
+        for comparison in [false, true] {
+            let bytes = try JSONEncoder().encode(shoppingDocument([bag], comparison: comparison))
+            guard case .card(let card) = try JSONDecoder().decode(BighelpCardEnvelope.self, from: bytes)
+            else { Issue.record("Missing card"); return }
+            // Replay using only the fields known to the original renderer.
+            var element = try #require(card.elements[card.root]?.object)
+            element.removeValue(forKey: "products")
+            var document = card.document
+            document["elements"] = .object([card.root: .object(element)])
+            let fallback = try Self.card(document)
+            #expect(ShoppingProduct.comparison(in: fallback) == nil)
+            if comparison {
+                #expect(element["type"]?.string == "text")
+                #expect(element["props"]?.object == ["value": .object(["literal": .string("Bag — £39")])])
+                #expect(HTMLAppCard.app(in: card) == nil)
+                #expect(ShoppingProduct.comparison(in: card)?.count == 1)
+            } else {
+                #expect(element["props"]?.object == Self.props())
+                #expect(HTMLAppCard.app(in: fallback)?.appID == Self.appID)
+                #expect(HTMLAppCard.app(in: card)?.shoppingRows(previewsEnabled: true).count == 1)
+            }
         }
-        props.removeValue(forKey: "products")
-        #expect(throws: Error.self) { try Self.card(Self.document(props: props)) }
+        for items in [[], [bag, .object([:])], [bag, bag]] {
+            let card = try Self.card(shoppingDocument(items, comparison: true))
+            #expect(ShoppingProduct.comparison(in: card) == nil)
+            #expect(HTMLAppCard.app(in: card) == nil)
+        }
+    }
+
+    @Test func conflictingPricesCannotCreateTwoLinksForOneDestination() throws {
+        let app = try shoppingApp([.object(["title": .string("Bag"), "url": .string("https://SHOP.example/bag")]),
+                                   .object(["title": .string("Cup"), "url": .string("https://shop.example:443/bag")])])
+        #expect(app.shoppingRows(previewsEnabled: true).isEmpty)
     }
 
     @Test func eachProductKeepsItsOwnLinkAndFormattedPrices() throws {
@@ -103,10 +135,10 @@ struct HTMLAppTests {
 
     @Test func aMatchingMarkdownLinkKeepsItsPriceCaveat() throws {
         let list = "- [Bag](https://shop.example/bag) costs £39 plus delivery."
-        let props = Self.props(["products": .array([
+        let document = shoppingDocument([
             .object(["title": .string("Bag"), "url": .string("https://shop.example/bag"), "price": .string("£39")]),
-        ])])
-        let data = try JSONEncoder().encode(Self.document(props: props))
+        ])
+        let data = try JSONEncoder().encode(document)
         let fence = "```loopdy-card\n" + String(decoding: data, as: UTF8.self) + "\n```"
         let reply = ChatCardMessageProjection(source: list + "\n\n" + fence, role: .assistant)
         #expect(reply.segments.first == .markdown(MarkdownDocument(list)))

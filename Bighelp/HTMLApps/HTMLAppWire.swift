@@ -15,14 +15,13 @@ enum HTMLAppWire {
 }
 
 /// A card's one `html_app` element: which app, what it says, and what it can do. The validator and
-/// the card read it through the same initializer, including static comparisons that have no page.
+/// the card read it through the same initializer, with the same four properties on every client.
 struct HTMLAppCard: Equatable, Sendable {
     let appID: String
     let title: String
     let description: String
     let sendsAnswers: Bool
     let isLive: Bool
-    let productsOnly: Bool
     private let products: [ShoppingProduct]
 
     func shoppingRows(previewsEnabled: Bool) -> [ShoppingProduct] {
@@ -30,19 +29,18 @@ struct HTMLAppCard: Equatable, Sendable {
     }
 
     init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool,
-         products: [ShoppingProduct] = [], productsOnly: Bool = false) {
+         products: [ShoppingProduct] = []) {
         self.appID = appID
         self.title = title
         self.description = description
         self.sendsAnswers = sendsAnswers
         self.isLive = isLive
         self.products = products
-        self.productsOnly = productsOnly
     }
 
-    init(props: [String: BighelpJSONValue], title: String) throws {
+    init(props: [String: BighelpJSONValue], title: String, products: BighelpJSONValue? = nil) throws {
         let keys: Set<String> = ["app_id", "description", "sends_answers", "live"]
-        guard Set(props.keys).subtracting(["products", "products_only"]) == keys,
+        guard Set(props.keys) == keys,
               let appID = props["app_id"]?.string, Self.isAppID(appID),
               case .string(let description)? = props["description"],
               // Counted as the plugin counts them (Unicode scalars, Python's `len`).
@@ -50,13 +48,8 @@ struct HTMLAppCard: Equatable, Sendable {
               !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               case .boolean(let sendsAnswers)? = props["sends_answers"],
               case .boolean(let isLive)? = props["live"] else { throw BighelpCardValidationError.invalid }
-        let productsOnly = props["products_only"] != nil
-        if productsOnly {
-            guard case .boolean(true)? = props["products_only"], props["products"] != nil,
-                  !sendsAnswers, !isLive else { throw BighelpCardValidationError.invalid }
-        }
         self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers,
-                  isLive: isLive, products: ShoppingProduct.rows(props["products"]), productsOnly: productsOnly)
+                  isLive: isLive, products: ShoppingProduct.rows(products))
     }
 
     /// `a_` and 32 lowercase hex digits, as the plugin makes them.
@@ -71,7 +64,7 @@ struct HTMLAppCard: Equatable, Sendable {
         for element in elements.values {
             guard let object = element.object, object["type"]?.string == HTMLAppWire.type,
                   let props = object["props"]?.object else { continue }
-            return try? HTMLAppCard(props: props, title: card.title)
+            return try? HTMLAppCard(props: props, title: card.title, products: object["products"])
         }
         return nil
     }
@@ -91,12 +84,38 @@ struct ShoppingProduct: Equatable, Sendable {
     let previousPrice: String?
     let thumbnail: Data?
 
+    /// Older readers show this single text element. Only replace our own exact fallback.
+    static func comparison(in card: BighelpCardDocument) -> [Self]? {
+        guard card.root == "comparison", card.elements.count == 1,
+              let element = card.elements[card.root]?.object, element["type"]?.string == "text",
+              let value = element["products"], let props = element["props"]?.object, props.count == 1,
+              let binding = props["value"]?.object, binding.count == 1,
+              let text = binding["literal"]?.string else { return nil }
+        let items = rows(value)
+        guard !items.isEmpty, items.allSatisfy({ $0.price != nil }),
+              text == items.map({ "\($0.title) — \($0.price ?? "")" }).joined(separator: "\n") else { return nil }
+        return items
+    }
+
+    var spokenLabel: String {
+        var parts = [title, destination.host ?? ""]
+        if let price { parts.append(String(localized: "Current price \(price)")) }
+        if let previousPrice { parts.append(String(localized: "Previous price \(previousPrice)")) }
+        return parts.joined(separator: ", ")
+    }
+
     static func rows(_ value: BighelpJSONValue?) -> [Self] {
         guard let items = value?.array, (1...5).contains(items.count) else { return [] }
         var rows: [Self] = []
+        var destinations = Set<String>()
         for item in items {
             // An incomplete comparison falls back to the original app card.
             guard let fields = item.object, let row = Self(fields) else { return [] }
+            guard var url = URLComponents(url: row.destination, resolvingAgainstBaseURL: false) else { return [] }
+            url.host = url.host?.lowercased()
+            if url.port == 443 { url.port = nil }
+            if url.path.isEmpty { url.path = "/" }
+            guard let key = url.string, destinations.insert(key).inserted else { return [] }
             rows.append(row)
         }
         return rows

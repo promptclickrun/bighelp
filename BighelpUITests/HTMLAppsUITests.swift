@@ -100,6 +100,28 @@ final class HTMLAppsUITests: BighelpUITestCase {
         defer { app.terminate() }
         XCTAssertTrue(element("html-app.product.1", in: app).waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons.matching(identifier: "html-app.open").firstMatch.exists)
+        let first = reveal(element("html-app.product.0", in: app), in: app)
+        XCTAssertTrue(first.label.contains("Current price £39"), first.label)
+        XCTAssertTrue(first.label.contains("Previous price £45"), first.label)
+        first.tap()
+        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: 15))
+        browser.terminate()
+    }
+
+    @MainActor
+    func testShoppingFallbacksKeepTheMessage() throws {
+        for options in [["-test-products-only", "-bighelp.chat.link-previews", "NO"],
+                        ["-test-empty-products", "-bighelp.chat.link-previews", "YES"]] {
+            let app = launch(appearance: "light", extra: ["-test-shopping-cards"] + options)
+            let caveat = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "excludes delivery", "excludes delivery")
+            ).firstMatch
+            XCTAssertTrue(caveat.waitForExistence(timeout: 15))
+            XCTAssertFalse(element("html-app.product.0", in: app).exists)
+            XCTAssertEqual(element("html-app.open", in: app).exists, options.contains("-test-empty-products"))
+            app.terminate()
+        }
     }
 
     @MainActor
@@ -132,7 +154,7 @@ final class HTMLAppsUITests: BighelpUITestCase {
     private func launch(appearance: String, extra: [String] = []) -> XCUIApplication {
         let app = makeApp()
         app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays", "-test-html-apps",
-                               "-start-chat", "-loopdy.settings.nerd-mode", "NO",
+                               "-start-chat", "-AppleLanguages", "(en)", "-loopdy.settings.nerd-mode", "NO",
                                "-loopdy.demo.appearance", appearance] + extra
         app.launch()
         return app

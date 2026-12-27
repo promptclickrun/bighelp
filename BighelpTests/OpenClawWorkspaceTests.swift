@@ -1,0 +1,262 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+@MainActor
+struct OpenClawWorkspaceTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private let directory: JSON = .object(["defaultId": .string("studio"), "agents": .array([
+        .object(["id": .string("main"), "name": .string("Other")]),
+        .object(["id": .string("studio"), "workspace": .string("/srv/studio"),
+                 "model": .object(["primary": .string("router/vendor/model")])]),
+        .object(["id": .string("default")])
+    ])])
+
+    @Test func mapsDefaultAndCanonicalSessionByIdentity() async throws {
+        let workspace = OpenClawWorkspace { method, params in
+            #expect(method == "agents.list")
+            #expect(params.isEmpty)
+            return directory
+        }
+        workspace.canonicalSessions["default"] = "stored-1"
+        let result = try await workspace.rpc("profiles.list", ["include_sessions": .boolean(true)])
+        let agents = try #require(result?.object?["profiles"]?.array)
+        #expect(agents.compactMap { $0.object?["name"]?.string } == ["main", "default", "oc.default"])
+        #expect(agents[1].object?["canonical_session"]?.object?["id"] == .string("stored-1"))
+        #expect(try await workspace.agentID("default") == "studio")
+        #expect(try await workspace.profile("default") == "oc.default")
+        await #expect(throws: WorkspaceClientError.rejected(code: "profile_unavailable")) {
+            try await workspace.agentID("unknown")
+        }
+    }
+
+    @Test func rejectsSilentReassignmentAndUnrecognizedOperations() async throws {
+        var calls = 0
+        let workspace = OpenClawWorkspace { method, _ in
+            calls += 1
+            #expect(method == "agents.list")
+            if calls == 1 { return directory }
+            return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+        }
+        _ = try await workspace.rpc("profiles.list", [:])
+        await #expect(throws: WorkspaceClientError.ownerChanged) {
+            try await workspace.rpc("profiles.list", [:])
+        }
+        #expect(try await workspace.rpc("config.patch", [:]) == nil)
+        #expect(try await workspace.http(.init(path: "/api/config/raw", method: .put)) == nil)
+        #expect(calls == 2)
+    }
+
+    @Test func scopesPresentationAndRejectsStaleRevisions() async throws {
+        let workspace = OpenClawWorkspace { _, _ in directory }
+        let change: Object = ["name": .string("default"),
+            "ui_meta": .object(["hermes-bots": .object(["title": .string("Team")])]),
+            "ui_meta_expected_revisions": .object(["hermes-bots": .integer(0)])]
+        let applied = try await workspace.rpc("profiles.configure", change)
+        #expect(applied?.object?["applied"]?.object?["ui_meta"] == .boolean(true))
+        let conflict = try await workspace.rpc("profiles.configure", change)
+        #expect(conflict?.object?["applied"]?.object?["ui_meta"] == .boolean(false))
+        let agents = try await workspace.rpc("profiles.list", [:])?.object?["profiles"]?.array
+        #expect(agents?[1].object?["ui_meta_revisions"]?.object?["hermes-bots"] == .integer(1))
+        #expect(agents?[0].object?["ui_meta_revisions"]?.object?["hermes-bots"] == .integer(0))
+    }
+
+    @Test func writesSoulWithObservedAgentAndWorkspacePreconditions() async throws {
+        var writes = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            #expect(params["agentId"] == .string("studio"))
+            #expect(params["name"] == .string("SOUL.md"))
+            let file: JSON = .object(["name": .string("SOUL.md"), "content": .string("Before"),
+                "missing": .boolean(false), "hash": .string("revision")])
+            if method == "agents.files.get" {
+                return .object(["agentId": .string("studio"), "file": file, "workspace": .string("/srv/studio")])
+            }
+            #expect(method == "agents.files.set")
+            #expect(params["expectedHash"] == .string("revision"))
+            #expect(params["expectedWorkspace"] == .string("/srv/studio"))
+            #expect(params["content"] == .string("After"))
+            writes += 1
+            return .object(["ok": .boolean(true), "agentId": .string("studio"), "file": file])
+        }
+        let result = try await workspace.http(.init(path: "/api/profiles/default/soul", method: .put,
+            body: ["content": .string("After")]))
+        #expect(result?.object?["ok"] == .boolean(true))
+        #expect(writes == 1)
+    }
+
+    @Test func modelOptionsRetainQualifiedNamesAndHonorPolicy() async throws {
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            #expect(method == "models.list")
+            #expect(params["view"] == .string("configured"))
+            #expect(params["agentId"] == .string("studio"))
+            return .object(["models": .array([
+                .object(["id": .string("vendor/model"), "provider": .string("router"),
+                         "available": .boolean(true), "supportsFastMode": .boolean(true)]),
+                .object(["id": .string("restricted"), "provider": .string("router"),
+                         "manualSelectionAllowed": .boolean(false)])
+            ])])
+        }
+        let result = try await workspace.rpc("model.options", ["profile": .string("default")])
+        #expect(result?.object?["model"] == .string("vendor/model"))
+        let provider = result?.object?["providers"]?.array?.first?.object
+        #expect(provider?["is_current"] == .boolean(true))
+        #expect(provider?["unavailable_models"] == .array([.string("restricted")]))
+        let confirm = try await workspace.rpc("profiles.configure", [
+            "name": .string("default"), "provider": .string("router"), "model": .string("vendor/model")
+        ])
+        #expect(confirm?.object?["confirm_required"] == .boolean(true))
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await workspace.rpc("profiles.configure", [
+                "name": .string("default"), "provider": .string("router"), "model": .string("restricted"),
+                "confirm_expensive_model": .boolean(true)
+            ])
+        }
+    }
+
+    @Test func readsConfinedWorkspaceAndRefusesTraversal() async throws {
+        var reads = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            #expect(method == "agents.workspace.get")
+            #expect(params["path"] == .string("one/notes.md"))
+            #expect(params["agentId"] == .string("studio"))
+            reads += 1
+            return .object(["agentId": .string("studio"), "file": .object([
+                "name": .string("notes.md"), "size": .integer(4), "path": .string("one/notes.md"),
+                "encoding": .string("utf8"), "mimeType": .string("text/plain"), "content": .string("read")
+            ])])
+        }
+        let result = try await workspace.http(.init(path: "/api/files/read", method: .get,
+            query: [.init(name: "path", value: "/srv/studio/one/notes.md")]))
+        #expect(result?.object?["locked_root"] == .string("/srv/studio"))
+        #expect(result?.object?["data_url"] == .string("data:text/plain;base64,cmVhZA=="))
+        for path in ["/srv/studio/../one", "/srv/studio-alt/one", "/srv/studio/sub\\file", "/a"] {
+            await #expect(throws: WorkspaceClientError.invalidRequest) {
+                try await workspace.http(.init(path: "/api/files/read", method: .get,
+                    query: [.init(name: "path", value: path)]))
+            }
+        }
+        #expect(reads == 1)
+    }
+
+    @Test func mcpInventoryNeverIncludesConnectionDetails() async throws {
+        let workspace = OpenClawWorkspace { method, _ in
+            #expect(method == "config.get")
+            return .object(["config": .object(["mcp": .object(["servers": .object([
+                "issues": .object(["url": .string("https://example.test/?key=secret"),
+                    "headers": .object(["Authorization": .string("secret")])])
+            ])])])])
+        }
+        let result = try await workspace.rpc("mcp.servers.list", [:])
+        #expect(result == .object(["servers": .array([.object(["name": .string("issues"),
+            "transport": .string("http"), "enabled": .boolean(true), "args": .array([])])])]))
+    }
+
+    @Test func scheduleMutationChecksAgentAndUsesConfigRevision() async throws {
+        let job: Object = ["id": .string("daily"), "name": .string("News"), "configRevision": .string("r1"),
+            "agentId": .string("studio"), "sessionTarget": .string("isolated"), "enabled": .boolean(true),
+            "schedule": .object(["kind": .string("every"), "everyMs": .integer(3600000)]),
+            "delivery": .object(["mode": .string("none")]),
+            "payload": .object(["kind": .string("agentTurn"), "message": .string("Summarize")])]
+        var writes = 0
+        let workspace = OpenClawWorkspace { method, params in
+            switch method {
+            case "agents.list": return directory
+            case "cron.get": return .object(job)
+            default:
+                #expect(method == "cron.update")
+                #expect(params == ["id": .string("daily"), "expectedConfigRevision": .string("r1"),
+                    "patch": .object(["enabled": .boolean(false)])])
+                writes += 1
+                var paused = job
+                paused["enabled"] = .boolean(false)
+                return .object(paused)
+            }
+        }
+        let path = "/api/cron/jobs/daily/pause"
+        await #expect(throws: WorkspaceClientError.rejected(code: "not_found")) {
+            try await workspace.http(.init(path: path, method: .post, query: [.init(name: "profile", value: "main")]))
+        }
+        let result = try await workspace.http(.init(path: path, method: .post, query: [.init(name: "profile", value: "default")]))
+        #expect(result?.object?["enabled"] == .boolean(false))
+        #expect(result?.object?["schedule"]?.object?["minutes"] == .integer(60))
+        #expect(writes == 1)
+    }
+
+    @Test func cronHistoryUsesExactRunBindingForSelectedAgent() async throws {
+        let key = "agent:studio:cron:daily:run:123"
+        let workspace = OpenClawWorkspace { method, params in
+            switch method {
+            case "agents.list": return directory
+            case "cron.get":
+                return .object(["id": .string("daily"), "agentId": .string("studio"), "sessionTarget": .string("isolated")])
+            case "cron.runs":
+                let run: Object = ["jobId": .string("daily"), "runId": .string("run:123"), "ts": .integer(1777777777000),
+                    "sessionKey": .string(key), "sessionId": .string("123")]
+                var other = run
+                other["sessionKey"] = .string("agent:main:cron:daily:run:123")
+                return .object(["entries": .array([.object(other), .object(run)])])
+            default:
+                #expect(method == "cron.history")
+                #expect(params == ["id": .string("daily"), "runId": .string("run:123"), "limit": .integer(200)])
+                return .object(["messages": .array([]), "nextCursor": .string("older")])
+            }
+        }
+        let result = try await workspace.http(.init(path: "/api/cron/jobs/daily/runs", method: .get))
+        let runs = try #require(result?.object?["runs"]?.array)
+        #expect(runs.count == 1)
+        let id = try #require(runs.first?.object?["id"]?.string)
+        #expect(workspace.scheduledRun(sessionID: id, profile: "main") == nil)
+        let run = try #require(workspace.scheduledRun(sessionID: id, profile: "default"))
+        #expect(run.key == key)
+        let page = try await workspace.scheduledHistory(sessionID: id, profile: "default", key: key, cursor: nil)
+        #expect(page?["olderCursor"] == .string("older"))
+        #expect(page?["sessionId"] == .string(id))
+    }
+
+    @Test func scheduleCreationRetainsMatchingIntervalAndUsesLocalDelivery() async throws {
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            #expect(method == "cron.add")
+            #expect(params["agentId"] == .string("studio"))
+            #expect(params["sessionTarget"] == .string("isolated"))
+            #expect(params["delivery"]?.object?["mode"] == .string("none"))
+            #expect(params["schedule"]?.object?["everyMs"] == .integer(3_600_000))
+            var row = params
+            row["id"] = .string("hourly")
+            row["enabled"] = .boolean(true)
+            return .object(row)
+        }
+        let result = try await workspace.http(.init(path: "/api/cron/jobs", method: .post,
+            body: ["name": .string("Status"), "prompt": .string("Check status"),
+                "schedule": .string("every 1h"), "deliver": .string("local")]))
+        #expect(result?.object?["schedule"] == .string("every 1h"))
+    }
+
+    @Test func logSearchUsesRedactedStructuredTailAndKeepsQueryLocal() async throws {
+        let workspace = OpenClawWorkspace { method, params in
+            #expect(method == "logs.tail")
+            #expect(params == ["limit": .integer(500), "maxBytes": .integer(524288)])
+            let row: Object = ["time": .string("2026-12-27T08:53:57.123+00:00"),
+                "message": .string("Retry Authorization: Bearer personal-credential"),
+                "_meta": .object(["name": .string(#"{"subsystem":"gateway/ws"}"#), "logLevelName": .string("WARN")]),
+                "hostname": .string("private-host")]
+            let line = String(decoding: try JSONEncoder().encode(row), as: UTF8.self)
+            return .object(["lines": .array([.string("raw log"), .string(line)])])
+        }
+        let reply = try await workspace.http(.init(path: "/api/logs", method: .get, query: [
+            .init(name: "file", value: "gateway"), .init(name: "search", value: "retry"),
+            .init(name: "level", value: "WARNING")
+        ]))
+        let lines = try #require(reply?.object?["lines"]?.array)
+        #expect(lines.count == 1)
+        let line = try #require(lines.first?.string)
+        #expect(line.contains("WARNING gateway/ws: Retry"))
+        #expect(!line.contains("personal-credential"))
+        #expect(!line.contains("private-host"))
+    }
+}

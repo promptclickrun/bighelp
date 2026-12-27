@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -178,6 +178,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   for (const patch of [{ agentId: "other" }, { sandboxed: true }, { sessionKey: "agent:main:main" }]) {
     assert.equal(p.factory({ ...ctx, ...patch }), null);
   }
+  assert.equal((await p.request("openclaw/git", {})).statusCode, 403);
+  assert.equal((await p.request("./openclaw/git", {})).statusCode, 404);
   assert.equal((await p.request("host/restart", { confirm: true })).statusCode, 404);
   assert.equal((await p.request("board/list", agent, { "if-match": ["wrong"] })).statusCode, 412);
   assert.equal((await p.request("board/list", agent, { "if-match": ["a", "b"] })).statusCode, 400);
@@ -379,6 +381,11 @@ test("Wiki roots, revisions, resumable saves and disconnect are scoped to the ag
   const again = await post("connect", { folderPath });
   assert.notEqual(again.generation, root.generation);
   assert.equal(Buffer.from((await post("read", { ...request, wikiId: again.wikiId })).data, "base64").toString(), "Changed externally");
+  await rename(folderPath, folderPath + "-original");
+  await mkdir(folderPath);
+  await reject("resolve", { folderPath });
+  assert.deepEqual((await post("roots")).roots, []);
+  assert.notEqual((await post("connect", { folderPath })).generation, again.generation);
 });
 
 test("Wiki is read-only when workspace writes are off", real, async t => {

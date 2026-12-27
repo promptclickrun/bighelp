@@ -309,10 +309,10 @@ extension OpenClawGateway {
                 let batch = candidates.dropFirst(start).prefix(200)
                 let keys = Dictionary(uniqueKeysWithValues: batch.map { ($0.key, $0.id) })
                 let response = try await call("sessions.search", [
-                    "agentId": .string(agent), "query": .string(query), "limit": .integer(limit),
+                    "agentId": .string(agent), "query": .string(query), "limit": .integer(min(25, limit)),
                     "sessionKeys": .array(batch.map { .string($0.key) })
                 ])
-                guard let hits = response.object?["results"]?.array, hits.count <= limit else {
+                guard let hits = response.object?["results"]?.array, hits.count <= min(25, limit) else {
                     throw DirectHermesError.invalidResponse
                 }
                 // A key may have been reset between inventory and the search.

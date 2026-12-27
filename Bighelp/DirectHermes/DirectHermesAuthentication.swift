@@ -486,6 +486,38 @@ final class DirectHermesHTTP {
         } catch { throw Self.safeError(error) }
     }
 
+    /// Offer tickets are single-use. Only the paired Gateway receives one.
+    /// The existing ephemeral session refuses redirects and never stores cookies.
+    func openClawSDP(ticket: String, offer: String) async throws -> String {
+        guard var base = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false) else {
+            throw DirectHermesError.invalidEndpoint
+        }
+        base.percentEncodedPath += "/plugins/openai/realtime/calls"
+        guard let url = base.url else { throw DirectHermesError.invalidEndpoint }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
+        request.httpShouldHandleCookies = false
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + ticket, forHTTPHeaderField: "Authorization")
+        request.setValue("application/sdp", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/sdp", forHTTPHeaderField: "Accept")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        applyAccessHeaders(to: &request)
+        request.httpBody = Data(offer.utf8)
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
+                  http.mimeType == "application/sdp", http.expectedContentLength <= 262144 else {
+                bytes.task.cancel()
+                throw DirectHermesError.invalidResponse
+            }
+            let data = try await Self.collectBody(bytes, maximumBytes: 262144)
+            guard let answer = String(data: data, encoding: .utf8), !answer.isEmpty else {
+                throw DirectHermesError.invalidResponse
+            }
+            return answer
+        } catch { throw Self.safeError(error) }
+    }
+
     /// Only called after validating an OpenClaw artifact ticket. Keep the
     /// original percent-encoded key and ticket, and inherit this connection's
     /// TLS, proxy headers and no-redirect policy. No Gateway bearer or cookies.

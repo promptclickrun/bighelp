@@ -150,8 +150,12 @@ async function http(api, sdk, runtime, req, res) {
   }
   if (!runtime) return fail(res, 503, "companion_unavailable");
   const path = req.url.split("?", 1)[0];
-  if (!path.startsWith(prefix + "/") || !/^[a-zA-Z0-9._/-]+$/.test(path) || path.includes("..")) {
+  if (!path.startsWith(prefix + "/") || !/^[a-zA-Z0-9._/-]+$/.test(path) || path.includes("..") ||
+      path.split("/").slice(1).some(part => !part || part === ".")) {
     return fail(res, 404, "route_not_found");
+  }
+  if (path.startsWith(prefix + "/native/openclaw/git") && !authority.scopes.includes("operator.admin")) {
+    return fail(res, 403, "operator_required");
   }
   const forwarded = {};
   for (const [name, values] of Object.entries(req.headersDistinct)) {

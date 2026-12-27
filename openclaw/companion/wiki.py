@@ -266,7 +266,11 @@ class Wiki:
             if op in {"connect", "resolve"}:
                 path = f["folderPath"]
                 key = next((k for k, row in roots.items() if row[0] == path), None)
-                if key is None:
+                if key is not None:
+                    with self.open_root(workspace, path) as fd:
+                        if identity(fd) != roots[key][1]:
+                            reject("REVISION_STALE")
+                else:
                     if op == "resolve" or len(roots) >= 32:
                         reject("WIKI_NOT_ALLOWED")
                     with self.open_root(workspace, path) as fd:
@@ -275,7 +279,20 @@ class Wiki:
                     db.execute("INSERT INTO roots VALUES (?,?,?)", (key, *roots[key]))
                 return self.grant(key, path)
             if op == "roots":
-                return {"roots": [self.grant(k, path) for k, (path, _) in roots.items()]}
+                grants = []
+                for key, (path, inode) in roots.items():
+                    try:
+                        with self.open_root(workspace, path) as fd:
+                            if identity(fd) == inode:
+                                grants.append(self.grant(key, path))
+                                continue
+                    except (NativeAPIError, FileNotFoundError, NotADirectoryError):
+                        pass
+                    # A new workspace or a replaced directory needs a new
+                    # grant, even when the absolute folder name is unchanged.
+                    db.execute("DELETE FROM saves WHERE root=?", (key,))
+                    db.execute("DELETE FROM roots WHERE id=?", (key,))
+                return {"roots": grants}
             if op == "disconnect":
                 key = f["wikiId"]
                 db.execute("DELETE FROM saves WHERE root=?", (key,))

@@ -181,6 +181,10 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
             baselines[id] = current
             return current.profile
         }
+        if pending.contains(.instructions), (service.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true {
+            // Preflight administrative file permission before saving any local fields.
+            try service.requireCapability(.personalitiesEdit, profileID: id)
+        }
         let metadataFields = pending.intersection([.name, .role, .summary])
         var request: [String: BighelpJSONValue] = ["name": .string(id)]
         if !metadataFields.intersection([.name, .summary]).isEmpty {

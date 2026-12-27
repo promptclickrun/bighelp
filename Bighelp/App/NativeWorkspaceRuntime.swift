@@ -462,7 +462,7 @@ final class NativeWorkspaceRuntime {
         }
         let voiceCheck: (SessionRecord, VoiceGround) -> LiveVoiceUnavailable? = { session, ground in
             LiveVoiceUnavailable.reason(
-                connected: ground.workspace != nil, features: ground.workspace?.nativeContext?.features,
+                connected: ground.workspace != nil, features: ground.workspace?.voiceFeatures,
                 plugin: ground.owner.map { pluginStates.state(for: $0) } ?? .unknown,
                 isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil
             )

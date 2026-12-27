@@ -33,6 +33,10 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return self.owner == self.capturedOwner
         })
     }
+    var voiceFeatures: Set<String>? {
+        guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
+        return (nativeContext?.features ?? []).union(["native-voice-v1"])
+    }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }
@@ -41,6 +45,18 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     /// client still references the original Direct connection.
     func makeNativeVoiceCloseCleanup(agentID: String, sessionID: String,
                                      voiceID: String) -> (@MainActor () async -> Void)? {
+        if let gateway = (rpc as? DirectHermesClient)?.openClaw, gateway.supportsTalk {
+            let other = nativePlugin?.makeNativeVoiceCloseCleanup(
+                agentID: agentID, sessionID: sessionID, voiceID: voiceID)
+            return { [weak gateway] in
+                if let gateway, let voice = gateway.talks[voiceID], voice.session.id == sessionID,
+                   voice.session.profile == agentID {
+                    await gateway.closeTalk(voice)
+                } else if let other {
+                    await other.close()
+                }
+            }
+        }
         guard let nativePlugin,
               let cleanup = nativePlugin.makeNativeVoiceCloseCleanup(
                 agentID: agentID, sessionID: sessionID, voiceID: voiceID
@@ -71,6 +87,13 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         if let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw {
             guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
             switch operation {
+            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose:
+                if gateway.supportsTalk, operation != .nativeVoiceClose || gateway.talks[payload["voiceId"]?.string ?? ""] != nil {
+                    let result = try await gateway.talk(operation.rawValue, payload)
+                    try check(expectedOwner)
+                    guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                    return result
+                }
             case .botChatCreate:
                 // The catalog will use the idempotent native session key.
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
@@ -109,6 +132,13 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 try check(expectedOwner)
                 guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                 guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+                return result
+            case .usageList, .usageActivity:
+                let result: [String: BighelpJSONValue]
+                if operation == .usageList { result = try await gateway.providerUsage(payload) }
+                else { result = try await gateway.usageActivity(payload) }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                 return result
             case .agentsToday, .agentsTodayDetail:
                 let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)

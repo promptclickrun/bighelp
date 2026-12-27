@@ -59,8 +59,9 @@ struct OpenClawGatewayTests {
     throws -> OpenClawGateway {
         let gateway = OpenClawGateway(scope: "fixture", call: call)
         let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "chat.history",
-                       "chat.send", "chat.abort", "cron.list", "cron.add", "agents.files.set",
-                       "config.get", "models.authStatus", "commands.list", "sessions.patch", "sessions.search"]
+                       "chat.send", "chat.abort", "cron.list", "cron.get", "cron.add", "cron.update", "cron.remove", "agents.files.set",
+                       "config.get", "models.authStatus", "commands.list", "sessions.patch", "sessions.search",
+                       "talk.catalog", "talk.client.create", "talk.client.close"]
         let result = try gateway.receive(.object([
             "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
@@ -262,6 +263,7 @@ extension OpenClawGatewayTests {
             case "sessions.search":
                 #expect(fields["sessionKeys"] == .array([.string(key)]))
                 #expect(fields["query"] == .string("older"))
+                #expect(fields["limit"] == .integer(25))
                 return .object(["results": .array([
                     .object(["sessionKey": .string(key), "sessionId": .string("old"), "snippet": .string("wrong")]),
                     .object(["sessionKey": .string(key), "sessionId": .string("one"), "snippet": .string("older turn")])
@@ -317,5 +319,64 @@ extension OpenClawGatewayTests {
         }
         let catalog = try await client.rpc("commands.catalog", [:])
         #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h"])
+    }
+}
+
+extension OpenClawGatewayTests {
+    @Test func talkUsesWriteGrantAndBindsTranscriptEventsToOneCall() async throws {
+        let unpaired = try gateway(scopes: ["operator.read"])
+        #expect(!unpaired.supportsTalk)
+        let key = "agent:main:bighelp:bot-chat"
+        let row: Object = ["key": .string(key), "sessionId": .string("stored"), "agentId": .string("main")]
+        var closed = 0
+        var offered = 0
+        let client = try gateway(scopes: ["operator.read", "operator.write"]) { method, params in
+            switch method {
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "talk.client.create":
+                #expect(params["model"] == .string("gpt-live-1.1-codex"))
+                #expect(params["sessionKey"] == .string(key))
+                #expect(params["capabilities"]?.array?.contains(.string("gateway-control-v1")) == true)
+                return .object(["clientControl": .object(["owner": .string("gateway")]),
+                    "transport": .string("webrtc"), "provider": .string("openai"), "model": params["model"] ?? .null,
+                    "voiceSessionId": .string("remote"), "clientSecret": .string("single-use-fixture"),
+                    "offerUrl": .string(closed > 0 ? "https://elsewhere.invalid/" : "/plugins/openai/realtime/calls")])
+            case "talk.client.close":
+                #expect(params["voiceSessionId"] == .string("remote"))
+                closed += 1
+                return .object(["ok": .boolean(true)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        client.exchangeTalkOffer = { ticket, offer in
+            offered += 1
+            #expect(ticket == "single-use-fixture")
+            #expect(offer == "audio")
+            return "answer"
+        }
+        let session = try client.remember(row, profile: "default")
+        session.attached = true
+        let fields: Object = ["agentId": .string("default"), "sessionId": .string("stored"),
+                              "voiceId": .string("local"), "voice": .string("cove"),
+                              "provider": .string("codex_subscription"), "sdp": .string("audio"), "after": .integer(0)]
+        let response = try await client.talk("native.voice.offer", fields)
+        #expect(response["sdp"] == .string("answer"))
+        #expect(response["clientSecret"] == nil)
+        for id in ["another", "remote"] {
+            let caption: JSON = .object(["type": .string("output.text.done"), "payload": .object(["text": .string(id)])])
+            _ = try client.receive(.object(["type": .string("event"), "event": .string("talk.event"),
+                "payload": .object(["voiceSessionId": .string(id), "talkEvent": caption])]))
+        }
+        let page = try await client.talk("native.voice.poll", fields)
+        #expect(page["next"] == .integer(1))
+        #expect(page["events"]?.array?.first?.object?["event"]?.object?["text"] == .string("remote"))
+        _ = try await client.talk("native.voice.close", fields)
+        #expect(closed == 1)
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client.talk("native.voice.offer", fields)
+        }
+        #expect(offered == 1)
+        #expect(closed == 2)
+        #expect(client.talks.isEmpty)
     }
 }

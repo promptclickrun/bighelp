@@ -17,6 +17,8 @@ final class OpenClawGateway {
     let projectState = OpenClawProjectState()
     let artifactState = OpenClawProjectArtifacts()
     var downloadArtifact: ((String, Int) async throws -> Data)?
+    var exchangeTalkOffer: ((String, String) async throws -> String)?
+    var talks: [String: OpenClawTalk] = [:]
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
@@ -91,6 +93,10 @@ final class OpenClawGateway {
             eventSequence = seq
         }
         let payload = row["payload"]?.object ?? [:]
+        if name == "talk.event" {
+            for voice in talks.values { voice.receive(payload) }
+            return []
+        }
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
@@ -258,7 +264,7 @@ final class OpenClawGateway {
         let reads: [WorkspaceCapability: String] = [
             .webhooksRead: "config.get", .keysRead: "models.authStatus",
             .logsRead: "logs.tail", .modelsRead: "models.list", .schedulesRead: "cron.list", .projectsRead: "projects.list",
-            .systemStatus: "system.info", .memoryRead: "memory.status", .skillsRead: "skills.status", .usageRead: "usage.status",
+            .systemStatus: "system.info", .memoryRead: "memory.status", .skillsRead: "skills.status", .usageRead: "sessions.usage",
             .pluginsRead: "plugins.list", .toolsetsRead: "tools.catalog", .messagingPlatformsRead: "channels.status",
             .filesRead: "agents.workspace.list", .mcpServersRead: "config.get", .configRead: "config.get"
         ]
@@ -269,7 +275,7 @@ final class OpenClawGateway {
             if methods.contains("commands.list") { supported.insert(.slashCommands) }
             if methods.contains("sessions.create") { supported.formUnion([.sessionsCreate, .canonicalAgentChat]) }
             if methods.contains("sessions.patch") { supported.formUnion([.sessionsEdit, .sessionModelEdit, .reasoningEdit]) }
-            if methods.contains("sessions.steerActive") { supported.insert(.chatSteer) }
+            if methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) { supported.insert(.chatSteer) }
             if methods.contains("chat.abort") { supported.insert(.chatStop) }
             if methods.contains("sessions.fork") { supported.insert(.sessionsFork) }
         }
@@ -302,6 +308,7 @@ final class OpenClawGateway {
         if canSend, methods.isSuperset(of: ["sessions.create", "sessions.describe", "chat.history"]) {
             supported.insert(.watchCompanion)
         }
+        if supportsTalk { supported.insert(.liveVoice) }
         supported.formUnion(roomCapabilities)
         if methods.isSuperset(of: ["sessions.diff", "sessions.describe"]) { supported.insert(.projectChangesRead) }
         if methods.isSuperset(of: ["artifacts.list", "artifacts.download", "sessions.describe"]) {
@@ -317,8 +324,8 @@ final class OpenClawGateway {
             }
             if methods.contains("agents.create") { supported.insert(.profilesCreate) }
             if methods.contains("agents.update") { supported.insert(.agentDefaultsEdit) }
-            if methods.contains("cron.add") { supported.insert(.schedulesEdit) }
-            if methods.contains("cron.run") { supported.insert(.schedulesRun) }
+            if methods.isSuperset(of: ["cron.get", "cron.add", "cron.update", "cron.remove"]) { supported.insert(.schedulesEdit) }
+            if methods.isSuperset(of: ["cron.get", "cron.run"]) { supported.insert(.schedulesRun) }
         }
         return .init(perSessionExclusiveSubmit: canSend, operationAvailability: Dictionary(
             uniqueKeysWithValues: WorkspaceCapability.allCases.map {

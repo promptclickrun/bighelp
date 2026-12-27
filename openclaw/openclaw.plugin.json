@@ -65,6 +65,13 @@
         "type": "string",
         "minLength": 1
       },
+      "gitRoots": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 2 },
+        "maxItems": 64,
+        "uniqueItems": true,
+        "default": []
+      },
       "allowWorkspaceWrites": {
         "type": "boolean",
         "default": false

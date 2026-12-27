@@ -373,8 +373,9 @@ struct NativeAdministrationDestination: View {
         guard botDefaultsPresentation != presentation.id, let reasoningDefaults else { return }
         botDefaultsPresentation = presentation.id
         let models = presentation.models
+        let gateway = presentation.gatewayPage != nil
         botDefaults = ModelsBotDefaults(agents: agents, client: reasoningDefaults) { id in
-            AgentHelperModelsModel(agentID: id, client: models)
+            gateway ? nil : AgentHelperModelsModel(agentID: id, client: models)
         }
     }
 

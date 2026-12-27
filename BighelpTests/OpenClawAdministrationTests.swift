@@ -28,7 +28,7 @@ struct OpenClawAdministrationTests {
                 return try reply(method, input)
             }
             let methods = ["agents.list", "sessions.list", "chat.history", "config.get", "config.patch",
-                "memory.search", "memory.get", "memory.status",
+                "memory.search", "memory.get", "memory.status", "models.list",
                 "models.authStatus", "models.authSetApiKey", "models.authLogout", "skills.status",
                 "skills.upload.begin", "skills.upload.chunk", "skills.upload.commit", "skills.install"]
             let scopes = admin ? ["operator.admin"] : ["operator.read"]
@@ -58,13 +58,26 @@ struct OpenClawAdministrationTests {
                 return .object(["agentId": .string(wrongMemoryAgent ? "main" : "writer"),
                     "providerId": .string("memory-core"), "status": .string("ok"),
                     "reference": params["reference"] ?? .null, "text": .string("example")])
+            case "models.list":
+                return .object(["models": .array(["current", "helper", "disabled"].map {
+                    .object(["id": .string($0), "provider": .string("host"),
+                        "manualSelectionAllowed": .boolean($0 != "disabled"), "supportsFastMode": .boolean(true)])
+                })])
             case "config.get":
                 return .object(["config": .object(host), "sourceConfig": .object(host), "valid": .boolean(true),
                     "hash": .string(hash), "configRevisionHash": .string("revision"), "appliedConfigHash": .string(partial ? "pending" : "revision")])
             case "config.patch":
                 let raw = try #require(params["raw"]?.string)
                 let delta = try JSONDecoder().decode(Object.self, from: Data(raw.utf8))
-                for (key, row) in delta { host[key] = row }
+                func merge(_ old: Object, _ update: Object) -> Object {
+                    var answer = old
+                    for (key, row) in update {
+                        if let changes = row.object { answer[key] = .object(merge(answer[key]?.object ?? [:], changes)) }
+                        else { answer[key] = row == .null ? nil : row }
+                    }
+                    return answer
+                }
+                host = merge(host, delta)
                 hash = "v2"
                 return .object(["ok": .boolean(true), "hash": .string(hash)])
             case "models.authStatus":
@@ -127,6 +140,38 @@ struct OpenClawAdministrationTests {
         await #expect(throws: WorkspaceClientError.invalidResponse) { try await client.previewMemory(first) }
         fixture.current = false
         await #expect(throws: WorkspaceClientError.ownerChanged) { try await client.previewMemory(first) }
+    }
+
+    @Test func runtimeEditsRetainFailoverAndRejectDisabledModels() async throws {
+        let fixture = Fixture()
+        let fallbacks: JSON = .array([.string("host/backup")])
+        fixture.host["agents"] = .object(["entries": .object([
+            "writer": .object(["model": .object(["fallbacks": fallbacks])])
+        ])])
+        let service = try fixture.client()
+        let current = try await service.settings()
+        var next = current.runtime
+        next.model = "host/disabled"
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await service.changeRuntime(next, from: current)
+        }
+        #expect(!fixture.calls.contains { $0.0 == "config.patch" })
+        next.model = "host/current"
+        next.speed = "fast"
+        next.childModel = "host/helper"
+        next.childThinking = "medium"
+        next.thinking = "off"
+        try await service.changeRuntime(next, from: current)
+        let writer = try #require(fixture.host["agents"]?.object?["entries"]?.object?["writer"]?.object)
+        #expect(writer["model"]?.object?["fallbacks"] == fallbacks)
+        #expect(writer["model"]?.object?["primary"] == .string("host/current"))
+        #expect(writer["fastModeDefault"] == .boolean(true))
+        #expect(writer["subagents"]?.object?["model"]?.object?["primary"] == .string("host/helper"))
+        let updated = try await service.settings()
+        next.childModel = nil
+        next.childThinking = nil
+        try await service.changeRuntime(next, from: updated)
+        #expect(try await service.settings().runtime == next)
     }
 
     @Test func configurationUsesSummaryAndRejectsUnappliedOrUnsupportedValues() async throws {

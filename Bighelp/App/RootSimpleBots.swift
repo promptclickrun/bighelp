@@ -351,6 +351,8 @@ extension RootShellView {
     /// A bot's helper task models (Default Model › Advanced), read and saved like Hermes tools ›
     /// Models does. Demo runs use the same made-up host as that page.
     func makeHelperModels(for agentID: String) -> AgentHelperModelsModel? {
+        // OpenClaw's subagent model lives in the runtime defaults editor.
+        guard workspaceConnections?.hosts.selectedHost?.isOpenClaw != true else { return nil }
         #if DEBUG
         if usesWorkspaceFixtures, let owner = administrationOwner {
             let transport = DemoModels.transport

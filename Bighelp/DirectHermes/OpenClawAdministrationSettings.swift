@@ -10,7 +10,9 @@ extension OpenClawAdministration {
         let timeZone: String?
         let timeout: Int?
         let concurrency: Int?
-        let thinking: String?
+        let runtime: Runtime
+        var thinking: String? { runtime.thinking }
+        let childModelHasOptions: Bool
         let hooksEnabled: Bool
         let hasToken: Bool
         let managedRoutes: [String]
@@ -56,7 +58,8 @@ extension OpenClawAdministration {
             inheritedSkills: allowlist(defaults?["skills"]),
             acceptsArchives: effective["skills"]?.object?["install"]?.object?["allowUploadedArchives"] == .boolean(true),
             timeZone: defaults?["userTimezone"]?.string, timeout: defaults?["timeoutSeconds"]?.integer,
-            concurrency: defaults?["maxConcurrent"]?.integer, thinking: entry?["thinkingDefault"]?.string,
+            concurrency: defaults?["maxConcurrent"]?.integer, runtime: Runtime(entry: entry, defaults: defaults),
+            childModelHasOptions: entry?["subagents"]?.object?["model"]?.object != nil,
             hooksEnabled: hooks["enabled"] == .boolean(true), hasToken: hooks["token"]?.string?.isEmpty == false,
             managedRoutes: Array(Set(managed)).sorted()), mappings)
     }
@@ -76,7 +79,7 @@ extension OpenClawAdministration {
         return after
     }
 
-    static let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"]
+    static let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra", "persistent"]
 
     func configure(settings: Settings, timeZone: String?, timeout: Int?, concurrency: Int?, thinking: String?) async throws {
         try begin(.configEdit)

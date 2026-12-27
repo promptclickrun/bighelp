@@ -5,6 +5,8 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
     private struct Snapshot {
         let defaults: AgentRuntimeDefaults
         let support: AgentRuntimeDefaultsSupport
+        var gateway: OpenClawAdministration.Settings?
+        var socket: String?
     }
 
     private let service: DirectHermesAgentProfileService
@@ -135,12 +137,17 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
         isSaving = true
         defer { isSaving = false }
         let current = try await readSnapshot(agentID: agentID)
-        guard current.defaults == baseline.defaults, current.support == baseline.support else {
+        guard current.defaults == baseline.defaults, current.support == baseline.support,
+              current.socket == baseline.socket, current.gateway?.hash == baseline.gateway?.hash else {
             throw WorkspaceClientError.conflict
         }
         // The catalog to check against: a save before this one, from the same page too, retired the cached copy.
         let providers = try await loadModelProviders(agentID: agentID)
         try validate(desired, baseline: current, providers: providers)
+        if let state = current.gateway {
+            try await saveGateway(desired, baseline: current, settings: state, agentID: agentID, confirmed: confirmed)
+            return
+        }
         let mainModelChanged = desired.mainChats.providerID != current.defaults.mainChats.providerID
             || desired.mainChats.modelID != current.defaults.mainChats.modelID
         let mainReasoningChanged = desired.mainChats.reasoningEffort != current.defaults.mainChats.reasoningEffort
@@ -240,6 +247,17 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
 
     private func readSnapshot(agentID: String) async throws -> Snapshot {
         _ = try DirectHermesAgentProfileService.profileIdentifier(agentID)
+        if let workspace = service.workspace as? DirectHermesWorkspaceClient, workspace.usesOpenClaw {
+            try service.requireCapability(.modelsRead, profileID: agentID)
+            guard let gateway = workspace.gatewayAdministration(profile: agentID) else {
+                throw WorkspaceClientError.ownerChanged
+            }
+            if gateway.capabilities.contains(.configEdit) {
+                let state = try await gateway.settings()
+                try service.requireOwner()
+                return Self.gatewaySnapshot(state, socket: gateway.gateway.connectID)
+            }
+        }
         let described = try await service.request(.profilesDescribe, ["name": .string(agentID)],
                                                   capability: .modelsRead, profileID: agentID)
         guard described["name"]?.string == agentID, let model = described["model"]?.object,
@@ -352,5 +370,64 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
             throw WorkspaceClientError.invalidResponse
         }
         return normalized
+    }
+}
+
+// OpenClaw exposes agent runtime defaults through versioned configuration.
+// Preserve the native editor's confirmation and ownership checks for these saves.
+extension DirectHermesAgentRuntimeDefaultsClient {
+    private static func gatewaySnapshot(_ state: OpenClawAdministration.Settings, socket: String) -> Snapshot {
+        let runtime = state.runtime
+        func selection(_ model: String?, _ thinking: String?) -> AgentRuntimeSelection {
+            let pair = OpenClawWorkspace.splitModel(model)
+            return AgentRuntimeSelection(providerID: pair.provider, modelID: pair.id,
+                reasoningEffort: thinking == "off" ? "none" : thinking ?? "")
+        }
+        var defaults = AgentRuntimeDefaults.automatic
+        defaults.mainChats = selection(runtime.model, runtime.thinking)
+        defaults.mainChats.fastMode = FastMode(runtime.speed)
+        defaults.subagents = selection(runtime.childModel, runtime.childThinking)
+        var support = AgentRuntimeDefaultsSupport()
+        let scheduled = "Choose a model and thinking level on each OpenClaw scheduled task."
+        support.modelUnavailableReasons[.scheduledTasks] = scheduled
+        support.reasoningUnavailableReasons[.scheduledTasks] = scheduled
+        support.reasoningNotes[.mainChats] = "Applies to this bot on the selected OpenClaw Gateway."
+        return Snapshot(defaults: defaults, support: support, gateway: state, socket: socket)
+    }
+
+    private func saveGateway(_ desired: AgentRuntimeDefaults, baseline: Snapshot,
+                             settings: OpenClawAdministration.Settings, agentID: String, confirmed: Bool) async throws {
+        guard desired != baseline.defaults else { return }
+        guard let workspace = service.workspace as? DirectHermesWorkspaceClient,
+              let editor = workspace.gatewayAdministration(profile: agentID),
+              editor.gateway.connectID == baseline.socket else { throw WorkspaceClientError.ownerChanged }
+        func model(_ selection: AgentRuntimeSelection) throws -> String? {
+            guard !selection.modelID.isEmpty else { return nil }
+            guard !selection.providerID.contains("/") else { throw WorkspaceClientError.invalidRequest }
+            return selection.providerID.isEmpty ? selection.modelID : selection.providerID + "/" + selection.modelID
+        }
+        func thinking(_ level: String) -> String? {
+            level.isEmpty ? nil : level == "none" ? "off" : level
+        }
+        var next = settings.runtime
+        next.model = try model(desired.mainChats)
+        next.childModel = try model(desired.subagents)
+        next.thinking = thinking(desired.mainChats.reasoningEffort)
+        next.childThinking = thinking(desired.subagents.reasoningEffort)
+        next.speed = desired.mainChats.fastMode.value
+        if !confirmed, next.model != settings.runtime.model || next.childModel != settings.runtime.childModel {
+            let token = AgentRuntimeDefaultsSaveConfirmation(id: UUID(), agentID: agentID, defaults: desired,
+                message: "Change this bot’s OpenClaw model defaults? New chats or delegated runs may incur provider charges.")
+            confirmation = token
+            confirmationExpiresAt = Date.now.addingTimeInterval(300)
+            throw AgentRuntimeDefaultsConfirmationRequired(confirmation: token)
+        }
+        try await editor.changeRuntime(next, from: settings)
+        invalidateProviderCache(agentID: agentID)
+        guard let verified = try? await readSnapshot(agentID: agentID), verified.socket == baseline.socket else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        baselines[agentID] = verified
+        guard verified.defaults == desired else { throw AgentRuntimeDefaultsPartialSaveError(committed: verified.defaults) }
     }
 }

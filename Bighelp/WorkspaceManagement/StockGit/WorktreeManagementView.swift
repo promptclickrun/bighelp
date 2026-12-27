@@ -29,7 +29,7 @@ struct WorktreeManagementView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(!store.canAct || store.snapshot == nil)
+                .disabled(!store.canAct || store.snapshot == nil || store.snapshot?.openClawAccess != nil)
                 .accessibilityLabel("Add worktree")
             }
         }
@@ -81,16 +81,19 @@ struct WorktreeManagementView: View {
                             if branch.isDefault { Text("Default").font(.bighelp(.caption)).foregroundStyle(.secondary) }
                             if branch.isCheckedOut { Text("Checked out").font(.bighelp(.caption)).foregroundStyle(.secondary) }
                         }
-                        if !branch.isCheckedOut && store.canAct {
+                        if !branch.isCheckedOut && store.canAct && snapshot.canEditIndex
+                            && (snapshot.openClawAccess == nil || !branch.isRemote) {
                             HStack {
                                 Button("Review switch") {
                                     store.review(.switchBranch(branch.name))
                                 }
                                 .buttonStyle(.bordered)
-                                Button("Review separate worktree") {
-                                    store.review(.addExistingWorktree(branch: branch.name))
+                                if snapshot.openClawAccess == nil {
+                                    Button("Review separate worktree") {
+                                        store.review(.addExistingWorktree(branch: branch.name))
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -116,7 +119,7 @@ struct WorktreeManagementView: View {
                             if worktree.isLocked { Image(systemName: "lock.fill").accessibilityLabel("Locked") }
                         }
                         Text(worktree.path).font(.bighelp(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                        if !worktree.isMain && !worktree.isLocked {
+                        if snapshot.openClawAccess == nil && !worktree.isMain && !worktree.isLocked {
                             Button("Review removal", role: .destructive) {
                                 store.review(.removeWorktree(path: worktree.path, force: false))
                             }
@@ -129,7 +132,11 @@ struct WorktreeManagementView: View {
             } header: {
                 Text("Worktrees")
             } footer: {
-                Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
+                if snapshot.openClawAccess == nil {
+                    Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
+                } else {
+                    Text("OpenClaw manages the lifetime of each session’s worktree.")
+                }
             }
         }
     }

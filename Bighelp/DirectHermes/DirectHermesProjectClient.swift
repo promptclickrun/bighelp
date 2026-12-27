@@ -59,8 +59,12 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
                 "profile": .string(profile), "session_key": .string(stored),
                 "cwd": .string(path)
             ])
+            // OpenClaw moves a general chat into an isolated worktree.
+            // Verify the project ID here and the folder association below.
+            let worktree = (scope.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
+                && moved["project_root"] == .string(path) && moved["project_id"]?.string != nil
             guard let movedCWD = moved["cwd"]?.string,
-                  movedCWD == path,
+                  movedCWD == path || worktree,
                   (try? WorkspaceManagementDecoder.hostFolder(.string(movedCWD))) != nil,
                   resolveSession(sessionID) == coordinate else {
                 throw WorkspaceClientError.outcomeUnknown
@@ -72,7 +76,7 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
                   resolveSession(sessionID) == coordinate,
                   let associationProject = association["project"]?.object,
                   let associatedID = try? WorkspaceManagementDecoder.project(associationProject).id,
-                  associatedID == id else {
+                  associatedID == (worktree ? moved["project_id"]?.string : id) else {
                 throw WorkspaceClientError.outcomeUnknown
             }
             let refreshed = try await scope.perform(.projectsList, ["profile": .string(profile)])

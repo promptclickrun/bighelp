@@ -1,4 +1,31 @@
 import Foundation
+import CryptoKit
+
+/// OpenClaw has no reversible project archive. Keep presentation metadata on
+/// this device, scoped to the pairing, agent, registration and physical root.
+@MainActor
+final class OpenClawProjectState {
+    var scope = ""
+    var defaults = UserDefaults.standard
+
+    func key(_ agent: String, _ id: String, _ root: String) -> String {
+        let seed = [scope, agent, id, root].joined(separator: "\u{0}")
+        let hash = SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
+        return "bighelp.openclaw.project." + hash
+    }
+
+    func metadata(_ agent: String, _ id: String, _ root: String) -> [String: String] {
+        defaults.dictionary(forKey: key(agent, id, root)) as? [String: String] ?? [:]
+    }
+
+    func set(_ agent: String, _ id: String, _ root: String, _ field: String, _ value: String?) {
+        var current = metadata(agent, id, root)
+        current[field] = value
+        let name = key(agent, id, root)
+        if current.isEmpty { defaults.removeObject(forKey: name) }
+        else { defaults.set(current, forKey: name) }
+    }
+}
 
 extension OpenClawGateway {
     /// OpenClaw's registry is shared by the Gateway. Bighelp's active folder
@@ -7,16 +34,11 @@ extension OpenClawGateway {
     func projectRPC(_ method: String, _ params: Object) async throws -> JSON {
         let profile = params["profile"]?.string ?? "default"
         let agent = try await workspace.agentID(profile)
-        if method == "projects.list" {
-            guard var list = try await workspace.projects(method, params).object else {
-                throw DirectHermesError.invalidResponse
-            }
-            if let id = selectedProjects[agent],
-               list["projects"]?.array?.contains(where: { $0.object?["id"] == .string(id) }) != true {
-                selectedProjects[agent] = nil
-            }
-            list["active_id"] = selectedProjects[agent].map(JSON.string) ?? .null
-            return .object(list)
+        if ["projects.list", "projects.get", "projects.for_cwd"].contains(method) {
+            return try await projectLookup(method, params, agent: agent, profile: profile)
+        }
+        if method == "session.workspace.move" {
+            return try await moveSession(params, agent: agent, profile: profile)
         }
         if method == "projects.tree" || method == "projects.project_sessions" {
             return try await projectTree(profile, projectID: method == "projects.tree" ? nil
@@ -29,10 +51,15 @@ extension OpenClawGateway {
         let id: String
         let name: String
         let path: String
+        let description = params["description"]?.string
+        if let field = params["description"] {
+            guard let description, field == .string(description), description.utf8.count <= 8192,
+                  !description.contains("\0") else { throw WorkspaceClientError.invalidRequest }
+        }
         if method == "projects.create" {
             guard methods.contains("projects.register"), let folder = params["primary_path"]?.string,
                   params["folders"] == .array([.string(folder)]), params["use"]?.boolean != nil,
-                  Set(params.keys).isSubset(of: ["profile", "name", "primary_path", "folders", "use"]) else {
+                  Set(params.keys).isSubset(of: ["profile", "name", "primary_path", "folders", "use", "description"]) else {
                 throw WorkspaceClientError.invalidRequest
             }
             path = try Self.projectRoot(folder)
@@ -54,9 +81,46 @@ extension OpenClawGateway {
                 throw WorkspaceClientError.conflict
             }
             path = try Self.projectRoot(root)
+            if ["projects.add_folder", "projects.remove_folder", "projects.set_primary"].contains(method) {
+                if method == "projects.set_primary", params["path"] == .string(path),
+                   Set(params.keys).isSubset(of: ["profile", "id", "path"]) {
+                    projectState.set(agent, id, path, "primary", nil)
+                } else {
+                    try projectState.changeFolder(method, params, agent: agent, id: id, root: path, registry: before)
+                }
+                return try await projectRPC("projects.get", ["profile": .string(profile), "id": .string(id)])
+            }
+            if method == "projects.archive" {
+                guard Set(params.keys).isSubset(of: ["profile", "id", "restore"]),
+                      let restore = params["restore"]?.boolean else { throw WorkspaceClientError.invalidRequest }
+                projectState.set(agent, id, path, "archived", restore ? nil : "1")
+                if !restore, selectedProjects[agent] == id { selectedProjects[agent] = nil }
+                return try await projectRPC("projects.list", ["profile": .string(profile)])
+            }
+            if method == "projects.delete" {
+                // Never delete a checkout, a cloned repo, or an agent's workspace.
+                guard Set(params.keys).isSubset(of: ["profile", "id"]), methods.contains("projects.remove"),
+                      row["source"] == .string("registered"), selectedProjects[agent] != id else {
+                    throw WorkspaceClientError.unavailable(.unsupportedOperation)
+                }
+                _ = try await call("projects.remove", ["id": .string(id), "deleteCheckout": .boolean(false)])
+                guard try await !projectRecords(agent).contains(where: { $0["id"] == .string(id) }) else {
+                    throw WorkspaceClientError.outcomeUnknown
+                }
+                projectState.defaults.removeObject(forKey: projectState.key(agent, id, path))
+                return .object(["ok": .boolean(true)])
+            }
+            guard projectState.metadata(agent, id, path)["archived"] == nil else {
+                throw WorkspaceClientError.conflict
+            }
             if method == "projects.set_active", Set(params.keys).isSubset(of: ["profile", "id"]) {
                 selectedProjects[agent] = id
                 return .object(["active_id": .string(id)])
+            }
+            if method == "projects.update", let description,
+               Set(params.keys).isSubset(of: ["profile", "id", "description"]) {
+                projectState.set(agent, id, path, "description", description)
+                return try await projectRPC("projects.get", ["profile": .string(profile), "id": .string(id)])
             }
             // The workspace record belongs to the agent. A cloned checkout
             // has a different lifecycle and is managed by OpenClaw.
@@ -64,7 +128,7 @@ extension OpenClawGateway {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
             guard method == "projects.update", methods.contains("projects.rename"),
-                  Set(params.keys).isSubset(of: ["profile", "id", "name"]) else {
+                  Set(params.keys).isSubset(of: ["profile", "id", "name", "description"]) else {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
             name = try Self.registrationName(params["name"])
@@ -80,10 +144,106 @@ extension OpenClawGateway {
             throw WorkspaceClientError.outcomeUnknown
         }
         if params["use"] == .boolean(true) { selectedProjects[agent] = id }
-        return confirmed
+        if let description { projectState.set(agent, id, path, "description", description) }
+        return .object(["project": decorateProject(row, agent: agent, registry: before)])
     }
 
-    private func projectRecords(_ agent: String) async throws -> [Object] {
+    private func decorateProject(_ row: Object, agent: String, registry: [Object]) -> JSON {
+        guard let id = row["id"]?.string, let path = row["folders"]?.array?.first?.object?["path"]?.string else {
+            return .object(row)
+        }
+        let local = projectState.metadata(agent, id, path)
+        var record = row
+        record["archived"] = .boolean(local["archived"] == "1")
+        record["description"] = local["description"].map(JSON.string)
+        let linked = projectState.linked(agent, id: id, root: path, registry: registry)
+        if !linked.isEmpty {
+            let primary = local["primary"].flatMap { linked[$0] == nil ? nil : $0 } ?? path
+            record["folders"] = .array(([path] + linked.keys.sorted()).map { folder in
+                var item: Object = ["path": .string(folder), "is_primary": .boolean(folder == primary)]
+                item["label"] = local["label." + folder].map(JSON.string)
+                return .object(item)
+            })
+        }
+        return .object(record)
+    }
+
+    private func projectLookup(_ method: String, _ params: Object, agent: String, profile: String) async throws -> JSON {
+        var result = try await workspace.projects(method, params).object ?? [:]
+        if method == "projects.for_cwd", let path = params["cwd"]?.string {
+            // OpenClaw creates managed worktrees outside the main checkout.
+            // Match only an explicit project reference owned by this agent.
+            let worktreeSessions = sessions.values.filter {
+                $0.profile == profile && $0.row["worktree"] != nil && $0.summary["cwd"] == .string(path)
+            }
+            let ids = Set(worktreeSessions.compactMap { $0.row["projectId"]?.string })
+            if ids.count == 1, let id = ids.first {
+                let match = try await workspace.projects("projects.get", ["profile": .string(profile), "id": .string(id)])
+                if let root = match.object?["project"]?.object?["folders"]?.array?.first?.object?["path"],
+                   worktreeSessions.allSatisfy({ $0.row["worktree"]?.object?["repoRoot"] == root }) {
+                    result["project"] = match.object?["project"]
+                }
+            }
+        }
+        if let row = result["project"]?.object {
+            var registry: [Object] = []
+            if let id = row["id"]?.string, let path = row["folders"]?.array?.first?.object?["path"]?.string,
+               projectState.metadata(agent, id, path).keys.contains(where: { $0.hasPrefix("folder.") }) {
+                registry = try await projectRecords(agent)
+            }
+            result["project"] = decorateProject(row, agent: agent, registry: registry)
+        }
+        if method == "projects.list" {
+            let records = try OpenClawWorkspace.rows(result["projects"])
+            let registry: [Object] = records.compactMap { row in
+                guard let id = row["id"], let path = row["folders"]?.array?.first?.object?["path"] else { return nil }
+                return ["id": id, "repoRoot": path]
+            }
+            let rows = records.map { decorateProject($0, agent: agent, registry: registry) }
+            result["projects"] = .array(rows)
+            if let id = selectedProjects[agent], !rows.contains(where: {
+                $0.object?["id"] == .string(id) && $0.object?["archived"] == .boolean(false)
+            }) { selectedProjects[agent] = nil }
+            result["active_id"] = selectedProjects[agent].map(JSON.string) ?? .null
+        }
+        return .object(result)
+    }
+
+    private func moveSession(_ params: Object, agent: String, profile: String) async throws -> JSON {
+        guard scopes.contains("operator.admin"),
+              methods.isSuperset(of: ["projects.moveSessionOptions", "projects.moveSession", "sessions.describe"]),
+              let stored = params["session_key"]?.string, let path = params["cwd"]?.string else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        let session = try await resolve(id: stored, profile: profile)
+        guard !session.running, !admitting.contains(stored) else { throw WorkspaceClientError.conflict }
+        let roots = try await projectRecords(agent).filter { $0["repoRoot"]?.string?.utf8.elementsEqual(path.utf8) == true }
+        guard roots.count == 1, let row = roots.first, let id = row["id"]?.string,
+              row["source"] != .string("workspace"), projectState.metadata(agent, id, path)["archived"] == nil else {
+            throw WorkspaceClientError.conflict
+        }
+        var move: Object = ["agentId": .string(agent), "sessionKey": .string(session.key)]
+        let options = try await call("projects.moveSessionOptions", move).object
+        guard options?["available"] == .boolean(true),
+              options?["projects"]?.array?.contains(where: { $0.object?["id"] == .string(id) }) == true else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        try await refresh(session)
+        guard !session.running, !admitting.contains(stored), session.row["projectId"] == nil else {
+            throw WorkspaceClientError.conflict
+        }
+        move["projectId"] = .string(id)
+        let moved = try await call("projects.moveSession", move).object
+        try await refresh(session)
+        guard moved?["status"] == .string("moved"), moved?["projectId"] == .string(id),
+              session.row["projectId"] == .string(id), let worktree = session.row["worktree"]?.object,
+              worktree["repoRoot"]?.string?.utf8.elementsEqual(path.utf8) == true,
+              let branch = moved?["branch"]?.string, worktree["branch"] == .string(branch),
+              let folder = session.row["workspaceDir"]?.string else { throw WorkspaceClientError.outcomeUnknown }
+        return .object(["cwd": .string(try Self.projectRoot(folder)), "project_id": .string(id), "project_root": .string(path)])
+    }
+
+    func projectRecords(_ agent: String) async throws -> [Object] {
         let response = try await call("projects.list", [:])
         return try OpenClawWorkspace.rows(response.object?["projects"]).filter {
             $0["agentId"] == nil || $0["agentId"] == .string(agent)
@@ -114,13 +274,34 @@ extension OpenClawGateway {
     private func projectTree(_ profile: String, projectID: String?) async throws -> JSON {
         let projects = try await projectRecords(workspace.agentID(profile))
         let sessions = try await inventory(profile)
-        let groups = Dictionary(grouping: sessions) { $0.row["projectId"]?.string }
+        let groups = Dictionary(grouping: sessions) { session in
+            session.row["projectId"]?.string ?? projects.first(where: {
+                $0["repoRoot"]?.string != nil && $0["repoRoot"] == session.summary["cwd"]
+            })?["id"]?.string
+        }
         var rows: [JSON] = []
         var scoped: [JSON] = []
         for record in projects {
             let id = try OpenClawWorkspace.required(record["id"])
             if let projectID, projectID != id { continue }
             let chats = groups[id] ?? []
+            let byFolder = Dictionary(grouping: chats) { $0.summary["cwd"]?.string ?? record["repoRoot"]?.string ?? "" }
+            let lanes: [JSON] = byFolder.keys.sorted().map { folder in
+                let inLane = byFolder[folder] ?? []
+                let branch = inLane.first?.row["worktree"]?.object?["branch"]?.string
+                var lane: Object = ["id": .string(folder.isEmpty ? id : folder),
+                    "isMain": .boolean(record["repoRoot"]?.string == folder), "isKanban": .boolean(false),
+                    "label": .string(branch ?? "Checkout"), "sessions": .array(inLane.prefix(5000).map {
+                        var row = $0.summary
+                        row["git_branch"] = branch.map(JSON.string)
+                        return .object(row)
+                    })]
+                if !folder.isEmpty { lane["path"] = .string(folder) }
+                return .object(lane)
+            }
+            var repository: Object = ["id": .string(id), "label": .string(try OpenClawWorkspace.required(record["displayName"])),
+                "sessionCount": .integer(chats.count), "groups": .array(lanes)]
+            repository["path"] = record["repoRoot"]
             var cost = 0.0, tokens = 0
             for chat in chats {
                 scoped.append(.string(chat.id))
@@ -133,7 +314,9 @@ extension OpenClawGateway {
             var row: Object = ["id": .string(id), "label": .string(try OpenClawWorkspace.required(record["displayName"])),
                 "isAuto": .boolean(record["source"] == .string("workspace")), "isNoProject": .boolean(false),
                 "sessionCount": .integer(chats.count), "totalTokens": .integer(tokens), "totalCostUsd": .number(cost),
-                "repos": .array([]), "previewSessions": .array([])]
+                "repos": .array([.object(repository)]),
+                "previewSessions": .array(chats.prefix(3).map { .object($0.summary) })]
+            row["lastActive"] = chats.first?.summary["last_active"]
             row["path"] = record["repoRoot"]
             rows.append(.object(row))
         }
@@ -142,5 +325,32 @@ extension OpenClawGateway {
             return .object(["project": rows[0]])
         }
         return .object(["projects": .array(rows), "scoped_session_ids": .array(scoped)])
+    }
+
+    func projectHTTP(_ request: DirectHermesHTTPRequest) async throws -> JSON {
+        if request.path == "/api/profiles/projects/tree", request.method == .get {
+            var rows: [JSON] = []
+            for bot in try await workspace.roster() {
+                let tree = try await projectTree(bot.profile, projectID: nil)
+                for var row in try OpenClawWorkspace.rows(tree.object?["projects"]) {
+                    let id = try OpenClawWorkspace.required(row["id"])
+                    row["id"] = .string("\(bot.id):\(id)")
+                    rows.append(.object(row))
+                }
+            }
+            return .object(["projects": .array(rows)])
+        }
+        if request.path == "/api/profiles/sessions/pull-requests", request.method == .post,
+           let ids = request.body?["ids"]?.array, ids.count <= 2000 {
+            var results: Object = [:]
+            for value in ids {
+                guard let id = value.string, let session = sessions[id],
+                      let pull = session.row["pullRequest"]?.object, let number = pull["number"]?.integer,
+                      number > 0, let url = pull["url"]?.string, url.hasPrefix("https://github.com/") else { continue }
+                results[id] = .object(["url": .string(url), "number": .integer(number)])
+            }
+            return .object(["pull_requests": .object(results)])
+        }
+        throw DirectHermesError.rpcRejected(code: -32601)
     }
 }

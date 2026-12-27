@@ -65,6 +65,7 @@ final class DirectHermesAgentProfileService {
     /// agent never waits for it. With an older plugin, or on any failure, the plugin's own pass links them when the
     /// app next connects, and the new agent is fine either way.
     func sharePlugins(profileID: String) {
+        guard (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw != true else { return }
         let payload: [String: BighelpJSONValue] = ["agentId": .string(profileID)]
         let workspace = workspace, owner = owner
         Task {

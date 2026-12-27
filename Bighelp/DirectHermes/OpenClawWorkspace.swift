@@ -14,7 +14,9 @@ final class OpenClawWorkspace {
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []
-    private let scope: String?
+    let scope: String?
+    var personalityLibrary: [String: Object] = [:]
+    var personalityReads: [String: (Bootstrap, Object)] = [:]
     private var directory: [Agent] = []
     private var prefs: [String: Object] = [:]
     private var ephemeralAvatars: [String: JSON] = [:]
@@ -295,18 +297,28 @@ final class OpenClawWorkspace {
         let name = try Self.required(params["name"])
         guard name.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil,
               !["all", "default"].contains(name), params["mirror_credentials"] != .boolean(true),
-              params["no_skills"] != .boolean(true), params["clone_from"] == nil else {
+              params["no_skills"] != .boolean(true), params["clone_all"] != .boolean(true) else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         guard try await !roster(refresh: true).contains(where: { $0.id == name }) else {
             throw WorkspaceClientError.conflict
         }
-        let created = try await call("agents.create", ["name": .string(name), "agentId": .string(name)])
+        let source: [Bootstrap]
+        if let profile = params["clone_from"]?.string {
+            source = try await cloneSource(profile)
+        } else { source = [] }
+        let created = try await call("agents.create", ["name": .string(name), "agentId": .string(name),
+                                                       "onboarding": .boolean(false)])
         guard created.object?["ok"] == .boolean(true), created.object?["agentId"]?.string == name else {
             throw WorkspaceClientError.outcomeUnknown
         }
         guard try await roster(refresh: true).contains(where: { $0.id == name }) else {
             throw WorkspaceClientError.outcomeUnknown
+        }
+        if !source.isEmpty {
+            guard let directory = created.object?["workspace"]?.string else { throw WorkspaceClientError.outcomeUnknown }
+            do { try await applyClone(source, destination: name, directory: directory) }
+            catch { throw WorkspaceClientError.outcomeUnknown }
         }
         try save(["description": params["description"] ?? .string("")], for: name)
         // No credentials or choice of model are copied from another agent.

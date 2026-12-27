@@ -39,11 +39,12 @@ final class DirectHermesAgentProfileCloneClient: AgentProfileCloneClient {
             throw WorkspaceClientError.conflict
         }
         let snapshot = try await service.snapshot(row: source)
+        let gateway = (service.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
         let plan = AgentProfileClonePlan(
             id: UUID(), owner: owner, sourceProfileID: sourceProfileID,
             destinationProfileID: destinationProfileID,
-            includesCredentials: true, includesMemory: true, includesHistory: false,
-            includesSkills: true, includesAvatar: snapshot.profile.avatar != nil
+            includesCredentials: !gateway, includesMemory: true, includesHistory: false,
+            includesSkills: !gateway, includesAvatar: snapshot.profile.avatar != nil
         )
         preparation = Preparation(plan: plan, source: snapshot.profile, expiresAt: now().addingTimeInterval(300))
         return plan

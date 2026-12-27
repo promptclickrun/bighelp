@@ -894,7 +894,11 @@ final class DirectHermesPromptStore {
 
     static func validatedAnswer(_ answer: String,
                                 for question: DirectHermesPrompt.Question) throws -> String {
-        if answer.isEmpty, question.gatewayInput?["allowEmpty"] == .boolean(true) { return answer }
+        if let input = question.gatewayInput, input["isSecret"] != .boolean(true),
+           answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard input["allowEmpty"] == .boolean(true) else { throw DirectHermesWorkspaceError.expiredPrompt }
+            return ""
+        }
         guard validAnswer(answer) else { throw DirectHermesWorkspaceError.expiredPrompt }
         guard question.isMultiSelect else {
             guard question.allowsCustomResponse || question.choices.contains(where: { $0.utf8.elementsEqual(answer.utf8) }) else {

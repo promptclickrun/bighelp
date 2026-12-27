@@ -24,8 +24,9 @@ enum ClarificationAnswers {
             }
             if let input = question.gatewayInput, (selections[index] ?? []).isEmpty {
                 let value = individual[index] ?? ""
-                guard (question.allowsCustomResponse && !value.isEmpty) || input["allowEmpty"] == .boolean(true) else { return nil }
-                result.append(value)
+                let answer = input["isSecret"] == .boolean(true) ? value : value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard (question.allowsCustomResponse && !answer.isEmpty) || input["allowEmpty"] == .boolean(true) else { return nil }
+                result.append(answer)
                 continue
             }
             let picked = (selections[index] ?? []).sorted().compactMap { choice in

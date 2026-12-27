@@ -331,6 +331,11 @@ extension OpenClawPromptTests {
         let shape = ClarificationAnswers.Question(choices: [], isMultiSelect: false, lockedAnswer: nil,
                                                   allowsCustomResponse: true, gatewayInput: [:])
         #expect(ClarificationAnswers.answers(for: [shape, shape], selections: [:], ownWords: "unrelated") == nil)
+        #expect(ClarificationAnswers.answers(for: [shape], selections: [:], ownWords: "", individual: [0: "  "]) == nil)
+        var privateField = shape
+        privateField.gatewayInput = ["isSecret": .boolean(true)]
+        #expect(ClarificationAnswers.answers(for: [privateField], selections: [:], ownWords: "",
+                                             individual: [0: "  example  "]) == ["  example  "])
         #expect(ClarificationAnswers.answers(for: [shape, shape], selections: [:], ownWords: "unrelated",
                                              individual: [0: "A", 1: "B"]) == ["A", "B"])
     }

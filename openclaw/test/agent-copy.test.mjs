@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copySkills, copyCredentials, visiblePrefix } from "../agent-copy.mjs";
+import { copySkills, copyCredentials, visiblePrefix, registerAgentCopy } from "../agent-copy.mjs";
 
 test("checkpoint ends inclusively, preserves user text, excludes hidden state and later turns", () => {
   const rows = [
@@ -42,4 +42,31 @@ test("workspace skills refuse links and provider stores copy only under the SDK 
   assert.deepEqual(target, source);
   target.profiles.example.provider = "other";
   await assert.rejects(copyCredentials(sdk, {}, "src", "dest", () => {}));
+});
+
+test("only an admin can clone, checkpoints are owner-only and require explicit conversation access", async () => {
+  const methods = new Map();
+  const client = { connId: "test", connect: { role: "operator" } };
+  const api = {
+    config: { gateway: { auth: { mode: "token" } }, plugins: { entries: { bighelp: { hooks: {} } } } },
+    registerGatewayMethod(name, run, policy) { methods.set(name, { run, policy }); },
+  };
+  let calls = 0;
+  const authority = { attributionProfileId: "gateway-owner", scopes: ["operator.read", "operator.write"],
+    async revalidate() {}, assertCurrent() {} };
+  const sdk = { authority: () => authority, dispatch: async () => { ++calls; return { ok: false }; } };
+  registerAgentCopy(api, sdk);
+  assert.equal(methods.get("bighelp.clone").policy.scope, "operator.admin");
+  assert.equal(methods.has("bighelp.checkpoint"), false);
+  api.config.plugins.entries.bighelp.hooks.allowConversationAccess = true;
+  registerAgentCopy(api, sdk);
+  assert.equal(methods.get("bighelp.checkpoint").policy.scope, "operator.write");
+  const request = { client, params: { source: "main" }, respond: ok => assert.equal(ok, false) };
+  await methods.get("bighelp.clone").run(request);
+  assert.equal(calls, 0);
+  await methods.get("bighelp.checkpoint").run(request);
+  assert.equal(calls, 1);
+  authority.requiredGrantPluginId = "another-plugin";
+  await methods.get("bighelp.checkpoint").run(request);
+  assert.equal(calls, 1);
 });

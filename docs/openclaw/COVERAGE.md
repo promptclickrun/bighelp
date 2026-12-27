@@ -8,8 +8,8 @@ The [Gateway adapter](../../Bighelp/DirectHermes/OpenClawGateway.swift) evaluate
 |---|---:|
 | [Native Gateway](#native-gateway) | 16 |
 | [Optional Bighelp plugin](#optional-bighelp-plugin) | 10 |
-| [Partial support](#partial-support) | 29 |
-| [Gaps](#gaps) | 33 |
+| [Partial support](#partial-support) | 35 |
+| [Gaps](#gaps) | 27 |
 
 These counts describe implementation scope. They do not measure test coverage or weight individual workflows by importance.
 
@@ -41,7 +41,7 @@ A narrower behavior, incomplete UI path or separate feature gate remains. Includ
 
 - [ ] `profilesCreate`, `profilesEdit`, `agentDefaultsEdit` — [Agent configuration](../../Bighelp/DirectHermes/OpenClawWorkspace.swift) supports restricted creation and agent file changes. Description, avatar and placement can be local to Bighelp. Check another device before assuming synchronization. [Default model writes](../../Bighelp/DirectHermes/OpenClawModels.swift) require administrative access and policy confirmation.
 - [ ] `canonicalAgentChat`, `sessionsRead`, `sessionsEdit` — [Catalog](../../Bighelp/DirectHermes/OpenClawSessions.swift) selects direct chats and uses a dedicated Bot Chat key. Check first launch, archived rows, pin, unread, rename and delete with the proper scope. Search covers titles and previews. Arbitrary hide and Bot Chat reassignment are restricted.
-- [ ] `sessionsFork` — [Branching](../../Bighelp/DirectHermes/OpenClawControls.swift) checks the visible transcript at its tip. Earlier message checkpoints remain unavailable.
+- [ ] `sessionsFork` — [Branching](../../Bighelp/DirectHermes/OpenClawControls.swift) verifies a full transcript or forks immediately before a later user entry. Check response boundaries and decline unsupported checkpoints. Earlier forks use OpenClaw dashboard keys without companion tools. A turn can still be settling after the last visible text. If the Gateway refuses to fork an active chat, wait for it to finish before retrying.
 - [ ] `slashCommands` — [Command list](../../Bighelp/DirectHermes/OpenClawGateway.swift) and [chat dispatch](../../Bighelp/DirectHermes/OpenClawChat.swift) map name and description. Verify command arguments and aliases individually. Hermes-specific commands and skill metadata can differ.
 - [ ] `schedulesRead`, `schedulesEdit`, `schedulesRun` — [Cron](../../Bighelp/DirectHermes/OpenClawSchedules.swift) binds jobs and recent runs to an agent. Check time zones and conflicting revisions. Writes and manual triggers target manageable isolated agent turns with local results. External delivery, scripts and shared-session jobs stay in OpenClaw.
 - [ ] `projectsRead` — [Project lookup](../../Bighelp/DirectHermes/OpenClawCatalog.swift) maps supported project and folder metadata. Verify a configured repository and a folder with no association.
@@ -52,19 +52,22 @@ A narrower behavior, incomplete UI path or separate feature gate remains. Includ
 - [ ] `liveVoice` — [Optional voice routes](../../openclaw/companion/host.py) require opt-in and provider credentials. Verify OpenAI or Gemini signaling on device. Codex subscription routing and transcript writes are omitted.
 - [ ] `usageRead`, `logsRead`, `memoryRead`, `mcpServersRead`, `configRead` — [Usage and model defaults](../../Bighelp/DirectHermes/OpenClawModels.swift) and [diagnostics](../../Bighelp/DirectHermes/OpenClawCatalog.swift) expose selected fields. Verify per-agent usage, the redacted host log tail, memory status, MCP names and transport. Do not assume a complete provider quota report or raw host configuration.
 - [ ] `memoryEdit` — [Core file editor](../../Bighelp/DirectHermes/OpenClawCoreFiles.swift) can conditionally write MEMORY.md with administrative permission. Check stale hashes. General memory provider administration and a standalone edit grant remain absent.
+- [ ] `projectsEdit` — [Project registration](../../Bighelp/DirectHermes/OpenClawProjects.swift) supports existing POSIX folders and rename with administrator permission. Registration is Gateway-wide. Selection is local to the agent and connection. Archive, restore and description changes remain unavailable.
+- [ ] `voiceOutput` — [Read aloud](../../Bighelp/DirectHermes/OpenClawSpeech.swift) uses the Gateway-wide voice and buffered clips from `tts.speak`. Check the socket size limit and playback with a configured voice. Per-agent voice configuration remains unavailable.
+- [ ] `agentToday`, `agentTodayDetail` — [Today](../../Bighelp/DirectHermes/OpenClawToday.swift) reads scoped helpers and recent scheduled runs. Verify parent identity and redaction. Command history, deleted jobs and older runs of a reused helper are excluded.
+- [ ] `webhooksRead`, `keysRead` — [Gateway and provider status](../../Bighelp/DirectHermes/OpenClawModels.swift) shows [incoming hook configuration](https://docs.openclaw.ai/gateway/config-hooks) and [provider sign-in status](https://docs.openclaw.ai/gateway/protocol/operator-methods) per agent. The Gateway shares one hook configuration. The view omits tokens, templates, destinations and account details. Compare two different bots and a missing or expired provider. This view cannot confirm delivery or model availability.
 
 ## Gaps
 
 No matching end-to-end capability was identified in the [Gateway manifest](../../Bighelp/DirectHermes/OpenClawGateway.swift) and [plugin routes](../../openclaw/companion/host.py). Verify unavailable states and check that unsupported mutations never report success.
 
 - [ ] `profilesClone` — Profile cloning and credential mirroring.
-- [ ] `projectsEdit`, `sessionWorkspaceEdit`, `projectChangesRead`, `projectChangesEdit` — Project mutations, workspace reassignment and the Git review and edit flow.
-- [ ] `voiceOutput`, `watchCompanion` — Host speech output and a dedicated Watch capability.
+- [ ] `sessionWorkspaceEdit`, `projectChangesRead`, `projectChangesEdit` — Workspace reassignment and the Git review and edit flow.
+- [ ] `watchCompanion` — Dedicated Watch capability.
 - [ ] `groupsRead`, `groupsCreate`, `groupsSend`, `groupsRename`, `groupsStop`, `groupsRetry`, `groupsApprove`, `groupsDisband`, `groupActivity`, `groupPersonContext` — Shared room execution, membership context, activity, recovery and approvals. The speaker hook alone cannot provide these.
 - [ ] `dashboardRead`, `dashboardEdit`, `wikiRead`, `wikiEdit`, `wikiDisconnect` — Full dashboard and wiki lifecycle. Individual data sources can still populate parts of the UI.
-- [ ] `skillsEdit`, `skillsImport`, `personalitiesRead`, `personalitiesEdit` — Skill administration, archive import and the personality catalog.
-- [ ] `webhooksRead`, `webhooksEdit`, `configEdit`, `keysRead`, `keysEdit` — Webhook management, general configuration and credential administration.
-- [ ] `agentToday`, `agentTodayDetail` — Today summaries and per-activity drilldown.
+- [ ] `skillsEdit`, `skillsImport`, `personalitiesRead`, `personalitiesEdit` — Skill administration, archive import and the personality catalog. OpenClaw’s `skills.update` switch applies to the whole Gateway. Using it for a single agent would change other agents too.
+- [ ] `webhooksEdit`, `configEdit`, `keysEdit` — Webhook management, general configuration and credential administration.
 
 ## Evidence and maintenance
 

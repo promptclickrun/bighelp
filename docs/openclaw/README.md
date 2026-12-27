@@ -1,5 +1,7 @@
 # Bighelp's Hermes boundary and OpenClaw integration map
 
+For pairing and switching computers, see the [setup and verification guide](SETUP.md).
+
 This is the source inventory for the port. It describes the **baseline** used to judge coverage, including APIs that a particular host may disable. The OpenClaw references below identify translation targets. An RPC existing upstream says nothing about whether this client implements it.
 
 Review the [OpenClaw implementation checklist](COVERAGE.md) for supported workflows, plugin requirements and remaining gaps.

@@ -321,3 +321,74 @@ test("voice is opt-in with API keys, without a Hermes credential source", real, 
   assert.equal((await p.request("core-files/write", {})).statusCode, 404);
   assert.equal((await p.request("uploads/start", {})).statusCode, 503);
 });
+
+test("Wiki roots, revisions, resumable saves and disconnect are scoped to the agent", real, async t => {
+  const { plugin, workspace } = await launch(t);
+  const folderPath = join(workspace, "wiki");
+  await mkdir(join(folderPath, "Docs"), { recursive: true });
+  const post = (op, fields = {}) => plugin.post("wiki/" + op, { agentId: "default", ...fields });
+  const reject = async (op, fields) => {
+    const reply = await plugin.request("wiki/" + op, { agentId: "default", ...fields });
+    assert.equal(reply.statusCode, 409, JSON.stringify(reply.body));
+  };
+  const root = await post("connect", { folderPath });
+  assert.equal(root.writable, true);
+  assert.equal((await post("resolve", { folderPath })).wikiId, root.wikiId);
+  assert.deepEqual((await post("roots")).roots, [root]);
+  const wikiId = root.wikiId;
+  const page = await post("list", { wikiId, path: "", query: "", limit: 100, offset: 0 });
+  assert.equal(page.entries[0].kind, "directory");
+  await reject("connect", { folderPath: workspace });
+  await reject("connect", { folderPath, agentId: "other" });
+  const file = { wikiId, path: "Docs/Test.md" };
+  const bytes = Buffer.from("# Case\n" + "Test 🧪".repeat(9000));
+  const id = { operationId: "wiki_" + randomUUID() };
+  const begin = { ...id, ...file, baseRevision: "wiki-new-v1:" + root.generation, totalBytes: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex") };
+  assert.equal((await post("save/begin", begin)).nextOffset, 0);
+  for (let offset = 0; offset < bytes.length; offset += 65536) {
+    const chunk = { ...id, offset, data: bytes.subarray(offset, offset + 65536).toString("base64") };
+    const receipt = await post("save/chunk", chunk);
+    assert.deepEqual(await post("save/chunk", chunk), receipt);
+    assert.deepEqual(await post("save/status", id), receipt);
+  }
+  const saved = await post("save/commit", id);
+  assert.equal(saved.revision, "wiki-v1:" + root.generation + ":" + begin.sha256);
+  assert.deepEqual(await post("save/commit", id), saved);
+  await reject("save/status", { ...id, agentId: "other" });
+  const request = { ...file, limit: 65536, offset: 0 };
+  const first = await post("read", request);
+  const next = await post("read", { ...request, offset: first.nextOffset, revision: first.revision });
+  assert.deepEqual(Buffer.concat([first, next].map(x => Buffer.from(x.data, "base64"))), bytes);
+  const search = await post("search", { wikiId, mode: "content", query: "case", offset: 0, limit: 100 });
+  assert.equal(search.matches[0].path, file.path);
+  await reject("read", { ...request, path: "../Test.md" });
+  await reject("read", { ...request, agentId: "other" });
+  await symlink(join(folderPath, file.path), join(folderPath, "link.md"));
+  await reject("read", { ...request, path: "link.md" });
+  await writeFile(join(folderPath, "test.png"), "image");
+  assert.equal((await post("image", { ...request, path: "test.png" })).data, Buffer.from("image").toString("base64"));
+  const edit = { operationId: randomUUID() };
+  await post("save/begin", { ...begin, ...edit, baseRevision: first.revision,
+    totalBytes: 0, sha256: createHash("sha256").digest("hex") });
+  await writeFile(join(folderPath, file.path), "Changed externally");
+  assert.equal((await post("save/commit", edit)).status, "conflict");
+  await reject("read", { ...request, revision: first.revision });
+  assert.equal((await post("disconnect", { wikiId })).disconnected, true);
+  await reject("read", request);
+  const again = await post("connect", { folderPath });
+  assert.notEqual(again.generation, root.generation);
+  assert.equal(Buffer.from((await post("read", { ...request, wikiId: again.wikiId })).data, "base64").toString(), "Changed externally");
+});
+
+test("Wiki is read-only when workspace writes are off", real, async t => {
+  const { plugin, workspace } = await launch(t, false);
+  const folderPath = join(workspace, "wiki");
+  await mkdir(folderPath);
+  const root = await plugin.post("wiki/connect", { agentId: "default", folderPath });
+  assert.equal(root.writable, false);
+  const answer = await plugin.request("wiki/save/begin", { agentId: "default", wikiId: root.wikiId,
+    operationId: randomUUID(), path: "test.md", totalBytes: 0, sha256: createHash("sha256").digest("hex"),
+    baseRevision: "wiki-new-v1:" + root.generation });
+  assert.equal(answer.statusCode, 409);
+});

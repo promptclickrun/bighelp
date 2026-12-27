@@ -139,6 +139,7 @@ class Host:
         device = self.device
         features = [
             "native-context-v1", "serving-profile-v1", "native-card-templates-v1",
+            "native-wiki-v1", "native-wiki-disconnect-v1",
             "bighelp-openclaw-cards-v1", "bighelp-openclaw-notifications-v1",
             "native-agent-board-v1", "native-agent-board-feedback-v1", "native-agent-board-answers-v1",
             "native-goal-categories-v1", "native-agent-board-goal-categories-v1",
@@ -207,6 +208,8 @@ class Host:
                 endpoint = voice if route.path.startswith("/native/voice/") else route.endpoint
                 app.router.add_api_route(PREFIX + route.path, endpoint, methods=route.methods,
                                          response_model=None, route_class_override=native_api._NativeRoute)
+        import wiki
+        wiki.mount(app, PREFIX, self)
         app.include_router(managed_notifications_api.router, prefix=PREFIX)
         self.app = app
 

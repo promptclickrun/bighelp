@@ -154,19 +154,7 @@ extension OpenClawGateway {
             return .object(["task_id": .string(nonce)])
         }
         if method == "session.steer" {
-            let selected = try await call("sessions.steerTarget", ["sessionKey": .string(session.key)])
-            guard let current = selected.object?["target"]?.object, current["sessionId"]?.string == session.id,
-                  let run = current["runId"]?.string else { return .object(["status": .string("rejected")]) }
-            var steer = target
-            steer["runId"] = .string(run)
-            steer["message"] = .string(text)
-            steer["idempotencyKey"] = .string(nonce)
-            let receipt = try await call("sessions.steerActive", steer)
-            switch receipt.object?["status"]?.string {
-            case "accepted": return .object(["status": .string("queued")])
-            case "rejected": return .object(["status": .string("rejected")])
-            default: throw DirectHermesError.disconnected(outcomeUnknown: true)
-            }
+            return try await steer(session, text: text, nonce: nonce)
         }
         var request = target
         request["expectedSessionId"] = .string(session.id)
@@ -200,10 +188,9 @@ extension OpenClawGateway {
         }
         request["message"] = .string(text)
         let busy = session.running
+        // requireIdle requires an anchored leaf and forbids queueMode. Explicit
+        // followup also protects an idle send against a concurrent interrupt.
         request["queueMode"] = .string(method == "session.redirect" ? "interrupt" : "followup")
-        if !side, !busy, method != "session.redirect", params["queued"]?.boolean != true {
-            request["requireIdle"] = .boolean(true)
-        }
         let receipt = try await call("chat.send", request)
         guard let run = receipt.object?["runId"]?.string,
               ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {

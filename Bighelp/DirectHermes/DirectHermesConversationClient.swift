@@ -21,6 +21,7 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
 
     var supportedAttachmentKinds: Set<ChatAttachment.Kind> { [.file, .image] }
     var allowsLocalAgentReassignment: Bool { false }
+    var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
     let nativeWorkspaceAuthority: WorkspaceAuthority?
     let conversationID: String
     let profile: String

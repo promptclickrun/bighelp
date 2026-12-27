@@ -113,7 +113,7 @@ extension OpenClawGateway {
     func resolve(id: String, profile: String?) async throws -> OpenClawSession {
         if sessions[id] == nil, let profile { _ = try await inventory(profile) }
         guard let session = sessions[id], profile == nil || profile == session.profile else {
-            throw DirectHermesError.rpcRejected(code: 4001, message: HermesRefusalMessage("not_found"))
+            throw DirectHermesError.rpcRejected(code: 4001, message: HermesRefusalMessage("not_found", openClaw: true))
         }
         return session
     }

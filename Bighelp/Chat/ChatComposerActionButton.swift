@@ -10,6 +10,8 @@ enum MidSessionSendPresentation {
         MidSessionChatBehavior.allCases.filter { $0 != defaultBehavior }
     }
 
+    static let openClawSteeringNote = String(localized: "Steer asks OpenClaw to adjust the live response. It may queue the message or start a new turn if the run finishes.")
+
     static func unlockProgress(elapsed: TimeInterval) -> Double {
         guard unlockHoldDuration > 0 else { return 1 }
         return min(max(elapsed / unlockHoldDuration, 0), 1)
@@ -45,6 +47,7 @@ struct AdaptiveComposerActionButton: View {
     let defaultMidSessionBehavior: MidSessionChatBehavior?
     let onMidSessionSend: (MidSessionChatBehavior) -> Void
     var allowedMidSessionBehaviors: [MidSessionChatBehavior] = [.steer, .queued, .interruptAndSend]
+    var openClawSteering = false
     /// Plain-language reason Send is unavailable (read by VoiceOver).
     var unavailableReason: String? = nil
     /// Bumped by Command-Return on a keyboard: the send choices while the
@@ -133,7 +136,7 @@ struct AdaptiveComposerActionButton: View {
         #else
         .bighelpSheet(isPresented: $isMidSessionOptionsPresented, onDismiss: midSessionOptionsClosed) {
             midSessionOptions
-                .presentationDetents([.height(optionsFromKeyboard ? 380 : 300)])
+                .presentationDetents([.height((optionsFromKeyboard ? 380 : 300) + (openClawSteering ? 62 : 0))])
                 .modifier(FittedSheetSizing())
                 .presentationDragIndicator(.visible)
         }
@@ -143,7 +146,9 @@ struct AdaptiveComposerActionButton: View {
         .accessibilityHint(accessibilityHint)
         .accessibilityActions {
             ForEach(midSessionAlternatives) { behavior in
-                Button("\(behavior.title): \(behavior.detail)") {
+                let detail = openClawSteering && behavior == .steer
+                    ? MidSessionSendPresentation.openClawSteeringNote : behavior.detail
+                Button("\(behavior.title): \(detail)") {
                     onMidSessionSend(behavior)
                 }
             }
@@ -169,6 +174,7 @@ struct AdaptiveComposerActionButton: View {
             defaultBehavior: defaultMidSessionBehavior ?? .steer,
             alternatives: midSessionAlternatives,
             fromKeyboard: optionsFromKeyboard,
+            openClawSteering: openClawSteering,
             onSelect: onMidSessionSend
         )
         .onAppear {
@@ -198,7 +204,7 @@ struct AdaptiveComposerActionButton: View {
                     onMidSessionSend(behavior)
                 } label: {
                     Text(behavior.title)
-                    Text(behavior.detail)
+                    Text(openClawSteering && behavior == .steer ? MidSessionSendPresentation.openClawSteeringNote : behavior.detail)
                 }
                 .accessibilityIdentifier("chat.send.menu.\(behavior.rawValue)")
             }
@@ -313,7 +319,9 @@ struct AdaptiveComposerActionButton: View {
         if isQueueingAttachments { return String(localized: "Queues the attachment after the current turn without interrupting it.") }
         guard !midSessionAlternatives.isEmpty else { return "" }
         let choices = midSessionAlternatives.map(\.title).formatted(.list(type: .or))
-        return String(localized: "Press and hold for 1 second to unlock \(choices).")
+        let hint = String(localized: "Press and hold for 1 second to unlock \(choices).")
+        return openClawSteering && defaultMidSessionBehavior == .steer
+            ? MidSessionSendPresentation.openClawSteeringNote + " " + hint : hint
     }
 
     private var midSessionAlternatives: [MidSessionChatBehavior] {
@@ -376,6 +384,7 @@ private struct MidSessionSendOptionsSheet: View {
     let alternatives: [MidSessionChatBehavior]
     /// From Command-Return: every choice, the usual one first, picked with 1–3 or Return.
     var fromKeyboard = false
+    var openClawSteering = false
     let onSelect: (MidSessionChatBehavior) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -399,8 +408,16 @@ private struct MidSessionSendOptionsSheet: View {
                     .foregroundStyle(theme.secondaryText)
             }
 
+            if openClawSteering && defaultBehavior == .steer && !fromKeyboard {
+                Text(MidSessionSendPresentation.openClawSteeringNote)
+                    .bighelpFont(.metadata)
+                    .foregroundStyle(theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             VStack(spacing: BighelpTokens.space8) {
                 ForEach(choices) { behavior in
+                    let detail = openClawSteering && behavior == .steer
+                        ? MidSessionSendPresentation.openClawSteeringNote : behavior.detail
                     Button {
                         dismiss()
                         onSelect(behavior)
@@ -409,7 +426,7 @@ private struct MidSessionSendOptionsSheet: View {
                             Text(behavior.title)
                                 .bighelpFont(.label)
                                 .foregroundStyle(theme.primaryText)
-                            Text(behavior.detail)
+                            Text(detail)
                                 .bighelpFont(.metadata)
                                 .foregroundStyle(theme.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -422,7 +439,7 @@ private struct MidSessionSendOptionsSheet: View {
                     .buttonStyle(.plain)
                     .bighelpSurface(.capsuleControl, isInteractive: true)
                     .accessibilityLabel(behavior.title)
-                    .accessibilityHint(behavior.detail)
+                    .accessibilityHint(detail)
                     .accessibilityIdentifier("chat.send.mid-session.\(behavior.rawValue)")
                 }
             }

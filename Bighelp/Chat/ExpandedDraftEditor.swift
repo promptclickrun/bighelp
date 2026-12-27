@@ -173,7 +173,8 @@ struct ExpandedDraftEditor: View {
                     ? model.defaultMidSessionBehavior
                     : nil,
                 onMidSessionSend: sendMidSession,
-                            allowedMidSessionBehaviors: model.allowedMidSessionBehaviors,
+                allowedMidSessionBehaviors: model.allowedMidSessionBehaviors,
+                openClawSteering: model.nativeConversationClient?.usesOpenClaw == true,
                 keyboardSendOptionsRequest: keyboardSendOptionsRequest
             )
         }

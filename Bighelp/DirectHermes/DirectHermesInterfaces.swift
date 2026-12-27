@@ -311,16 +311,19 @@ struct DirectHermesSavedConnection: Codable, Equatable, Sendable {
     }
 }
 
-/// Hermes' own words for why it refused (an RPC or plugin `error.message`), so people see
+/// The host's words for why it refused (an RPC or plugin `error.message`), so people see
 /// the real reason, like a full disk. Kept to one short line of plain text and always shown
-/// as Hermes' words. Equality ignores it: two refusals with the same code are the same.
+/// with the host's name. Equality ignores it: two refusals with the same code are the same.
 struct HermesRefusalMessage: Equatable, Sendable {
     static let none = HermesRefusalMessage(nil)
     static let maximumCharacters = 280
 
     let text: String?
 
-    init(_ raw: String?) {
+    private let openClaw: Bool
+
+    init(_ raw: String?, openClaw: Bool = false) {
+        self.openClaw = openClaw
         // Line breaks, control and invisible format characters (bidi overrides) become spaces.
         let words = (raw ?? "").split { character in
             character.isWhitespace || character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
@@ -333,8 +336,7 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     static func == (_: Self, _: Self) -> Bool { true }
 
-    /// "Hermes said: …", or nil when Hermes gave no words.
-    var sentence: String? { text.map { "Hermes said: \($0)" } }
+    var sentence: String? { text.map { (openClaw ? "OpenClaw said: " : "Hermes said: ") + $0 } }
 
     /// The refusal from either layer. Nil for any other failure.
     static func refusal(in error: any Error) -> HermesRefusalMessage? {

@@ -108,7 +108,7 @@ extension OpenClawGateway {
             guard methods.contains("bighelp.checkpoint"), canSend,
                   let entry = rows[count - 1].object?["entry_id"]?.string, !entry.isEmpty else {
                 throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
-                    "This checkpoint requires Bighelp conversation access on the OpenClaw host."))
+                    "This checkpoint requires Bighelp conversation access on the OpenClaw host.", openClaw: true))
             }
             let agent = try await workspace.agentID(session.profile)
             let copy = try await call("bighelp.checkpoint", ["source": .string(agent), "key": .string(session.key),

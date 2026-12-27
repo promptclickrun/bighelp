@@ -48,7 +48,7 @@ final class OpenClawGateway {
                     let error = row["error"]?.object
                     if error?["code"]?.string == "NOT_PAIRED" || error?["details"]?.object?["code"]?.string == "PAIRING_REQUIRED" {
                         throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
-                            "Approve this device in OpenClaw, then enter the Gateway token again"))
+                            "Approve this device in OpenClaw, then enter the Gateway token again", openClaw: true))
                     }
                     throw DirectHermesError.invalidCredentials
                 }
@@ -59,6 +59,7 @@ final class OpenClawGateway {
                 methods = Set(advertised.compactMap(\.string))
                 scopes = Set(grants.compactMap(\.string))
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
+                workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
                       methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
                     throw DirectHermesError.unsupportedAuthentication
@@ -80,7 +81,7 @@ final class OpenClawGateway {
             case "METHOD_NOT_FOUND": code = -32601
             default: code = -32000
             }
-            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string))]
+            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]
         }
         guard ready, row["type"]?.string == "event", let name = row["event"]?.string else {
             throw DirectHermesError.invalidResponse
@@ -298,7 +299,9 @@ final class OpenClawGateway {
             if methods.contains("commands.list") { supported.insert(.slashCommands) }
             if methods.contains("sessions.create") { supported.formUnion([.sessionsCreate, .canonicalAgentChat]) }
             if methods.contains("sessions.patch") { supported.formUnion([.sessionsEdit, .sessionModelEdit, .reasoningEdit]) }
-            if methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) { supported.insert(.chatSteer) }
+            if methods.contains("sessions.describe") || methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) {
+                supported.insert(.chatSteer)
+            }
             if methods.contains("chat.abort") { supported.insert(.chatStop) }
             if methods.contains("sessions.fork") { supported.insert(.sessionsFork) }
         }

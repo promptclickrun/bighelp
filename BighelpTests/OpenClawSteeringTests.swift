@@ -191,4 +191,19 @@ struct OpenClawSteeringTests {
             #expect(fixture.methods == ["sessions.steerTarget", "sessions.steerActive"])
         }
     }
+
+    @Test func rejectedGatewayRequestsNameTheConnectedRuntime() throws {
+        let gateway = try Fixture().connect()
+        let frames = try gateway.receive(.object([
+            "type": .string("res"), "id": .string("probe"), "ok": .boolean(false),
+            "error": .object(["code": .string("FORBIDDEN"), "message": .string("Write access required.")])
+        ]))
+        guard case .failure(_, let code, _, let message) = frames.first else {
+            Issue.record("Missing refusal")
+            return
+        }
+        #expect(code == 4030)
+        #expect(message.sentence == "OpenClaw said: Write access required.")
+        #expect(HermesRefusalMessage("Write access required.").sentence == "Hermes said: Write access required.")
+    }
 }

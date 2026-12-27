@@ -80,35 +80,21 @@ extension OpenClawWorkspace {
     }
 
     func plugins() async throws -> JSON {
-        let result = try await call("plugins.list", [:])
-        let entries: [JSON] = try Self.rows(result.object?["plugins"]).compactMap { row in
-            guard row["installed"] == .boolean(true), let id = row["id"]?.string, let enabled = row["enabled"]?.boolean
-            else { return nil }
-            let state = enabled ? (row["state"] == .string("error") ? "inactive" : "enabled") : "disabled"
-            var entry: Object = ["key": .string(id), "name": row["name"] ?? .string(id), "enabled": .boolean(enabled),
-                "runtime_status": .string(state), "source": row["origin"] ?? .string("OpenClaw"),
-                "description": row["description"] ?? .string(""), "can_remove": .boolean(false),
-                "can_update_git": .boolean(false), "auth_required": .boolean(false)]
-            entry["version"] = row["version"]
-            return .object(entry)
+        guard let response = try await call("plugins.list", [:]).object else {
+            throw WorkspaceClientError.invalidResponse
         }
-        return .object(["plugins": .array(entries)])
+        let installed = try OpenClawPlugins.entries(response).filter(\.installed)
+        return .object(["plugins": .array(installed.map(\.summary))])
     }
 
     func mcpServers() async throws -> JSON {
-        // Only project names and transport. URLs, command lines, env, headers and
-        // the rest of config.get (including the raw document) must stay private.
-        let result = try await call("config.get", [:])
-        guard let config = result.object?["config"]?.object else { throw WorkspaceClientError.invalidResponse }
-        let servers = config["mcp"]?.object?["servers"]?.object ?? [:]
-        let rows: [JSON] = servers.keys.sorted().compactMap { name in
-            guard let server = servers[name]?.object, !name.contains(where: \.isWhitespace) else { return nil }
-            let transport = server["transport"]?.string ?? (server["url"] != nil ? "http" :
-                (server["command"] != nil ? "stdio" : "unknown"))
-            return .object(["name": .string(name), "enabled": .boolean(server["enabled"] != .boolean(false)),
-                "transport": .string(transport), "args": .array([])])
+        guard let response = try await call("config.get", [:]).object else {
+            throw WorkspaceClientError.invalidResponse
         }
-        return .object(["servers": .array(rows)])
+        // The chat picker accepts only identifiers without whitespace.
+        // The MCP management screen can show the full set of display names.
+        let entries = try OpenClawMCP.servers(response).rows.filter { !$0.name.contains(where: \.isWhitespace) }
+        return .object(["source": .string("openclaw"), "servers": .array(entries.map(\.summary))])
     }
 
     func toolsets(_ profile: String) async throws -> JSON {

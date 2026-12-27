@@ -11,6 +11,7 @@ struct CapabilitiesManagementView: View {
     @State private var skillsModel: SkillsHubManagementModel
     private let mcpAdministration: OpenClawAdministration?
     @State private var mcpModel: MCPManagementModel
+    private let pluginAdministration: OpenClawAdministration?
     @State private var pluginModel: PluginLifecycleManagementModel
     @State private var toolsetModel: ToolsetManagementModel
 
@@ -26,6 +27,7 @@ struct CapabilitiesManagementView: View {
         _skillsModel = State(initialValue: SkillsHubManagementModel(client: dependencies.skills, keptCopies: .shared))
         mcpAdministration = (dependencies.mcp as? DirectHermesMCPClient)?.gatewayAdministration
         _mcpModel = State(initialValue: MCPManagementModel(client: dependencies.mcp))
+        pluginAdministration = (dependencies.plugins as? DirectHermesPluginLifecycleClient)?.gatewayAdministration
         _pluginModel = State(initialValue: PluginLifecycleManagementModel(client: dependencies.plugins, keptCopies: .shared))
         _toolsetModel = State(initialValue: ToolsetManagementModel(client: dependencies.toolsets))
     }
@@ -47,13 +49,18 @@ struct CapabilitiesManagementView: View {
                 SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
             case .mcp:
                 if let service = mcpAdministration {
-                    OpenClawConfigurationView(service: service, section: .servers, host: hostName)
+                    OpenClawMCPView(service: service, host: hostName)
                         .id(service.gateway.connectID)
                 } else {
                     MCPManagementView(model: mcpModel, hostName: hostName, profileName: profileName)
                 }
             case .plugins:
-                PluginLifecycleManagementView(model: pluginModel, hostName: hostName)
+                if let service = pluginAdministration {
+                    OpenClawPluginsView(service: service, host: hostName)
+                        .id(service.gateway.connectID)
+                } else {
+                    PluginLifecycleManagementView(model: pluginModel, hostName: hostName)
+                }
             case .toolsets:
                 ToolsetManagementView(model: toolsetModel, hostName: hostName, profileName: profileName)
             }

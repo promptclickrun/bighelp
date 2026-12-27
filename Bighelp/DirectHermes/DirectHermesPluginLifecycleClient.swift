@@ -24,7 +24,18 @@ final class DirectHermesPluginLifecycleClient: PluginLifecycleManagementClient {
         self.marketplace = marketplace
     }
 
+    var gatewayAdministration: OpenClawAdministration? {
+        (http as? DirectHermesClient)?.gatewayAdministration(profile: "default") { [currentOwner, owner] in
+            currentOwner() == owner
+        }
+    }
+
     func load() async throws -> PluginSnapshot {
+        // Apps & skills asks for the installed count before opening Plugins.
+        // Do not fetch the Hermes storefront on an OpenClaw computer.
+        if gatewayAdministration != nil {
+            return PluginSnapshot(installed: try await loadInstalled(), catalog: [], removedCatalogEntries: [])
+        }
         async let facts = marketplace?.plugins()
         let snapshot = try await loadCatalog()
         guard let facts = await facts, !facts.isEmpty else { return snapshot }
@@ -56,7 +67,15 @@ final class DirectHermesPluginLifecycleClient: PluginLifecycleManagementClient {
 
     /// The installed plugins alone (the hub), a small read next to the catalog.
     func loadInstalled() async throws -> [InstalledPlugin] {
-        try CapabilitiesPayload.rows(try await request(.hub)["plugins"], Self.decodeInstalled)
+        if let service = gatewayAdministration {
+            let inventory = try await service.pluginInventory()
+            return inventory.entries.filter(\.installed).map {
+                InstalledPlugin(name: $0.id, version: $0.version ?? "", summary: $0.description,
+                    source: $0.origin, runtimeStatus: $0.runtimeStatus, canRemove: false, canUpdate: false,
+                    requiresAuthentication: false, authenticationCommand: "", removedReason: nil)
+            }
+        }
+        return try CapabilitiesPayload.rows(try await request(.hub)["plugins"], Self.decodeInstalled)
     }
 
     func rescan() async throws -> PluginSnapshot {

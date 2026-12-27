@@ -1,6 +1,18 @@
 import Foundation
 import CryptoKit
 
+/// The Gateway is the sole source of carry-over options. Only copy the
+/// checkout path, commit and count, never repository URLs or credentials.
+struct OpenClawMoveCheckout: Equatable, Identifiable, Sendable {
+    let path: String
+    let commit: String
+    let unsavedFiles: Int
+    var id: String { path }
+    var fields: BighelpJSONValue {
+        .object(["path": .string(path), "commit": .string(commit), "unsavedFiles": .integer(unsavedFiles)])
+    }
+}
+
 /// A fresh snapshot per operation keeps concurrent devices and edits isolated.
 @MainActor
 final class OpenClawProjectState {
@@ -239,6 +251,43 @@ extension OpenClawGateway {
         return .object(result)
     }
 
+    func moveDestinations(stored: String, profile: String) async throws -> [String: [OpenClawMoveCheckout]] {
+        guard scopes.contains("operator.admin"), methods.isSuperset(of: [
+            "projects.moveSessionOptions", "projects.moveSession", "sessions.describe", "projects.list"
+        ]) else { return [:] }
+        let agent = try await workspace.agentID(profile)
+        let session = try await resolve(id: stored, profile: profile)
+        try await refresh(session)
+        guard !session.running, !admitting.contains(stored), session.row["projectId"] == nil else { return [:] }
+        let options = try await call("projects.moveSessionOptions", [
+            "agentId": .string(agent), "sessionKey": .string(session.key)
+        ]).object
+        guard options?["available"] == .boolean(true) else { return [:] }
+        let candidates = try OpenClawWorkspace.rows(options?["projects"])
+        let rows = try await projectRecords(agent)
+        let state = try await projectSnapshot(agent)
+        var choices: [String: [OpenClawMoveCheckout]] = [:]
+        for row in rows {
+            guard let id = row["id"]?.string, let root = row["repoRoot"]?.string, row["source"] != .string("workspace"),
+                  state.metadata(agent, id, root)["archived"] == nil else { continue }
+            let links = state.linked(agent, id: id, root: root, registry: rows)
+            let physical = state.metadata(agent, id, root)["primary"].flatMap { links[$0] } ?? id
+            guard let candidate = candidates.first(where: { $0["id"] == .string(physical) }) else { continue }
+            var seen = Set<String>()
+            let options = candidate["checkouts"]?.array ?? []
+            guard options.count <= 32 else { throw WorkspaceClientError.invalidResponse }
+            choices[id] = options.compactMap { value in
+                guard let checkout = value.object, let path = checkout["path"]?.string,
+                      (try? Self.projectRoot(path)) != nil, path.utf8.count <= 1024, seen.insert(path).inserted,
+                      let commit = checkout["commit"]?.string, [40, 64].contains(commit.count),
+                      commit.wholeMatch(of: /[0-9a-f]+/) != nil,
+                      let count = checkout["unsavedFiles"]?.integer, count >= 0 else { return nil }
+                return OpenClawMoveCheckout(path: path, commit: commit, unsavedFiles: count)
+            }
+        }
+        return choices
+    }
+
     private func moveSession(_ params: Object, agent: String, profile: String) async throws -> JSON {
         guard scopes.contains("operator.admin"),
               methods.isSuperset(of: ["projects.moveSessionOptions", "projects.moveSession", "sessions.describe"]),
@@ -256,8 +305,17 @@ extension OpenClawGateway {
         var move: Object = ["agentId": .string(agent), "sessionKey": .string(session.key)]
         let options = try await call("projects.moveSessionOptions", move).object
         guard options?["available"] == .boolean(true),
-              options?["projects"]?.array?.contains(where: { $0.object?["id"] == .string(id) }) == true else {
+              let available = options?["projects"]?.array?.first(where: { $0.object?["id"] == .string(id) })?.object else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        let checkout = params["openclaw_checkout"]?.object
+        if let choice = params["openclaw_checkout"] {
+            guard let checkout, let selected = checkout["path"]?.string,
+                  (try? Self.projectRoot(selected)) != nil, selected.utf8.count <= 1024,
+                  available["checkouts"]?.array?.contains(where: {
+                      $0 == choice && $0.object?["path"]?.string?.utf8.elementsEqual(selected.utf8) == true
+                  }) == true else { throw WorkspaceClientError.conflict }
+            move["checkout"] = .string(selected)
         }
         try await refresh(session)
         guard !session.running, !admitting.contains(stored), session.row["projectId"] == nil else {
@@ -266,6 +324,10 @@ extension OpenClawGateway {
         move["projectId"] = .string(id)
         let moved = try await call("projects.moveSession", move).object
         try await refresh(session)
+        if let checkout {
+            guard let carried = moved?["carried"]?.object, carried["commit"] == checkout["commit"],
+                  carried["unsavedFiles"] == checkout["unsavedFiles"] else { throw WorkspaceClientError.outcomeUnknown }
+        }
         guard moved?["status"] == .string("moved"), moved?["projectId"] == .string(id),
               session.row["projectId"] == .string(id), let worktree = session.row["worktree"]?.object,
               worktree["repoRoot"]?.string?.utf8.elementsEqual(path.utf8) == true,

@@ -28,6 +28,17 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private var nativePlugin: DirectHermesNativePluginClient?
     var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
     var openClawMethods: Set<String> { (rpc as? DirectHermesClient)?.openClaw?.methods ?? [] }
+    func moveDestinations(stored: String, profile: String) async throws -> [String: [OpenClawMoveCheckout]] {
+        try check(capturedOwner)
+        guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw else {
+            throw WorkspaceClientError.transportUnavailable
+        }
+        let targets = try await gateway.moveDestinations(stored: stored, profile: profile)
+        try check(capturedOwner)
+        guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+        return targets
+    }
+
     func scheduleModels(profile: String) async throws -> [String] {
         try check(capturedOwner)
         guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw,
@@ -99,7 +110,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
             switch operation {
             case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose:
-                if gateway.supportsTalk, operation != .nativeVoiceClose || gateway.talks[payload["voiceId"]?.string ?? ""] != nil {
+                if try await gateway.handlesTalk(operation.rawValue, payload, hasCompanion: nativeContext?.features.contains("native-voice-v1") == true) {
                     let result = try await gateway.talk(operation.rawValue, payload)
                     try check(expectedOwner)
                     guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
@@ -561,7 +572,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .projectsSetActive:
             return try rpc(operation, payload, allowed: ["profile", "id"], required: ["id"])
         case .sessionWorkspaceMove:
-            return try rpc(operation, payload, allowed: ["profile", "session_key", "cwd"], required: ["session_key", "cwd"])
+            var allowed: Set<String> = ["profile", "session_key", "cwd"]
+            if openClaw { allowed.insert("openclaw_checkout") }
+            return try rpc(operation, payload, allowed: allowed, required: ["session_key", "cwd"])
         case .subagentsList:
             return try rpc(operation, payload, allowed: ["session_id"], required: ["session_id"])
         case .subagentTail, .subagentInterrupt:

@@ -20,6 +20,7 @@ struct OpenClawProjectTests {
         var writes: [String] = []
         var staleRead = false
         var tree: Object?
+        var checkout = OpenClawMoveCheckout(path: "/srv/fixture", commit: String(repeating: "a", count: 40), unsavedFiles: 2)
         var publisher: Object = ["accountId": .integer(7), "login": .string("fixture"),
                                  "source": .string("system-configured")]
 
@@ -86,7 +87,8 @@ struct OpenClawProjectTests {
                     return .object(["result": .object(["requestId": .string("request"), "status": .string("published"),
                         "repository": .string("fixture/repo"), "url": .string("https://github.com/fixture/repo/pull/1")])])
                 case "projects.moveSessionOptions":
-                    return .object(["available": .boolean(true), "projects": .array([.object(["id": .string("fixture")])])])
+                    return .object(["available": .boolean(true), "projects": .array([.object([
+                        "id": .string("fixture"), "checkouts": .array([checkout.fields])])])])
                 case "projects.moveSession":
                     writes.append(method)
                     #expect(params["sessionKey"] == session["key"])
@@ -94,7 +96,12 @@ struct OpenClawProjectTests {
                     session["projectId"] = params["projectId"]
                     session["workspaceDir"] = .string("/srv/worktrees/test")
                     session["worktree"] = .object(["branch": .string("test"), "repoRoot": .string("/srv/fixture")])
-                    return .object(["status": .string("moved"), "projectId": .string("fixture"), "branch": .string("test")])
+                    var result: Object = ["status": .string("moved"), "projectId": .string("fixture"), "branch": .string("test")]
+                    if let selected = params["checkout"] {
+                        #expect(selected == .string(checkout.path))
+                        result["carried"] = .object(["commit": .string(checkout.commit), "unsavedFiles": .integer(checkout.unsavedFiles)])
+                    }
+                    return .object(result)
                 case "artifacts.list":
                     #expect(params["messageRole"] == .string("assistant"))
                     return .object(["artifacts": .array([.object(artifact)])])
@@ -214,6 +221,25 @@ struct OpenClawProjectTests {
         await #expect(throws: WorkspaceClientError.self) {
             _ = try await gateway.projectRPC("session.workspace.move", request)
         }
+        #expect(fixture.writes == ["projects.register", "projects.moveSession"])
+    }
+
+    @Test func carriesOnlyTheReviewedCheckout() async throws {
+        let fixture = Fixture()
+        let gateway = try fixture.gateway()
+        _ = try await gateway.projectRPC("projects.create", create())
+        fixture.session["projectId"] = nil
+        let options = try await gateway.moveDestinations(stored: "one", profile: "default")
+        #expect(options["fixture"] == [fixture.checkout])
+        var request: Object = ["session_key": .string("one"), "cwd": .string("/srv/fixture"),
+                               "openclaw_checkout": fixture.checkout.fields]
+        fixture.checkout = .init(path: "/srv/fixture", commit: String(repeating: "b", count: 40), unsavedFiles: 1)
+        await #expect(throws: WorkspaceClientError.self) {
+            _ = try await gateway.projectRPC("session.workspace.move", request)
+        }
+        #expect(fixture.writes == ["projects.register"])
+        request["openclaw_checkout"] = fixture.checkout.fields
+        _ = try await gateway.projectRPC("session.workspace.move", request)
         #expect(fixture.writes == ["projects.register", "projects.moveSession"])
     }
 

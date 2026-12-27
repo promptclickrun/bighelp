@@ -275,8 +275,24 @@ final class HermesWorkspaceStore {
 
     /// Move to Project…: moves one chat into a project and returns the project once Hermes
     /// confirms the chat is in it. Only the chat's own project changes here.
-    func moveSession(_ sessionID: String, agentID: String, to projectID: String) async throws -> HermesWorkspaceSummary {
-        let moved = try await client.select(id: projectID, agentID: agentID, sessionID: sessionID)
+    private func directProjectClient() throws -> DirectHermesProjectClient? {
+        if let proxy = client as? WorkspaceProjectsProxy { return try proxy.box.value() as? DirectHermesProjectClient }
+        return client as? DirectHermesProjectClient
+    }
+
+    func moveDestinations(sessionID: String, agentID: String) async throws -> [String: [OpenClawMoveCheckout]]? {
+        try await directProjectClient()?.moveDestinations(sessionID: sessionID, agentID: agentID)
+    }
+
+    func moveSession(_ sessionID: String, agentID: String, to projectID: String,
+                     checkout: OpenClawMoveCheckout? = nil) async throws -> HermesWorkspaceSummary {
+        let moved: HermesWorkspaceCatalog
+        if let checkout {
+            guard let direct = try directProjectClient() else { throw WorkspaceClientError.ownerChanged }
+            moved = try await direct.select(id: projectID, agentID: agentID, sessionID: sessionID, checkout: checkout)
+        } else {
+            moved = try await client.select(id: projectID, agentID: agentID, sessionID: sessionID)
+        }
         guard moved.sessionWorkspaceID == projectID,
               let project = moved.workspaces.first(where: { $0.id == projectID }) else {
             throw WorkspaceClientError.outcomeUnknown

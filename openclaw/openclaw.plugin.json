@@ -6,6 +6,7 @@
     "onStartup": true
   },
   "contracts": {
+    "gatewayMethodDispatch": ["authenticated-request"],
     "tools": [
       "bighelp_render_summary",
       "bighelp_render_metrics",

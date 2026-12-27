@@ -27,6 +27,12 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
     var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    func gatewayAdministration(profile: String) -> OpenClawAdministration? {
+        (rpc as? DirectHermesClient)?.gatewayAdministration(profile: profile, current: { [weak self] in
+            guard let self else { return false }
+            return self.owner == self.capturedOwner
+        })
+    }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }
@@ -68,6 +74,27 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             case .botChatCreate:
                 // The catalog will use the idempotent native session key.
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            case .personalitiesList:
+                let result = try await gateway.workspace.personalities(payload,
+                    canEdit: gateway.manifest.supportedOperations.contains(.personalitiesEdit))
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .groupActivityOpen, .groupActivityPoll, .groupActivityClose:
+                let value = try await gateway.roomRPC(operation.rawValue, payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+                return result
+            case .attachmentsResolve, .attachmentsFetch, .attachmentsRecent:
+                if let result = try await gateway.artifactRPC(operation.rawValue, payload) {
+                    try check(expectedOwner)
+                    guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                    return result
+                }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                break
             case .memoryGet, .filesList, .filesRead:
                 // Hermes exposes host roots. OpenClaw scopes these reads to one
                 // agent, including every subsequent folder and file preview.

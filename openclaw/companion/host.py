@@ -84,6 +84,8 @@ class Host:
         self.registries = {}
         self.notifiers = {}
         self._install_services()
+        from project_git import ProjectGit
+        self.project_git = ProjectGit(config.get("gitRoots", []))
         self._install_api()
 
     def _install_services(self):
@@ -158,6 +160,8 @@ class Host:
             features.extend(("native-voice-v1", "native-voice-context-v1"))
             if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
                 features.append("native-voice-gemini-v1")
+        if self.project_git.enabled:
+            features.append("bighelp-openclaw-git-v1")
         self.owner = context.NativeContext(None, None, None, self.default, tuple(features), context.RUNTIME_ID)
         # Include an explicit subset of the stock plugin. Never mount host administration,
         # process restart, sign-in, or installation routes from the Hermes dashboard.
@@ -211,6 +215,7 @@ class Host:
         import wiki
         wiki.mount(app, PREFIX, self)
         app.include_router(managed_notifications_api.router, prefix=PREFIX)
+        self.project_git.mount(app, PREFIX, self.owner)
         self.app = app
 
     def profile_of(self, home):

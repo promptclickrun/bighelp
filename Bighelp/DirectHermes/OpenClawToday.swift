@@ -11,11 +11,13 @@ extension OpenClawGateway {
         let title: String
         let helper: OpenClawSubagent?
         let scheduled: Object?
+        var command: Object?
 
         var running: Bool { state == "running" }
         var time: Double { running ? start : end ?? start }
         var item: JSON {
-            var row: Object = ["id": .string(id), "kind": .string(helper == nil ? "scheduled" : "subagent"),
+            let kind = command != nil ? "command" : helper == nil ? "scheduled" : "subagent"
+            var row: Object = ["id": .string(id), "kind": .string(kind),
                 "state": .string(state), "startedAt": .number(start / 1000), "title": .string(title)]
             row["endedAt"] = end.map { .number($0 / 1000) }
             return .object(row)
@@ -29,8 +31,11 @@ extension OpenClawGateway {
         guard detail || payload["since"]?.number != nil else { throw WorkspaceClientError.invalidRequest }
         let since = (payload["since"]?.number ?? 0) * 1000
         var activities: [Activity] = []
-        if id == nil || id?.hasPrefix("helper:") == true {
-            activities = try await helperActivities(agent: agent, profile: profile)
+        var truncated = false
+        if id == nil || id?.hasPrefix("helper:") == true || id?.hasPrefix("process:") == true {
+            let page = try await backgroundActivities(agent: agent, profile: profile, id: id)
+            activities = page.items
+            truncated = page.truncated
         }
         if id == nil || id?.hasPrefix("cron:") == true,
            methods.isSuperset(of: ["cron.list", "cron.runs"]) {
@@ -44,6 +49,7 @@ extension OpenClawGateway {
             if let helper = activity.helper {
                 result["subagent"] = try await helperDetail(helper, done: activity.state == "done")
             }
+            result["command"] = activity.command.map(JSON.object)
             result["scheduled"] = activity.scheduled.map(JSON.object)
             return result
         }
@@ -53,10 +59,11 @@ extension OpenClawGateway {
                 if $0.running != $1.running { return $0.running }
                 return $0.time == $1.time ? $0.id < $1.id : $0.time > $1.time
             }
-        return ["items": .array(items.prefix(100).map(\.item)), "truncated": .boolean(items.count > 100)]
+        return ["items": .array(items.prefix(100).map(\.item)), "truncated": .boolean(truncated || items.count > 100)]
     }
 
-    private func helperActivities(agent: String, profile: String) async throws -> [Activity] {
+    private func backgroundActivities(agent: String, profile: String, id: String?) async throws
+        -> (items: [Activity], truncated: Bool) {
         var parents: [String: OpenClawSession] = [:]
         var children: [Object] = []
         var offset = 0
@@ -69,7 +76,7 @@ extension OpenClawGateway {
             for row in rows {
                 guard let key = row["key"]?.string, let session = row["sessionId"]?.string, !session.isEmpty else { continue }
                 if key.hasPrefix(prefix), row["kind"] == .string("direct"), row["agentId"] == .string(agent),
-                   key == prefix + "bot-chat" || UUID(uuidString: String(key.dropFirst(prefix.count))) != nil {
+                   OpenClawSession.isBotChatKey(key) || UUID(uuidString: String(key.dropFirst(prefix.count))) != nil {
                     parents[key] = OpenClawSession(id: session, profile: profile, key: key, row: row)
                 } else if row["spawnedBy"]?.string?.hasPrefix(prefix) == true {
                     children.append(row)
@@ -81,7 +88,7 @@ extension OpenClawGateway {
             }
             offset = next
         } while true
-        return children.compactMap { row in
+        var activities: [Activity] = children.compactMap { row in
             guard let key = row["spawnedBy"]?.string, let parent = parents[key],
                   let helper = OpenClawSubagent(row, parent: parent),
                   let start = (row["startedAt"] ?? row["createdAt"])?.integer, start > 0 else { return nil }
@@ -98,6 +105,46 @@ extension OpenClawGateway {
                 end: state == "running" ? nil : row["endedAt"]?.number,
                 title: Self.activityText(name ?? "Subagent task"), helper: helper, scheduled: nil)
         }
+        guard methods.contains("sessions.processes.list"), id == nil || id?.hasPrefix("process:") == true else {
+            return (activities, false)
+        }
+        // OpenClaw scopes process lookups by key. Bound dashboard fan-out,
+        // then rejoin every reply to the exact physical transcript.
+        let eligible = parents.values.filter { parent in
+            guard parent.id.utf8.count <= 128, !parent.id.contains(":") else { return false }
+            return id?.hasPrefix("process:\(parent.id):") ?? true
+        }.sorted { ($0.row["updatedAt"]?.number ?? 0) > ($1.row["updatedAt"]?.number ?? 0) }
+        var truncated = eligible.count > 12
+        for parent in eligible.prefix(12) {
+            try Task.checkCancellation()
+            let fields: Object = ["key": .string(parent.key), "agentId": .string(agent)]
+            guard let page = try? await call("sessions.processes.list", fields).object,
+                  page["sessionId"] == .string(parent.id), let processes = page["processes"]?.array,
+                  processes.count <= 50 else {
+                truncated = true
+                continue
+            }
+            truncated = truncated || page["truncated"] == .boolean(true)
+            for value in processes {
+                guard let process = value.object, let start = process["startedAt"]?.integer, start > 0,
+                      let instance = process["instanceId"]?.string, !instance.isEmpty, instance.utf8.count <= 200,
+                      let name = process["name"]?.string, !name.isEmpty else { continue }
+                let state = ["running": "running", "completed": "done", "failed": "failed",
+                             "killed": "stopped"][process["status"]?.string ?? ""] ?? "unknown"
+                let label = Self.activityText(name)
+                let key = "process:\(parent.id):\(start):\(instance)"
+                var command: Object = ["command": .string(label)]
+                if id == key {
+                    command["exitCode"] = process["exitCode"]
+                    command["output"] = process["tail"]?.string.map { .string(Self.activityText($0)) }
+                    command["outputTruncated"] = process["truncated"]
+                }
+                activities.append(Activity(id: key, state: state, start: Double(start), end: process["endedAt"]?.number,
+                    title: label, helper: nil, scheduled: nil, command: command))
+            }
+        }
+        try Task.checkCancellation()
+        return (activities, truncated)
     }
 
     private func helperDetail(_ helper: OpenClawSubagent, done: Bool) async throws -> JSON {

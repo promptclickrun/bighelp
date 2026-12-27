@@ -31,6 +31,12 @@ struct OpenClawTodayTests {
                     "messages": .array([.object(["role": .string("assistant"),
                         "content": .string("Done /home/name/private.txt TOKEN=secretToken"),
                         "__openclaw": .object(["seq": .integer(1)])])])])
+            case "sessions.processes.list":
+                #expect(fields["key"] == .string(key))
+                let process: Object = ["instanceId": .string("inst"), "startedAt": .integer(time),
+                    "endedAt": .integer(time + 3000), "status": .string("completed"), "name": .string("Build"),
+                    "tail": .string("Saved /private/build"), "exitCode": .integer(0), "truncated": .boolean(true)]
+                return .object(["sessionId": .string("chat"), "processes": .array([.object(process)])])
             case "cron.list":
                 #expect(fields["agentId"] == .string("main"))
                 return .object(["jobs": .array([
@@ -48,14 +54,18 @@ struct OpenClawTodayTests {
             default: throw DirectHermesError.invalidResponse
             }
         }
-        let methods = ["agents.list", "sessions.list", "chat.history", "cron.list", "cron.runs"]
+        let methods = ["agents.list", "sessions.list", "chat.history", "cron.list", "cron.runs", "sessions.processes.list"]
         let auth: Object = ["role": .string("operator"), "scopes": .array([.string("operator.read")])]
         _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4), "auth": .object(auth),
                                 "features": .object(["methods": .array(methods.map(JSON.string))])])]))
         let list = try await gateway.today(["agentId": .string("default"), "since": .integer(time / 1000)], detail: false)
         let items = try #require(list["items"]?.array)
-        #expect(items.compactMap { $0.object?["state"]?.string } == ["running", "failed", "done"])
+        #expect(items.compactMap { $0.object?["state"]?.string } == ["running", "done", "failed", "done"])
+        let process = try await gateway.today(["agentId": .string("default"),
+            "id": .string("process:chat:\(time):inst")], detail: true)
+        #expect(process["command"]?.object?["output"] == .string("Saved [path]"))
+        #expect(process["command"]?.object?["outputTruncated"] == .boolean(true))
         let helper = try await gateway.today(["agentId": .string("default"),
             "id": .string("helper:worker:\(time)")], detail: true)
         #expect(helper["subagent"]?.object?["summary"]?.string == "Done [path] TOKEN=«redacted-secret»")

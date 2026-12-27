@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { register } from "../runtime.mjs";
+import { primaryAgent, register } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
 const agentId = "main";
@@ -391,4 +391,18 @@ test("Wiki is read-only when workspace writes are off", real, async t => {
     operationId: randomUUID(), path: "test.md", totalBytes: 0, sha256: createHash("sha256").digest("hex"),
     baseRevision: "wiki-new-v1:" + root.generation });
   assert.equal(answer.statusCode, 409);
+});
+
+test("explicit ownership selects only a listed agent and propagates unrelated errors", () => {
+  const sdk = { resolveDefaultAgentId() {
+    throw Object.assign(new Error("select"), { name: "AgentSelectionRequiredError" });
+  } };
+  const agents = ["main", "support"];
+  const config = { agents: { ownership: "explicit", defaults: { systemAgent: { agentId: "support" } } } };
+  assert.equal(primaryAgent(sdk, config, agents), "support");
+  config.agents.defaults.systemAgent.agentId = "unknown";
+  assert.equal(primaryAgent(sdk, config, agents), "main");
+  assert.throws(() => primaryAgent(sdk, {}, agents), /select/);
+  assert.throws(() => primaryAgent({ resolveDefaultAgentId() { throw new Error("other"); } }, config, agents), /other/);
+  assert.throws(() => primaryAgent(sdk, config, []), /Unsupported/);
 });

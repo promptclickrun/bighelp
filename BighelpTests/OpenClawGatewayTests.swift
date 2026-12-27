@@ -60,7 +60,7 @@ struct OpenClawGatewayTests {
         let gateway = OpenClawGateway(scope: "fixture", call: call)
         let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "chat.history",
                        "chat.send", "chat.abort", "cron.list", "cron.add", "agents.files.set",
-                       "config.get", "models.authStatus"]
+                       "config.get", "models.authStatus", "commands.list", "sessions.patch", "sessions.search"]
         let result = try gateway.receive(.object([
             "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
@@ -74,11 +74,15 @@ struct OpenClawGatewayTests {
         let reader = try gateway(scopes: ["operator.read"])
         let availability = reader.manifest.operationAvailability
         #expect(availability[.schedulesRead] == .available)
+        #expect(availability[.watchCompanion] != .available)
+        #expect(availability[.dashboardRead] == .available)
+        #expect(availability[.dashboardEdit] == .available)
         for key in [WorkspaceCapability.chatSend, .schedulesEdit, .profilesClone, .phoneTools, .agentBoard] {
             #expect(availability[key] != .available)
         }
         let common = try gateway()
         #expect(common.manifest.operationAvailability[.chatSend] == .available)
+        #expect(common.manifest.operationAvailability[.watchCompanion] == .available)
         #expect(common.manifest.operationAvailability[.schedulesEdit] != .available)
         let admin = try gateway(scopes: ["operator.admin"])
         #expect(admin.manifest.operationAvailability[.schedulesEdit] == .available)
@@ -238,5 +242,80 @@ struct OpenClawGatewayTests {
         _ = try await gateway.coreFiles("write", input)
         await #expect(throws: WorkspaceClientError.conflict) { try await gateway.coreFiles("write", input) }
         #expect(writes == 1)
+    }
+}
+
+extension OpenClawGatewayTests {
+    @Test func transcriptSearchRespectsVisibilityAndSessionReset() async throws {
+        let key = "agent:main:bighelp:one"
+        let gateway = try gateway { method, fields in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list":
+                func row(_ key: String, _ id: String) -> JSON {
+                    .object(["sessionId": .string(id), "key": .string(key),
+                             "kind": .string("direct"), "agentId": .string("main")])
+                }
+                return .object(["sessions": .array([row(key, "one"), row("agent:main:bighelp:bot-chat", "two"),
+                                                    row("agent:main:bighelp-room:abc", "three")])])
+            case "sessions.search":
+                #expect(fields["sessionKeys"] == .array([.string(key)]))
+                #expect(fields["query"] == .string("older"))
+                return .object(["results": .array([
+                    .object(["sessionKey": .string(key), "sessionId": .string("old"), "snippet": .string("wrong")]),
+                    .object(["sessionKey": .string(key), "sessionId": .string("one"), "snippet": .string("older turn")])
+                ])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let response = try await gateway.http(.init(path: "/api/sessions/search", method: .get,
+                                                   query: [.init(name: "q", value: "older")]))
+        let rows = try #require(response.object?["results"]?.array)
+        #expect(rows.count == 1)
+        #expect(rows.first?.object?["snippet"] == .string("older turn"))
+    }
+
+    @Test func archivedBotChatIsNeverReused() async throws {
+        let base = "agent:main:bighelp:bot-chat"
+        var row: Object = ["key": .string(base), "sessionId": .string("old"),
+            "agentId": .string("main"), "kind": .string("direct")]
+        let client = try gateway { method, fields in
+            switch method {
+            case "agents.list": return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list": return .object(["sessions": .array([.object(row)])])
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "sessions.patch":
+                #expect(fields["expectedSessionId"] == .string("old"))
+                row["archived"] = fields["archived"]
+                row["category"] = fields["category"]
+                return .object(["ok": .boolean(true)])
+            case "sessions.create":
+                #expect(fields["key"] == .string(base + "-1"))
+                return .object(["ok": .boolean(true), "key": .string(base + "-1"),
+                    "sessionId": .string("new"), "entry": .object(["sessionId": .string("new")])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let input: Object = ["profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)]
+        let existing = try await client.rpc("session.create", input)
+        #expect(existing.object?["session_id"] == .string("old"))
+        _ = try await client.rpc("session.archive", ["session_id": .string("old"), "archived": .boolean(true)])
+        #expect(row["category"] == .string("bighelp-retired"))
+        let fresh = try await client.rpc("session.create", input)
+        #expect(fresh.object?["session_id"] == .string("new"))
+        #expect(client.workspace.canonicalSessions["default"] == "new")
+        #expect(client.sessions["old"]?.canonical == false)
+    }
+
+    @Test func slashCatalogUsesTextAliasesAndOmitsNativeOnlyCommands() async throws {
+        let client = try gateway { method, _ in
+            #expect(method == "commands.list")
+            return .object(["commands": .array([
+                .object(["name": .string("help"), "textAliases": .array([.string("/help"), .string("/h"), .string("/H")])]),
+                .object(["name": .string("internal"), "scope": .string("native")])])])
+        }
+        let catalog = try await client.rpc("commands.catalog", [:])
+        #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h"])
     }
 }

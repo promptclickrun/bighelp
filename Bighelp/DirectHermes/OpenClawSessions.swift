@@ -28,7 +28,14 @@ final class OpenClawSession {
     }
 
     var running: Bool { acceptedRun != nil || !runs.isEmpty || row["hasActiveRun"]?.boolean == true }
-    var canonical: Bool { key.hasSuffix(":bighelp:bot-chat") }
+    static func isBotChatKey(_ key: String) -> Bool {
+        key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
+    }
+    var canonical: Bool {
+        Self.isBotChatKey(key) && row["archived"] != .boolean(true) &&
+            !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
+    }
+    var hidden: Bool { canonical || row["category"] == .string("bighelp-hidden") }
     var title: String {
         if canonical { return "Bot Chat" }
         return row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string ?? "New chat"
@@ -38,13 +45,13 @@ final class OpenClawSession {
         var result: Object = [
             "id": .string(id), "session_key": .string(id), "profile": .string(profile),
             "title": .string(title), "source": .string("bighelp"), "is_active": .boolean(running),
-            "hidden": .boolean(canonical), "pinned": row["pinned"] ?? .boolean(false),
+            "hidden": .boolean(hidden), "pinned": row["pinned"] ?? .boolean(false),
             "archived": row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
             "started_at": .number((row["createdAt"]?.number ?? updated) / 1000),
             "last_active": .number((row["lastActivityAt"]?.number ?? updated) / 1000)
         ]
         result["preview"] = row["lastMessagePreview"]
-        result["cwd"] = row["cwd"] ?? row["sessionRoot"]
+        result["cwd"] = row["workspaceDir"] ?? row["spawnedCwd"] ?? row["cwd"] ?? row["sessionRoot"]
         result["model"] = row["model"]
         result["message_count"] = row["messageCount"] ?? row["hasMessages"]?.boolean.map { .integer($0 ? 1 : 0) }
         return result
@@ -118,7 +125,24 @@ extension OpenClawGateway {
         guard let uuid = UUID(uuidString: intent) else { throw DirectHermesError.invalidResponse }
         let canonical = params["hidden"]?.boolean == true && params["title"]?.string == "Bot Chat"
         let namespace = side ? "bighelp-side" : "bighelp"
-        let key = "agent:\(agent):\(namespace):" + (canonical ? "bot-chat" : uuid.uuidString.lowercased())
+        let prefix = "agent:\(agent):\(namespace):"
+        var key = prefix + uuid.uuidString.lowercased()
+        if canonical {
+            // Use the same key on every device until the user retires that
+            // chat. Never create over a previous chat's durable transcript.
+            let chats = try await inventory(profile)
+            if let existing = chats.first(where: \.canonical) {
+                existing.attached = true
+                return existing.snapshot(omitted: true)
+            }
+            let used = Set(chats.map(\.key))
+            key = prefix + "bot-chat"
+            var index = 0
+            while used.contains(key) {
+                index += 1
+                key = prefix + "bot-chat-\(index)"
+            }
+        }
         var request: Object = ["key": .string(key), "agentId": .string(agent), "idempotencyKey": .string(intent)]
         request["displayName"] = params["title"]
         request["cwd"] = params["cwd"]
@@ -132,6 +156,9 @@ extension OpenClawGateway {
         if let parent {
             request["parentSessionKey"] = .string(parent.key)
             request["fork"] = .boolean(true)
+            // The controller may be finishing cleanup after sending the final
+            // text. The branch path verifies the copied prefix before use.
+            if !side { request["forkFrom"] = .string("last-completed") }
         }
         guard let created = try await call("sessions.create", request).object,
               created["ok"]?.boolean == true, created["key"]?.string == key,
@@ -164,6 +191,7 @@ extension OpenClawGateway {
                 guard let row = entry.object, row["agentId"]?.string == agent,
                       let key = row["key"]?.string, key.hasPrefix("agent:\(agent):"),
                       !key.hasPrefix("agent:\(agent):bighelp-side:"),
+                      !key.hasPrefix("agent:\(agent):bighelp-room:"),
                       row["kind"]?.string == "direct", row["isBackground"]?.boolean != true,
                       row["isDock"]?.boolean != true, row["sessionId"]?.string != nil,
                       key.hasPrefix("agent:\(agent):bighelp:") || row["createdVia"]?.string == "operator"
@@ -193,7 +221,7 @@ extension OpenClawGateway {
             list = try await inventory(profile)
         }
         if method == "session.most_recent" {
-            return .object(["session_id": list.first.map { .string($0.id) } ?? .null])
+            return .object(["session_id": list.first(where: { !$0.hidden && $0.row["archived"] != .boolean(true) }).map { .string($0.id) } ?? .null])
         }
         if method == "session.active_list" {
             let rows = list.map { session -> JSON in
@@ -210,7 +238,7 @@ extension OpenClawGateway {
         }
         let title = params["title"]?.string
         let matches = list.filter {
-            (!$0.canonical || params["include_hidden"]?.boolean == true) &&
+            (!$0.hidden || params["include_hidden"]?.boolean == true) &&
                 (title == nil || (title == "Bot Chat" ? $0.canonical : $0.title == title))
         }
         return .object(["sessions": .array(matches.dropFirst(max(0, params["offset"]?.integer ?? 0))
@@ -231,8 +259,21 @@ extension OpenClawGateway {
             if session.canonical { workspace.canonicalSessions[session.profile] = nil }
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
         }
-        if let hidden = fields["hidden"]?.boolean, hidden != session.canonical {
-            throw DirectHermesError.rpcRejected(code: -32601)
+        if fields["hidden"] != nil || fields["archived"] != nil {
+            try await refresh(session)
+            let requested = fields["hidden"]?.boolean
+            let restoring = fields["archived"] == .boolean(false)
+            let retiring = session.canonical && (requested == false || fields["archived"] == .boolean(true))
+            let retiredKey = OpenClawSession.isBotChatKey(session.key) && (!session.canonical || retiring)
+            let hide = requested == true && !session.canonical && !retiredKey
+            if retiring || (requested != nil && requested != session.hidden) || (restoring && retiredKey) {
+                // Preserve categories managed by other clients.
+                if let category = session.row["category"]?.string,
+                   !["bighelp-hidden", "bighelp-retired"].contains(category) {
+                    throw DirectHermesError.rpcRejected(code: 4090)
+                }
+                patch["category"] = hide ? .string("bighelp-hidden") : retiredKey ? .string("bighelp-retired") : .null
+            }
         }
         if let title = fields["title"]?.string, title != session.title {
             guard !session.canonical else { throw DirectHermesError.rpcRejected(code: 4030) }
@@ -243,12 +284,58 @@ extension OpenClawGateway {
             let reply = try await call("sessions.patch", patch)
             guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             try await refresh(session)
+            for field in ["category", "pinned", "unread", "archived"] {
+                if let expected = patch[field], (session.row[field] ?? .null) != expected {
+                    throw DirectHermesError.rpcRejected(code: 4090)
+                }
+            }
+            if !session.canonical && workspace.canonicalSessions[session.profile] == id {
+                workspace.canonicalSessions[session.profile] = nil
+            }
         }
         var result = session.summary
         result["ok"] = .boolean(true)
         result["session_id"] = .string(id)
         result["pending"] = .boolean(false)
         return .object(result)
+    }
+
+    private func search(_ candidates: [OpenClawSession], profile: String, query: String, limit: Int) async throws -> JSON {
+        guard !query.isEmpty, query.utf8.count <= 4096 else { throw WorkspaceClientError.invalidRequest }
+        var snippets: [String: String] = [:]
+        if methods.contains("sessions.search"), !candidates.isEmpty {
+            let agent = try await workspace.agentID(profile)
+            for start in stride(from: 0, to: candidates.count, by: 200) {
+                let batch = candidates.dropFirst(start).prefix(200)
+                let keys = Dictionary(uniqueKeysWithValues: batch.map { ($0.key, $0.id) })
+                let response = try await call("sessions.search", [
+                    "agentId": .string(agent), "query": .string(query), "limit": .integer(limit),
+                    "sessionKeys": .array(batch.map { .string($0.key) })
+                ])
+                guard let hits = response.object?["results"]?.array, hits.count <= limit else {
+                    throw DirectHermesError.invalidResponse
+                }
+                // A key may have been reset between inventory and the search.
+                for hit in hits {
+                    guard let fields = hit.object, let key = fields["sessionKey"]?.string,
+                          let id = fields["sessionId"]?.string, keys[key] == id, keyIndex[key] == id,
+                          snippets[id] == nil, let snippet = fields["snippet"]?.string else { continue }
+                    snippets[id] = String(snippet.prefix(2000))
+                }
+                if snippets.count >= limit { break }
+            }
+        }
+        var results: [JSON] = []
+        for session in candidates {
+            guard let current = sessions[session.id], session === current, !current.hidden,
+                  snippets[session.id] != nil || session.title.localizedCaseInsensitiveContains(query) ||
+                    session.row["lastMessagePreview"]?.string?.localizedCaseInsensitiveContains(query) == true else { continue }
+            var row = session.summary
+            row["snippet"] = snippets[session.id].map(JSON.string) ?? row["preview"]
+            results.append(.object(row))
+            if results.count == limit { break }
+        }
+        return .object(["results": .array(results)])
     }
 
     func catalog(_ request: DirectHermesHTTPRequest) async throws -> JSON {
@@ -260,7 +347,7 @@ extension OpenClawGateway {
         let limit = max(1, min(500, Int(q["limit"]?.string ?? "") ?? 100))
         if request.method == .get, parts.count == 2 || parts.last == "search" {
             let rows = try await inventory(profile).filter { session in
-                if session.canonical { return false }
+                if session.hidden { return false }
                 let archived = session.row["archived"]?.boolean == true
                 switch q["archived"]?.string {
                 case "include": break
@@ -268,17 +355,15 @@ extension OpenClawGateway {
                 default: if archived { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
-                if let search = q["q"]?.string {
-                    return session.title.localizedCaseInsensitiveContains(search) ||
-                        session.row["lastMessagePreview"]?.string?.localizedCaseInsensitiveContains(search) == true
-                }
                 return true
             }.sorted { lhs, rhs in
                 let date = q["order"]?.string == "created" ? "createdAt" : "updatedAt"
                 return (lhs.row[date]?.number ?? 0) > (rhs.row[date]?.number ?? 0)
             }
+            if parts.last == "search" {
+                return try await search(rows, profile: profile, query: q["q"]?.string ?? "", limit: min(limit, 100))
+            }
             let page = rows.dropFirst(offset).prefix(limit).map { JSON.object($0.summary) }
-            if parts.last == "search" { return .object(["results": .array(page)]) }
             return .object(["sessions": .array(page), "total": .integer(rows.count),
                             "offset": .integer(offset), "limit": .integer(limit)])
         }

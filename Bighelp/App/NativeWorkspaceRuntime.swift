@@ -878,6 +878,10 @@ final class NativeWorkspaceRuntime {
                     supported.formUnion([.cards, .forms, .cloudNotifications])
                 }
                 if context.features.contains("native-device-tools-v1") { supported.insert(.phoneTools) }
+                if context.features.contains("bighelp-openclaw-git-v1"),
+                   directStore.nativeClient?.openClaw?.scopes.contains("operator.admin") == true {
+                    supported.formUnion([.projectChangesRead, .projectChangesEdit])
+                }
                 if context.features.contains("native-project-git-read-v1") { supported.insert(.projectChangesRead) }
                 if context.features.contains("native-agent-board-v1") { supported.insert(.agentBoard) }
                 if context.features.contains("native-agent-board-feedback-v1") { supported.insert(.agentBoardFeedback) }
@@ -892,7 +896,11 @@ final class NativeWorkspaceRuntime {
                     supported.insert(.skillsImport)
                 }
             }
-            configureRoomActivity(workspace: workspace, owner: owner, features: workspace.nativeContext?.features ?? [])
+            var roomFeatures = workspace.nativeContext?.features ?? []
+            if directStore.savedConnection?.isOpenClaw == true, supported.contains(.groupActivity) {
+                roomFeatures.formUnion(["native-room-activity-v1", "native-room-typing-v1"])
+            }
+            configureRoomActivity(workspace: workspace, owner: owner, features: roomFeatures)
             // While "Share usage and diagnostics" is off, this computer is told to stop its own reports too.
             let telemetryHost = WorkspaceTelemetryHostEndpoint(
                 workspace: workspace, owner: owner, features: { [weak workspace] in workspace?.nativeContext?.features ?? [] })
@@ -909,7 +917,7 @@ final class NativeWorkspaceRuntime {
             let usesOpenClaw = directStore.savedConnection?.isOpenClaw == true
             if !usesOpenClaw { supported.formUnion(DirectHermesReleaseContract.profileOperations) }
             try publishCapabilities()
-            connections.cloneClient = usesOpenClaw ? nil : DirectHermesAgentProfileCloneClient(
+            connections.cloneClient = usesOpenClaw && !supported.contains(.profilesClone) ? nil : DirectHermesAgentProfileCloneClient(
                 workspace: workspace, owner: owner, currentOwner: { [weak connections] in connections?.owner }
             )
             connections.openCanonicalSession = { [weak self] profile, expectedOwner in
@@ -949,7 +957,7 @@ final class NativeWorkspaceRuntime {
             }
             await roomCatalog
             try require(owner, request: request)
-            if rooms.nativeExecutionAvailable {
+            if !usesOpenClaw && rooms.nativeExecutionAvailable {
                 supported.formUnion([.groupsRead, .groupsCreate, .groupsSend, .groupsRename, .groupsStop,
                                      .groupsRetry, .groupsApprove, .groupsDisband])
             }

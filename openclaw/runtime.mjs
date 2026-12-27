@@ -6,7 +6,7 @@ const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", impor
 const prefix = "/api/plugins/loopdy";
 const profileName = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const sessionId = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
-const chatName = /^(?:bot-chat|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
+const chatName = /^(?:bot-chat(?:-[1-9][0-9]{0,5})?|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i;
 const headers = new Set(["content-type", "accept-language", "if-match", "x-loopdy-request-id",
   "x-bighelp-features", "x-loopdy-upload-id", "x-loopdy-upload-offset", "x-loopdy-chunk-sha256"]);
 
@@ -53,16 +53,32 @@ async function currentSession(api, runtime, ctx) {
   return eligible(entry, ctx.sessionId);
 }
 
+// Match agents.list when explicit ownership has no ambient default. This
+// compatibility ID only maps the already verified agent to Bighelp's default
+// profile. Every chat and tool still supplies its own agent and session.
+export function primaryAgent(sdk, config, agents) {
+  let primary;
+  try {
+    primary = sdk.resolveDefaultAgentId(config);
+  } catch (error) {
+    if (config.agents?.ownership !== "explicit" || error.name !== "AgentSelectionRequiredError") throw error;
+    const system = config.agents.defaults?.systemAgent?.agentId?.trim().toLowerCase();
+    primary = agents.includes(system) ? system : agents[0];
+  }
+  if (!agents.includes(primary) || !profileName.test(primary)) throw new Error("Unsupported primary Bighelp agent.");
+  return primary;
+}
+
 function start(api, sdk, { stateDir, config }) {
   const options = api.pluginConfig;
   if (!options?.companionPath || config.gateway?.auth?.mode !== "token") {
     throw new Error("Configure a Bighelp companion and a personal token Gateway.");
   }
-  const primary = sdk.resolveDefaultAgentId(config);
-  if (!profileName.test(primary)) throw new Error("Unsupported primary Bighelp agent.");
+  const agents = sdk.listAgentIds(config);
+  const primary = primaryAgent(sdk, config, agents);
   const profiles = new Map();
   const paths = Object.create(null);
-  for (const agentId of sdk.listAgentIds(config)) {
+  for (const agentId of agents) {
     // Swift escapes these reserved names with "oc.". The native profile
     // contract cannot represent dots. Do not alias them to another agent.
     if (agentId !== primary && (agentId === "default" || agentId === "all")) continue;
@@ -76,7 +92,7 @@ function start(api, sdk, { stateDir, config }) {
   const worker = new Companion(options, join(stateDir, "bighelp", primary));
   const runtime = { worker, profiles, config, tools: [] };
   runtime.ready = worker.call({ op: "init", profiles: paths, defaultProfile: "default",
-    allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
+    gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
         manifest.contracts.tools.some(name => !names.has(name))) {

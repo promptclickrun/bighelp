@@ -13,6 +13,10 @@ final class OpenClawGateway {
     private(set) var scopes = Set<String>()
     private var ready = false
     private var eventSequence: Int?
+    let roomActivity = OpenClawRoomActivity()
+    let projectState = OpenClawProjectState()
+    let artifactState = OpenClawProjectArtifacts()
+    var downloadArtifact: ((String, Int) async throws -> Data)?
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
@@ -29,6 +33,7 @@ final class OpenClawGateway {
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
         workspace = OpenClawWorkspace(scope: scope, call: call)
         self.call = call
+        projectState.scope = scope
     }
 
     func receive(_ frame: JSON) throws -> [Wire] {
@@ -86,6 +91,7 @@ final class OpenClawGateway {
             eventSequence = seq
         }
         let payload = row["payload"]?.object ?? [:]
+        roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         return prompts.receive(name, payload: payload) { key in
@@ -95,6 +101,12 @@ final class OpenClawGateway {
     }
 
     func rpc(_ method: String, _ params: Object) async throws -> JSON {
+        if method == "profiles.create" {
+            guard scopes.contains("operator.admin"), methods.contains("agents.create") else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+        }
+        if method.hasPrefix("groups.") { return try await roomRPC(method, params) }
         switch method {
         case "client.capabilities": return .object(["accepted": .boolean(true)])
         case "gateway.capabilities": return .object(["per_session_exclusive_submit": .boolean(canSend)])
@@ -107,7 +119,8 @@ final class OpenClawGateway {
             guard let session = sessions[id], session.attached else { throw DirectHermesError.rpcRejected(code: 4001) }
             return session.replay(params, epoch: connectID, openRequests: prompts.openRequests(id))
         case "projects.list", "projects.create", "projects.update", "projects.set_active",
-             "projects.tree", "projects.project_sessions":
+             "projects.archive", "projects.delete", "projects.get", "projects.for_cwd", "session.workspace.move",
+             "projects.tree", "projects.project_sessions", "projects.add_folder", "projects.remove_folder", "projects.set_primary":
             return try await projectRPC(method, params)
         case "session.create": return try await create(params)
         case "session.list", "session.active_list", "session.most_recent": return try await list(method, params)
@@ -129,9 +142,20 @@ final class OpenClawGateway {
             return .object(["profiles": .array(rows)])
         case "commands.catalog":
             let response = try await call("commands.list", [:])
-            let items = (response.object?["commands"]?.array ?? []).prefix(2048).compactMap { value -> JSON? in
-                guard let name = value.object?["name"]?.string else { return nil }
-                return .array([.string("/" + name), value.object?["description"] ?? .string("")])
+            guard let commands = response.object?["commands"]?.array else { throw DirectHermesError.invalidResponse }
+            var items: [JSON] = []
+            var seen = Set<String>()
+            for value in commands.prefix(2048) {
+                guard let command = value.object, command["scope"] != .string("native"),
+                      let name = command["name"]?.string else { continue }
+                let aliases = command["textAliases"]?.array?.compactMap(\.string) ?? ["/" + name]
+                for alias in aliases.prefix(32) where items.count < 2048 {
+                    guard alias.hasPrefix("/"), (2...128).contains(alias.utf8.count),
+                          !alias.contains(where: { $0.isWhitespace || $0.isNewline }),
+                          seen.insert(alias.lowercased()).inserted else { continue }
+                    let detail = command["description"]?.string ?? ""
+                    items.append(.array([.string(alias), .string(String(detail.prefix(512)))]))
+                }
             }
             return .object(["pairs": .array(items)])
         default: break
@@ -198,6 +222,9 @@ final class OpenClawGateway {
     }
 
     func http(_ request: DirectHermesHTTPRequest) async throws -> JSON {
+        if request.path == "/api/profiles/projects/tree" || request.path == "/api/profiles/sessions/pull-requests" {
+            return try await projectHTTP(request)
+        }
         if request.path == "/api/env", request.method == .get, methods.contains("models.authStatus") {
             guard request.query.count == 1, let item = request.query.first, item.name == "profile",
                   let profile = item.value else { throw WorkspaceClientError.invalidRequest }
@@ -262,7 +289,29 @@ final class OpenClawGateway {
         if methods.contains("question.resolve"), admin || scopes.contains("operator.questions") {
             supported.formUnion([.clarificationRespond, .batchClarification])
         }
+        // The dashboard is projected from the same scoped catalog and prompt
+        // store as Hermes. Dismissals belong to this device, not the server.
+        supported.formUnion([.dashboardRead, .dashboardEdit])
+        if methods.contains("agents.files.get") {
+            supported.insert(.personalitiesRead)
+            if admin && methods.contains("agents.files.set") {
+                supported.formUnion([.personalitiesEdit, .memoryEdit])
+                if methods.contains("agents.create") { supported.insert(.profilesClone) }
+            }
+        }
+        if canSend, methods.isSuperset(of: ["sessions.create", "sessions.describe", "chat.history"]) {
+            supported.insert(.watchCompanion)
+        }
+        supported.formUnion(roomCapabilities)
+        if methods.isSuperset(of: ["sessions.diff", "sessions.describe"]) { supported.insert(.projectChangesRead) }
+        if methods.isSuperset(of: ["artifacts.list", "artifacts.download", "sessions.describe"]) {
+            supported.formUnion([.attachmentsDownload, .generatedMedia])
+        }
         if admin {
+            supported.formUnion(administrationCapabilities)
+            if methods.isSuperset(of: ["projects.moveSession", "projects.moveSessionOptions", "sessions.describe", "projects.list"]) {
+                supported.insert(.sessionWorkspaceEdit)
+            }
             if methods.isSuperset(of: ["projects.list", "projects.register", "projects.rename"]) {
                 supported.insert(.projectsEdit)
             }

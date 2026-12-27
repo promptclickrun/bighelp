@@ -12,6 +12,7 @@ final class OpenClawWorkspace {
 
     let call: Call
     var sharedAvailable = false
+    var canRenameAgents = false
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []
@@ -20,6 +21,7 @@ final class OpenClawWorkspace {
     var personalityReads: [String: (Bootstrap, Object)] = [:]
     private var directory: [Agent] = []
     private var prefs: [String: Object] = [:]
+    private var savingDisplay = Set<String>()
     private var ephemeralAvatars: [String: JSON] = [:]
 
     init(scope: String? = nil, call: @escaping Call) {
@@ -192,9 +194,12 @@ final class OpenClawWorkspace {
     private func summary(_ agent: Agent, skillCount: Int? = nil) async throws -> JSON {
         let shared = try await sharedRead(agent.id, "display")
         let settings = shared?.value ?? preferences(agent.id)
+        let alias = settings["metadata"]?.object?["title"]?.string
+        let displayName = [alias, agent.row["name"]?.string, agent.row["identity"]?.object?["name"]?.string]
+            .compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? agent.id
         var row: Object = [
             "name": .string(agent.profile), "is_default": .boolean(agent.profile == "default"),
-            "display_name": agent.row["name"] ?? agent.row["identity"]?.object?["name"] ?? .string(agent.id),
+            "display_name": .string(displayName),
             "description": settings["description"] ?? agent.row["description"] ?? .string(""),
             "ui_meta": .object(["hermes-bots": settings["metadata"] ?? .object([:])]),
             "ui_meta_revisions": .object(["hermes-bots": settings["revision"] ?? .integer(0)]),
@@ -277,6 +282,11 @@ final class OpenClawWorkspace {
             try await writeSoul(row.id, content: content)
             applied["soul"] = .boolean(true)
         }
+        guard params["description"] != nil || params["ui_meta"] != nil else {
+            return .object(["ok": .boolean(true), "name": .string(row.profile), "applied": .object(applied)])
+        }
+        guard savingDisplay.insert(row.id).inserted else { throw WorkspaceClientError.conflict }
+        defer { savingDisplay.remove(row.id) }
         let shared = try await sharedRead(row.id, "display")
         var settings = shared?.value ?? preferences(row.id)
         if let description = params["description"]?.string {
@@ -290,10 +300,26 @@ final class OpenClawWorkspace {
                 return .object(["applied": .object(["ui_meta": .boolean(false),
                     "ui_meta_conflicts": .array([.string("hermes-bots")])])])
             }
-            guard meta.object != nil, try JSONEncoder().encode(meta).count <= 65536 else {
+            guard var namespace = meta.object, try JSONEncoder().encode(meta).count <= 65536 else {
                 throw WorkspaceClientError.invalidRequest
             }
-            settings["metadata"] = meta
+            // Only a configured agent has a name in agents.list. OpenClaw rejects
+            // agents.update for the implicit default. Keep its scoped display alias,
+            // as we also do for operators without permission to rename agents.
+            if canRenameAgents, let previous = row.row["name"]?.string, !previous.isEmpty,
+               let title = namespace["title"]?.string, title != settings["metadata"]?.object?["title"]?.string {
+                guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 800,
+                      title.rangeOfCharacter(from: .newlines) == nil else { throw WorkspaceClientError.invalidRequest }
+                if title != previous {
+                    let result = try await call("agents.update", ["agentId": .string(row.id), "name": .string(title)])
+                    guard result.object?["ok"] == .boolean(true), result.object?["agentId"] == .string(row.id),
+                          let updated = try await roster(refresh: true).first(where: { $0.id == row.id }),
+                          updated.row["name"] == .string(title) else { throw WorkspaceClientError.outcomeUnknown }
+                }
+                // A local copy would hide subsequent renames made on the Gateway.
+                namespace.removeValue(forKey: "title")
+            }
+            settings["metadata"] = .object(namespace)
             settings["revision"] = .integer(revision + 1)
             applied["ui_meta"] = .boolean(true)
         }
@@ -397,8 +423,12 @@ final class OpenClawWorkspace {
         let id = try await agentID(profile)
         switch request.method {
         case .get:
-            guard let file = try await soul(id)["file"]?.object else { throw WorkspaceClientError.invalidResponse }
-            return .object(["content": file["content"] ?? .string(""), "exists": .boolean(file["missing"] == .boolean(false))])
+            do {
+                guard let file = try await soul(id)["file"]?.object else { throw WorkspaceClientError.invalidResponse }
+                return .object(["content": file["content"] ?? .string(""), "exists": .boolean(file["missing"] == .boolean(false))])
+            } catch DirectHermesError.rpcRejected(let code, _) where code == 4030 || code == -32601 {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
         case .put:
             guard let content = request.body?["content"]?.string else { throw WorkspaceClientError.invalidRequest }
             try await writeSoul(id, content: content)

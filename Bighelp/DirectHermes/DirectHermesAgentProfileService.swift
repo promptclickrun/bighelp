@@ -21,6 +21,8 @@ struct DirectHermesAgentProfileRow: Equatable, Sendable {
 struct DirectHermesAgentProfileSnapshot: Equatable, Sendable {
     let row: DirectHermesAgentProfileRow
     let profile: AgentProfile
+    /// A missing SOUL.md can be created. A file we couldn't read must never be overwritten.
+    let instructionsAvailable: Bool
 }
 
 @MainActor
@@ -104,17 +106,33 @@ final class DirectHermesAgentProfileService {
     }
 
     func snapshot(row: DirectHermesAgentProfileRow) async throws -> DirectHermesAgentProfileSnapshot {
-        async let soul = readSoul(profileID: row.id)
+        async let soul = snapshotInstructions(profileID: row.id)
         let avatar = row.hasAvatar ? try await readAvatar(profileID: row.id) : nil
+        let instructions = try await soul
         return DirectHermesAgentProfileSnapshot(
             row: row,
             profile: AgentProfile(
                 id: row.id, name: row.name, role: row.role, summary: row.summary,
-                instructions: try await soul, avatar: avatar, isDefault: row.isDefault,
+                instructions: instructions ?? "", avatar: avatar, isDefault: row.isDefault,
                 look: AgentAvatarLook(namespace: row.namespace),
                 placement: AgentListPlacement(namespace: row.namespace)
-            )
+            ),
+            instructionsAvailable: instructions != nil
         )
+    }
+
+    private func snapshotInstructions(profileID: String) async throws -> String? {
+        guard let direct = workspace as? DirectHermesWorkspaceClient, direct.usesOpenClaw else {
+            return try await readSoul(profileID: profileID)
+        }
+        try requireOwner()
+        guard direct.openClawMethods.contains("agents.files.get") else { return nil }
+        do {
+            return try await readSoul(profileID: profileID)
+        } catch WorkspaceClientError.unavailable(.unsupportedOperation) {
+            // An OpenClaw operator can edit display metadata without file access.
+            return nil
+        }
     }
 
     func readSoul(profileID: String) async throws -> String {
@@ -242,10 +260,10 @@ final class DirectHermesAgentProfileService {
         return value
     }
 
-    static func validatedDraft(_ draft: AgentDraft) throws -> AgentDraft {
+    static func validatedDraft(_ draft: AgentDraft, preserving baseline: AgentProfile? = nil) throws -> AgentDraft {
         var result = draft
-        result.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        result.role = draft.role.trimmingCharacters(in: .whitespacesAndNewlines)
+        if draft.name != baseline?.name { result.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if draft.role != baseline?.role { result.role = draft.role.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !result.name.isEmpty, !(draft.removesAvatar && draft.avatar != nil) else {
             throw WorkspaceClientError.invalidRequest
         }

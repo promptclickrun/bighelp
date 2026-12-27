@@ -158,9 +158,9 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
     func update(id: String, draft: AgentDraft) async throws -> AgentProfile {
         _ = try DirectHermesAgentProfileService.profileIdentifier(id)
         readCache.clear()
-        let draft = try DirectHermesAgentProfileService.validatedDraft(draft)
         guard !isMutating else { throw WorkspaceClientError.invalidRequest }
         guard let baseline = baselines[id] else { throw WorkspaceClientError.conflict }
+        let draft = try DirectHermesAgentProfileService.validatedDraft(draft, preserving: baseline.profile)
         isMutating = true
         defer { isMutating = false }
         return try await apply(draft, baseline: baseline)
@@ -183,6 +183,9 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
         }
         if pending.contains(.instructions), (service.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true {
             // Preflight administrative file permission before saving any local fields.
+            guard baseline.instructionsAvailable, current.instructionsAvailable else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
             try service.requireCapability(.personalitiesEdit, profileID: id)
         }
         let metadataFields = pending.intersection([.name, .role, .summary])

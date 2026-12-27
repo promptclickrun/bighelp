@@ -63,6 +63,85 @@ struct OpenClawWorkspaceTests {
         #expect(agents?[0].object?["ui_meta_revisions"]?.object?["hermes-bots"] == .integer(0))
     }
 
+    @Test func implicitAgentEditsSurviveReconnectWithoutPluginOrConfigurationChanges() async throws {
+        let scope = UUID().uuidString
+        let key = "bighelp.openclaw.display." + Data(scope.utf8).base64EncodedString() + ".studio"
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let call: OpenClawWorkspace.Call = { method, _ in
+            #expect(method == "agents.list")
+            return directory
+        }
+        let first = OpenClawWorkspace(scope: scope, call: call)
+        first.canRenameAgents = true
+        let change: Object = ["name": .string("default"), "description": .string("Planner"),
+            "ui_meta": .object(["hermes-bots": .object(["title": .string("Sky"), "description": .string("")])]),
+            "ui_meta_expected_revisions": .object(["hermes-bots": .integer(0)])]
+        let result = try await first.rpc("profiles.configure", change)
+        #expect(result?.object?["applied"]?.object?["description"] == .boolean(true))
+        let next = OpenClawWorkspace(scope: scope, call: call)
+        let row = try await next.rpc("profiles.list", [:])?.object?["profiles"]?.array?[1].object
+        #expect(row?["display_name"] == .string("Sky"))
+        #expect(row?["description"] == .string("Planner"))
+        #expect(row?["ui_meta"]?.object?["hermes-bots"]?.object?["description"] == .string(""))
+        let other = OpenClawWorkspace(scope: UUID().uuidString, call: call)
+        let isolated = try await other.rpc("profiles.list", [:])?.object?["profiles"]?.array?[1].object
+        #expect(isolated?["display_name"] == .string("studio"))
+        #expect(isolated?["description"] == .string(""))
+    }
+
+    @Test func administratorRenamesOnlySelectedAgentAndReadsBackTheGatewayName() async throws {
+        var name = "Other"
+        var updates = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" {
+                return .object(["defaultId": .string("main"), "agents": .array([
+                    .object(["id": .string("main"), "name": .string(name)]),
+                    .object(["id": .string("default"), "name": .string("Different agent")])
+                ])])
+            }
+            #expect(method == "agents.update")
+            #expect(params == ["agentId": .string("main"), "name": .string("Editor")])
+            updates += 1
+            name = "Editor"
+            return .object(["ok": .boolean(true), "agentId": .string("main")])
+        }
+        workspace.canRenameAgents = true
+        let change: Object = ["name": .string("default"),
+            "ui_meta": .object(["hermes-bots": .object(["title": .string("Editor"), "hidden": .boolean(true)])]),
+            "ui_meta_expected_revisions": .object(["hermes-bots": .integer(0)])]
+        _ = try await workspace.rpc("profiles.configure", change)
+        let stale = try await workspace.rpc("profiles.configure", change)
+        #expect(stale?.object?["applied"]?.object?["ui_meta"] == .boolean(false))
+        _ = try await workspace.rpc("profiles.configure", ["name": .string("default"), "description": .string("Writer")])
+        #expect(updates == 1)
+        name = "Changed on Gateway"
+        let rows = try await workspace.rpc("profiles.list", [:])?.object?["profiles"]?.array
+        #expect(rows?[0].object?["display_name"] == .string(name))
+        #expect(rows?[0].object?["ui_meta"]?.object?["hermes-bots"]?.object?["hidden"] == .boolean(true))
+        #expect(rows?[1].object?["display_name"] == .string("Different agent"))
+    }
+
+    @Test func refusedFileAccessAndUnconfirmedRenameNeverLookSuccessful() async throws {
+        let workspace = OpenClawWorkspace { method, _ in
+            if method == "agents.list" { return directory }
+            if method == "agents.files.get" { throw DirectHermesError.rpcRejected(code: 4030) }
+            #expect(method == "agents.update")
+            return .object(["ok": .boolean(true), "agentId": .string("main")])
+        }
+        workspace.canRenameAgents = true
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await workspace.http(.init(path: "/api/profiles/main/soul", method: .get))
+        }
+        await #expect(throws: WorkspaceClientError.outcomeUnknown) {
+            try await workspace.rpc("profiles.configure", ["name": .string("main"),
+                "ui_meta": .object(["hermes-bots": .object(["title": .string("Editor")])]),
+                "ui_meta_expected_revisions": .object(["hermes-bots": .integer(0)])])
+        }
+        let original = try await workspace.rpc("profiles.list", [:])?.object?["profiles"]?.array?[0].object
+        #expect(original?["display_name"] == .string("Other"))
+        #expect(original?["ui_meta_revisions"]?.object?["hermes-bots"] == .integer(0))
+    }
+
     @Test func writesSoulWithObservedAgentAndWorkspacePreconditions() async throws {
         var writes = 0
         let workspace = OpenClawWorkspace { method, params in
@@ -115,6 +194,43 @@ struct OpenClawWorkspaceTests {
                 "confirm_expensive_model": .boolean(true)
             ])
         }
+    }
+
+    @Test func selectsFirstPrimaryModelWithoutReadingOrChangingDisplaySettings() async throws {
+        var model: String?
+        let workspace = OpenClawWorkspace { method, params in
+            switch method {
+            case "agents.list":
+                var agent: Object = ["id": .string("studio"), "name": .string("Studio")]
+                if let model { agent["model"] = .object(["primary": .string(model)]) }
+                return .object(["defaultId": .string("studio"), "agents": .array([.object(agent)])])
+            case "models.list":
+                #expect(params["agentId"] == .string("studio"))
+                return .object(["models": .array([.object(["id": .string("vendor/model"),
+                    "provider": .string("router"), "available": .boolean(true)])])])
+            case "agents.update":
+                #expect(params == ["agentId": .string("studio"), "model": .string("router/vendor/model")])
+                model = params["model"]?.string
+                return .object(["ok": .boolean(true), "agentId": .string("studio")])
+            default:
+                throw WorkspaceClientError.invalidRequest
+            }
+        }
+        workspace.sharedAvailable = true
+        let agent: Object = ["name": .string("default")]
+        let current = try await workspace.rpc("profiles.describe", agent)
+        #expect(current?.object?["model"]?.object?["default"] == .string(""))
+        var change = agent
+        change["provider"] = .string("router")
+        change["model"] = .string("vendor/model")
+        let warning = try await workspace.rpc("profiles.configure", change)
+        #expect(warning?.object?["confirm_required"] == .boolean(true))
+        #expect(model == nil)
+        change["confirm_expensive_model"] = .boolean(true)
+        let result = try await workspace.rpc("profiles.configure", change)
+        #expect(result?.object?["applied"]?.object?["model"] == .boolean(true))
+        let selected = try await workspace.rpc("profiles.describe", agent)
+        #expect(selected?.object?["model"] == .object(["provider": .string("router"), "default": .string("vendor/model")]))
     }
 
     @Test func readsConfinedWorkspaceAndRefusesTraversal() async throws {

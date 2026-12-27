@@ -29,7 +29,7 @@ struct WorktreeManagementView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(!store.canAct || store.snapshot == nil || store.snapshot?.openClawAccess != nil)
+                .disabled(!store.canAct || store.snapshot?.canCreateWorktree != true)
                 .accessibilityLabel("Add worktree")
             }
         }
@@ -119,7 +119,7 @@ struct WorktreeManagementView: View {
                             if worktree.isLocked { Image(systemName: "lock.fill").accessibilityLabel("Locked") }
                         }
                         Text(worktree.path).font(.bighelp(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
-                        if snapshot.openClawAccess == nil && !worktree.isMain && !worktree.isLocked {
+                        if !worktree.isMain && !worktree.isLocked {
                             Button("Review removal", role: .destructive) {
                                 store.review(.removeWorktree(path: worktree.path, force: false))
                             }
@@ -135,7 +135,7 @@ struct WorktreeManagementView: View {
                 if snapshot.openClawAccess == nil {
                     Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
                 } else {
-                    Text("OpenClaw manages the lifetime of each session’s worktree.")
+                    Text("Only manual, unprotected worktrees can be removed. OpenClaw checks for unsaved work.")
                 }
             }
         }
@@ -148,9 +148,14 @@ struct WorktreeManagementView: View {
                     TextField("Worktree name", text: $worktreeName)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("New branch", text: $branchName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if store.snapshot?.openClawAccess != nil {
+                        LabeledContent("Branch", value: "openclaw/" + worktreeName)
+                        Text("Use up to 64 lowercase letters, digits or hyphens. Start with a letter or digit.")
+                    } else {
+                        TextField("New branch", text: $branchName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     if let bases = store.snapshot?.baseBranches, !bases.isEmpty {
                         Picker("Base branch", selection: $baseBranch) {
                             Text("Repository default").tag(String?.none)
@@ -159,7 +164,9 @@ struct WorktreeManagementView: View {
                     }
                 }
                 Section("Location") {
-                    Text("Hermes chooses the worktree folder under the repository. This form cannot enter a host path or command.")
+                    Text(store.snapshot?.openClawAccess == nil
+                         ? "Hermes chooses the worktree folder under the repository. This form cannot enter a host path or command."
+                         : "OpenClaw chooses the folder and can run the repository’s setup script.")
                         .font(.bighelp(.footnote)).foregroundStyle(.secondary)
                 }
             }
@@ -174,14 +181,16 @@ struct WorktreeManagementView: View {
                     Button("Review") {
                         let action = StockGitAction.addWorktree(
                             name: worktreeName,
-                            branch: branchName,
+                            branch: store.snapshot?.openClawAccess == nil ? branchName : "openclaw/" + worktreeName,
                             base: baseBranch
                         )
                         showsNewWorktree = false
                         store.review(action)
                     }
                     .disabled(worktreeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        || (store.snapshot?.openClawAccess == nil
+                            ? branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            : worktreeName.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) == nil))
                 }
             }
         }

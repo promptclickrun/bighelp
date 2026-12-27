@@ -19,6 +19,10 @@ struct OpenClawProjectTests {
         var project: Object?
         var writes: [String] = []
         var staleRead = false
+        var tree: Object?
+        var publisher: Object = ["accountId": .integer(7), "login": .string("fixture"),
+                                 "source": .string("system-configured")]
+
 
         func gateway(admin: Bool = true) throws -> OpenClawGateway {
             let gateway = OpenClawGateway(scope: "test") { [self] method, params in
@@ -53,6 +57,34 @@ struct OpenClawProjectTests {
                         "branch": .string("main"), "additions": .integer(1), "deletions": .integer(0),
                         "files": .array([.object(["path": .string("f"), "status": .string("added"),
                             "additions": .integer(1), "deletions": .integer(0), "patch": .string("+line")])])])
+                case "worktrees.list":
+                    return .object(["worktrees": .array(tree.map { [.object($0)] } ?? [])])
+                case "worktrees.create":
+                    writes.append(method)
+                    #expect(params == ["name": .string("test"), "repoRoot": .string("/srv/fixture")])
+                    let row: Object = ["name": .string("test"), "repoRoot": .string("/srv/fixture"), "id": .string("tree"),
+                        "path": .string("/srv/tree"), "branch": .string("openclaw/test"), "ownerKind": .string("manual")]
+                    tree = row
+                    return .object(row)
+                case "worktrees.remove":
+                    #expect(params == ["id": .string("tree"), "ifLossless": .boolean(true)])
+                    writes.append(method)
+                    tree = nil
+                    return .object(["removed": .boolean(true)])
+                case "sessions.github.options":
+                    #expect(params["sessionKey"] == session["key"])
+                    return .object(["shared": .object(publisher)])
+                case "sessions.github.publish":
+                    #expect(params["sessionKey"] == session["key"])
+                    #expect(params["selection"] == .object(["source": .string("shared"), "expected": .object(publisher)]))
+                    #expect(params["draft"] == .boolean(true))
+                    #expect(params["idempotencyKey"]?.string != nil)
+                    writes.append(method)
+                    return .object(["requestId": .string("request"), "status": .string("requested")])
+                case "sessions.github.status":
+                    #expect(params["requestId"] == .string("request"))
+                    return .object(["result": .object(["requestId": .string("request"), "status": .string("published"),
+                        "repository": .string("fixture/repo"), "url": .string("https://github.com/fixture/repo/pull/1")])])
                 case "projects.moveSessionOptions":
                     return .object(["available": .boolean(true), "projects": .array([.object(["id": .string("fixture")])])])
                 case "projects.moveSession":
@@ -75,7 +107,8 @@ struct OpenClawProjectTests {
             }
             let methods = ["agents.list", "sessions.list", "chat.history", "projects.register", "projects.rename", "projects.list",
                 "projects.moveSession", "projects.moveSessionOptions", "sessions.describe", "sessions.diff",
-                "artifacts.list", "artifacts.download"]
+                "worktrees.list", "worktrees.create", "worktrees.remove", "sessions.github.options",
+                "sessions.github.publish", "sessions.github.status", "artifacts.list", "artifacts.download"]
             let scopes = admin ? ["operator.read", "operator.admin"] : ["operator.read"]
             let auth: Object = ["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]
             _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
@@ -237,6 +270,38 @@ struct OpenClawProjectTests {
                 return nil
             }
         }
+    }
+
+    @Test func publishedDraftAndManualWorktreesRequireExactIdentityAndLosslessRemoval() async throws {
+        let fixture = Fixture()
+        let gateway = try fixture.gateway()
+        _ = try await gateway.projectRPC("projects.create", create())
+        fixture.session["workspaceDir"] = .string("/srv/fixture")
+        func snapshot() async throws -> OpenClawProjectGit {
+            try await gateway.projectGit(profile: "default", id: "fixture", root: "/srv/fixture",
+                                         branch: false, index: { _ in nil })
+        }
+        let original = try await snapshot()
+        #expect(original.publisher?.login == "fixture")
+        let url = try await gateway.publishDraft(original, root: "/srv/fixture", profile: "default")
+        #expect(url.absoluteString == "https://github.com/fixture/repo/pull/1")
+        #expect(OpenClawGateway.publishedURL(["status": .string("published"), "repository": .string("fixture/repo"),
+             "url": .string("https://github.com@other.example/fixture/repo/pull/1")]) == nil)
+        try await gateway.changeWorktree(.addWorktree(name: "test", branch: "openclaw/test", base: nil), git: original)
+        let manual = try await snapshot()
+        #expect(manual.removable == ["/srv/tree": "tree"])
+        fixture.tree?["ownerKind"] = .string("session")
+        let owned = try await snapshot()
+        await #expect(throws: WorkspaceClientError.self) {
+            try await gateway.changeWorktree(.removeWorktree(path: "/srv/tree", force: false), git: owned)
+        }
+        fixture.tree?["ownerKind"] = .string("manual")
+        await #expect(throws: WorkspaceClientError.self) {
+            try await gateway.changeWorktree(.removeWorktree(path: "/srv/tree", force: true), git: manual)
+        }
+        try await gateway.changeWorktree(.removeWorktree(path: "/srv/tree", force: false), git: manual)
+        #expect(fixture.tree == nil)
+        #expect(fixture.writes == ["projects.register", "sessions.github.publish", "worktrees.create", "worktrees.remove"])
     }
 
     @Test func assistantArtifactsAreFetchedFromTheCurrentPhysicalChat() async throws {

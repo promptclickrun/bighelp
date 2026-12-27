@@ -81,7 +81,11 @@ struct StockGitReviewView: View {
             LabeledContent("Project", value: store.target.projectName)
             if let status = store.snapshot?.status {
                 LabeledContent("Branch", value: status.branch ?? "Detached HEAD")
-                LabeledContent("Changes", value: "\(status.changed) files · +\(status.added) −\(status.removed)")
+                if store.snapshot?.hasReview == false {
+                    LabeledContent("Changes", value: "Awaiting session baseline")
+                } else {
+                    LabeledContent("Changes", value: "\(status.changed) files · +\(status.added) −\(status.removed)")
+                }
                 if status.ahead > 0 || status.behind > 0 {
                     LabeledContent("Upstream", value: "\(status.ahead) ahead · \(status.behind) behind")
                 }
@@ -150,7 +154,9 @@ struct StockGitReviewView: View {
     private var files: some View {
         if let snapshot = store.snapshot {
             Section("Files") {
-                if snapshot.review.files.isEmpty {
+                if !snapshot.hasReview {
+                    Text("The Gateway has no session diff for this checkout yet. You can still manage worktrees.")
+                } else if snapshot.review.files.isEmpty {
                     ContentUnavailableView("Working tree clean", systemImage: "checkmark.circle")
                 }
                 ForEach(snapshot.review.files) { file in
@@ -195,20 +201,30 @@ struct StockGitReviewView: View {
 
     @ViewBuilder
     private var shipping: some View {
-        if let snapshot = store.snapshot, snapshot.canEditIndex {
+        if let snapshot = store.snapshot, snapshot.canEditIndex || snapshot.openClawPublisher != nil ||
+            snapshot.openClawPreviousPR != nil || snapshot.publicationPending {
             Section {
-                Button("Commit staged changes", systemImage: "checkmark.circle") {
-                    commitMessage = ""
-                    showsCommit = true
+                if snapshot.canEditIndex {
+                    Button("Commit staged changes", systemImage: "checkmark.circle") {
+                        commitMessage = ""
+                        showsCommit = true
+                    }
+                    .disabled(!snapshot.review.files.contains(where: \.isStaged) || !store.canAct)
                 }
-                .disabled(!snapshot.review.files.contains(where: \.isStaged) || !store.canAct)
 
-                if snapshot.openClawAccess == nil {
+                if snapshot.canPush {
                     Button("Review push", systemImage: "arrow.up.circle") {
                         store.review(.push)
                     }
                     .disabled(snapshot.status.branch == nil || !store.canAct)
 
+                }
+                if let previous = snapshot.openClawPreviousPR {
+                    Link("Open latest pull request", destination: previous)
+                }
+                if snapshot.publicationPending {
+                    Text("OpenClaw is publishing. Refresh to see the pull request.")
+                } else if snapshot.openClawAccess == nil || snapshot.openClawPublisher != nil {
                     if let current = snapshot.ship.currentPullRequest {
                         Link("Open PR #\(current.number)", destination: current.url)
                     } else {
@@ -219,12 +235,12 @@ struct StockGitReviewView: View {
                     }
                 }
             } header: {
-                Text(snapshot.openClawAccess == nil ? "Commit and share" : "Commit")
+                Text(snapshot.canPush || snapshot.openClawPublisher != nil ? "Commit and share" : "Commit")
             } footer: {
                 if snapshot.openClawAccess == nil {
                     Text("GitHub CLI availability does not grant permission. Push and pull request creation each require an explicit review and confirmation.")
                 } else {
-                    Text("This creates a local commit on the OpenClaw computer.")
+                    Text("Commits stay on the computer. Sharing requires a separate review and confirmation.")
                 }
             }
         }

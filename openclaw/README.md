@@ -1,6 +1,6 @@
 # Bighelp extras for OpenClaw
 
-Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this optional plugin on a **personal, token-authenticated Gateway** for Bighelp boards, cards, iPhone tools, managed notifications and the other features below. It adds no port, proxy, sign-in flow or separate chat server.
+Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this optional plugin on a **personal, token-authenticated Gateway** for [shared group chats](ROOMS.md), Wikis, opt-in Git edits, boards, cards, iPhone tools and managed notifications. It adds no port, proxy, sign-in flow or separate chat server.
 
 ## Install
 
@@ -33,6 +33,7 @@ Merge these settings into `openclaw.json`. Use absolute paths, keep your existin
         "config": {
           "python": "/absolute/path/to/bighelp-openclaw/venv/bin/python",
           "companionPath": "/absolute/path/to/bighelp-openclaw/companion",
+          "gitRoots": [],
           "allowWorkspaceWrites": false,
           "liveVoice": false
         }
@@ -54,7 +55,13 @@ Restart the Gateway and reconnect Bighelp. The Gateway supplies the plugin SDK. 
 
 ## What runs where
 
-OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
+OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`, including the numbered replacement keys after a Bot Chat is retired. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
+
+The [room coordinator](ROOMS.md) registers the authenticated `bighelp.groups` method on the Gateway. OpenClaw still runs each agent. The coordinator supplies shared history, member routing, review and retry semantics. One room belongs to one computer.
+
+To use a Wiki, create a folder named `wiki` inside the selected agent’s workspace. Connect its absolute path or an existing subfolder from Bighelp. Reading, searching and disconnecting work with writes off. Set `allowWorkspaceWrites` to true for Markdown creation and editing. This switch also enables workspace uploads. A replaced folder needs a new grant. Disconnecting removes the grant and pending saves without deleting the folder.
+
+For Git changes, start with the native session diff. Local index operations additionally require an administrator and an exact list of trusted checkout paths in `gitRoots`. For example, use `["/srv/projects/demo"]`. Supply the canonical absolute path for each approved worktree. Do not allowlist untrusted repositories. An empty list disables this route. The app can review, stage, unstage, discard a reviewed change, commit and switch a local branch. The worker never pushes or deletes a worktree.
 
 The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. It checks operator access and a single bearer header and rejects delegated profile or plugin-grant requests. The companion treats this connection as a single owner with a null principal. Anyone with that Gateway token has access to its enabled features across the configured agents. Use a protected transport and never share the token. This installation does not support a shared multi-user Gateway.
 
@@ -66,9 +73,11 @@ The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. 
 | `generative-ui/v2/forms/{request_id}/submit` and `status` | Session-owned forms, idempotent submissions and one-time consumption. Bighelp can also send the user's answer as the next chat message. |
 | `native/device-tools/*`, `native/image-actions/*`, `native/image-drafts/*` | Device connection, polling, permission requests, results, close and reviewable drafts for phone photos. The manifest lists all 13 iPhone tools. |
 | `native/workspace-files/*`, `native/attachments/*` | Configured workspace browsing, file reads, recent files and chunked attachment delivery. Chat files must match a full-line `MEDIA:/absolute/path` in the agent's recent replies or an explicit phone save grant. |
+| `native/wiki/*` | Connect, list, resolve, browse, search, preview, save and disconnect an agent Wiki. |
+| `native/openclaw/git` | Admin-only checkout status, branch, diff and revision-checked local operations on approved roots. |
 | `native/uploads/*` | Set `allowWorkspaceWrites` to true to enable chunked workspace uploads. Agent instruction files use the OpenClaw Gateway. |
 | `notifications/*`, `native/alerts/*`, `native/notifications/quiet-hours` | Managed notification capabilities, enrollment, preferences, per-chat subscriptions, live activities, instant alerts and quiet hours. Delivery needs a valid Bighelp enrollment. |
-| `native/voice/*` | Set `liveVoice` to true and supply `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the Gateway environment for the corresponding live provider. Calls can send recent conversation context to that provider. |
+| `native/voice/*` | Bighelp uses native Gateway-controlled Talk when supported. For Gemini and older Gateways, set `liveVoice` to true and supply `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the Gateway environment for the corresponding live provider. Calls can send recent conversation context to that provider. |
 | `before_prompt_build`, `before_tool_call`, `after_tool_call`, `agent_end` | Bighelp instructions, speaker and draft context, tool activity and turn completion observers. |
 
 The [manifest](openclaw.plugin.json) lists the 40 optional tools. The Node service exchanges bounded JSON lines over private pipes with one Python process. The process exposes a small host interface for the pinned library and dispatches HTTP in memory. It never receives the Gateway bearer header. It stores data under the Gateway state directory at `bighelp/<primary-agent-id>`. Changing the default agent selects a separate data directory. Restart after changing the roster or workspace roots. Keep workspaces dedicated to agent files, separate from private data and credentials.
@@ -77,12 +86,13 @@ Conversation access allows the Gateway hooks and recent-history lookup. The work
 
 ## Scope and checks
 
-The plugin omits host administration, Hermes sign-in and subscription credentials, voice transcript writes, secure-input and reaction callbacks, Hermes approval history, Spaces routines and the workflow coordinator. It does not publish or update plugins, restart the host, run arbitrary scripts from a dashboard route or proxy a computer screen. A feature outside this table needs a native OpenClaw equivalent or remains unavailable.
+The Python worker omits general host administration, Hermes sign-in and subscription credentials, voice transcript writes, secure-input and reaction callbacks, Hermes approval history, Spaces routines and the workflow coordinator. Native Talk owns its own transcript. Native management uses the authenticated Gateway directly. It does not publish or update plugins, restart the host, run arbitrary scripts from a dashboard route or proxy a computer screen. A feature outside this table needs a native OpenClaw equivalent or remains unavailable.
 
 Run the integration suite from this directory after the installation commands.
 
 ```sh
 BIGHELP_PLUGIN_PATH="$extras/companion" PYTHON="$extras/venv/bin/python" npm test
+PYTHONPATH="$extras/companion:$PWD/companion" "$extras/venv/bin/python" -B -m unittest discover -s test -p '*_test.py'
 ```
 
 The suite starts real workers with temporary state and a simulated SDK. It checks route authentication, stale ETags, replaced chats, wrong owners, profile and Gateway state separation, board operations, attachment provenance, upload hashes, speaker context, notification capabilities, form ownership, provider status and phone callback replay. Without the checkout variable, only the registration and authorization test runs. No live provider, notification enrollment or actual phone is required.

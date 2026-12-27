@@ -55,11 +55,24 @@ Restart the Gateway and reconnect Bighelp. The Gateway supplies the plugin SDK. 
 
 ## What runs where
 
-OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`, including the numbered replacement keys after a Bot Chat is retired. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
+OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`, including the numbered replacement keys after a Bot Chat is retired. A native dashboard fork also qualifies when the plugin can verify its chain of private Bighelp parents. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
 
-The [room coordinator](ROOMS.md) registers the authenticated `bighelp.groups` method on the Gateway. OpenClaw still runs each agent. The coordinator supplies shared history, member routing, review and retry semantics. One room belongs to one computer.
+The [room coordinator](ROOMS.md) registers the authenticated `bighelp.groups` method on the Gateway. OpenClaw still runs each agent. The coordinator supplies shared history, member routing, review and retry semantics. For [rooms spanning computers](ROOMS.md#groups-across-computers), Bighelp coordinates native sessions on the originating device.
+
+### Extensions to native operations
+
+- `bighelp.preferences` stores per-agent display text, placement, avatars, inactive personality definitions, project groupings and speech defaults under the Gateway state directory. Revision checks protect simultaneous edits. Stock connections keep these settings locally. Existing local values can be saved to the Gateway with the next edit.
+- `bighelp.clone` asks OpenClaw to create a new agent, then performs only the additional copies selected in the review. The host uses the OpenClaw provider store under lock. Provider secrets never travel to Bighelp. Workspace skills cannot contain symlinks. History copies the visible user and assistant messages from eligible private direct chats. No pending actions or tool executions are replayed.
+- `bighelp.checkpoint` creates a private conversation through a selected message when native turn boundaries are insufficient. This and history copying require `hooks.allowConversationAccess`. Checkpoint copying requires read and write access. Cloning an agent requires an administrator. If a clone is interrupted, inspect the agent roster before trying again.
+- `bighelp.logs` pages retained log files. `bighelp.subscriptions` manages signed delivery of selected events. Use the native Gateway configuration and log tail for ordinary administration. These extensions are for a personal Gateway owner.
 
 To use a Wiki, create a folder named `wiki` inside the selected agent’s workspace. Connect its absolute path or an existing subfolder from Bighelp. Reading, searching and disconnecting work with writes off. Set `allowWorkspaceWrites` to true for Markdown creation and editing. This switch also enables workspace uploads. A replaced folder needs a new grant. Disconnecting removes the grant and pending saves without deleting the folder.
+
+### Signed subscriptions
+
+Use Gateway settings to create a subscription and choose the event names, agent and destination. Send a JSON object of at most 64 KiB to the displayed `POST /bighelp/events/<id>` URL. Include `Content-Type: application/json` and `X-Hub-Signature-256: sha256=<hex>` using HMAC-SHA256 of the original request bytes with the subscription key. Keep the key on the sending service. Pausing the subscription blocks new events. The receiver deduplicates identical signed bodies for 24 hours.
+
+Delivery can use the log, an existing supported conversation, a configured Telegram, Discord or Slack channel, or a GitHub comment. For GitHub, configure `BIGHELP_GITHUB_TOKEN` on the Gateway and put approved `owner/repository` names in the comma-separated `BIGHELP_GITHUB_REPOSITORIES` list. An event cannot choose a different destination.
 
 ### Projects and Git
 

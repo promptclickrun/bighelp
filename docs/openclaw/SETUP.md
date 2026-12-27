@@ -18,6 +18,8 @@ Add another computer and choose the other software. Use the computer menu or **U
 
 Legacy computer records still open as Hermes. Each computer keeps its own credential, draft directory, chat identity, pending requests and capabilities. Changing the displayed name does not change the sign-in. Reauthentication reuses the saved software and device key. Removing an entry removes its local sign-in and drafts. Remove the pairing on the Gateway separately if the device should lose access.
 
+To mix agents in one conversation, open **New Group Chat**, select a local bot, and expand another saved computer. Select its bot and review the shared membership before sending. The [cross-computer coordinator](../../openclaw/ROOMS.md#groups-across-computers) keeps the room on the originating device and sends only the group context to the selected bots.
+
 ## Which code runs
 
 * [Connection](../../Bighelp/DirectHermes/OpenClawHandshake.swift) signs the server challenge before sending the token. The [per-socket adapter](../../Bighelp/DirectHermes/OpenClawGateway.swift) translates only recognized operations. It checks the negotiated protocol, granted role and method list. The original Hermes codec and sign-in paths remain available.
@@ -29,11 +31,14 @@ Legacy computer records still open as Hermes. Each computer keeps its own creden
 ## Try the native features
 
 * In a chat, use search to find an older turn. Rename a Bot Chat and open the bot again to create a fresh conversation. Check both sessions on the Gateway.
-* With management enabled, create a second agent or clone the current bot. A clone copies four available instruction and memory files. Review those files for private content before copying. Model credentials, skills, policy and chats stay with the original agent. If an operation loses its receipt, refresh before retrying.
+* With management enabled, create a second agent or clone the current bot. A clone copies four available instruction and memory files. Review those files for private content before copying. Review model and tool policy separately. With the optional plugin, the review can also include local provider credentials, workspace skills and private direct-chat history. These choices start off. Chat copying requires conversation access. If an operation loses its receipt, refresh before retrying.
 * Use the bot settings for model and helper defaults, skills, personalities, memory and credentials. Gateway settings also include incoming hooks and shared limits. Changes use the Gateway revision when available. A settings change can restart the Gateway. Reconnect and confirm the result before another edit.
-* OpenClaw publishes [artifacts and session operations](https://docs.openclaw.ai/gateway/protocol/operator-methods) on the selected Gateway. Preserve the same address and proxy prefix for HTTP file downloads and WebSocket access. A chat move uses a destination offered by OpenClaw. Local archive and folder-group choices stay on this device.
+* OpenClaw publishes [artifacts and session operations](https://docs.openclaw.ai/gateway/protocol/operator-methods) on the selected Gateway. Preserve the same address and proxy prefix for HTTP file downloads and WebSocket access. A chat move uses a destination offered by OpenClaw. Archive state, folder groups, descriptions and the primary folder sync through the optional preferences service. Without it, each pairing stores its own choices.
 * For [native live voice](https://docs.openclaw.ai/gateway/protocol/transport#gateway-controlled-webrtc-talk), configure OpenAI realtime Talk on the Gateway. Allow WebRTC media and the Gateway’s same-origin `/plugins/openai/realtime/calls` route. The Gateway handles tools and transcripts. The app requests `gpt-live-1.1-codex` for subscription calls and `gpt-live-1` for the API option. The latter can incur provider charges. A stock Gateway with write access supports the Talk scope. A provider configuration is still required.
-* Create a local scheduled task with the desired time zone and model. Enable tools only if the bot needs them. Existing tasks retain their tool policy. Check the saved job, pause, resume, run and read the result. Jobs with external delivery, scripts or shared sessions are managed in OpenClaw.
+* Create a local scheduled task with the desired time zone and model. Enable tools only if the bot needs them. Existing tasks retain their tool policy. Check the saved job, pause, resume, run and read the result. For advanced jobs, select shared events, scripts or commands, then review the delivery destination. These jobs start paused. See [scheduling and Git prerequisites](../../openclaw/README.md#scheduled-tasks).
+
+* In **Gateway settings**, review masked configuration, MCP servers, incoming hooks, signed subscriptions, and approval history. Check command details and evidence before granting ongoing permission. Use HTTPS for private inputs. A desktop request requires the Gateway to provide a desktop. File access requires a resource-enabled question.
+* Use the bot’s voice settings to choose the synthesis voice, model and speed. The Gateway still controls available providers. Switching computers closes the previous call.
 
 ## Review on a Mac
 

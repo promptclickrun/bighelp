@@ -57,6 +57,7 @@ struct DashboardClarificationQuestion: Equatable, Sendable, Identifiable {
     let allowsCustomResponse: Bool
     let isMultiSelect: Bool
     let lockedAnswer: String?
+    let gatewayInput: [String: BighelpJSONValue]?
 
     init(
         id: String,
@@ -64,7 +65,8 @@ struct DashboardClarificationQuestion: Equatable, Sendable, Identifiable {
         choices: [String] = [],
         allowsCustomResponse: Bool = true,
         isMultiSelect: Bool = false,
-        lockedAnswer: String? = nil
+        lockedAnswer: String? = nil,
+        gatewayInput: [String: BighelpJSONValue]? = nil
     ) {
         self.id = id
         self.question = question
@@ -72,6 +74,7 @@ struct DashboardClarificationQuestion: Equatable, Sendable, Identifiable {
         self.allowsCustomResponse = allowsCustomResponse
         self.isMultiSelect = isMultiSelect
         self.lockedAnswer = lockedAnswer
+        self.gatewayInput = gatewayInput
     }
 }
 
@@ -157,7 +160,7 @@ struct DashboardClarificationRequest: Equatable, Sendable {
             let identity = Data(question.id.utf8)
             guard seen.insert(identity).inserted,
                   let answer = response.answer(for: question.id),
-                  !answer.isEmpty,
+                  !answer.isEmpty || question.gatewayInput?["allowEmpty"] == .boolean(true),
                   answer.utf8.count <= 10_000,
                   !answer.contains("\0") else { return false }
             if let locked = question.lockedAnswer,

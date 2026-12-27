@@ -101,6 +101,17 @@ final class OpenClawGateway {
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
+        if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
+            guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,
+                  let id = keyIndex[key], let parent = promptParent(id) else { return [] }
+            Task { @MainActor [weak self] in
+                guard let self, let evidence = await self.prompts.review(payload, call: self.call),
+                      self.keyIndex[key] == id, self.promptParent(id) === parent else { return }
+                self.publish?(self.prompts.receive(name, payload: payload, evidence: evidence,
+                    presenting: { self.promptParent($0)?.id }, sessionID: { $0 == key ? id : nil }))
+            }
+            return []
+        }
         return prompts.receive(name, payload: payload, presenting: { self.promptParent($0)?.id }) { key in
             guard let id = self.keyIndex[key] else { return nil }
             if let task = self.sideTasks[key],
@@ -252,8 +263,8 @@ final class OpenClawGateway {
             return try await workspace.inboundHooks()
         }
         if request.path == "/api/audio/speak", request.method == .post {
-            guard canSend, methods.contains("tts.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
-            return try await workspace.speech(request)
+            guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
+            return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
         }
         if request.path == "/api/health", request.method == .get {
             _ = try await call("health", [:])
@@ -283,7 +294,7 @@ final class OpenClawGateway {
         for (feature, name) in reads where methods.contains(name) { supported.insert(feature) }
         if canSend {
             supported.formUnion([.chatSend, .chatQueue, .attachmentsUpload])
-            if methods.contains("tts.speak") { supported.insert(.voiceOutput) }
+            if methods.contains("tts.speak") || methods.contains("talk.speak") { supported.insert(.voiceOutput) }
             if methods.contains("commands.list") { supported.insert(.slashCommands) }
             if methods.contains("sessions.create") { supported.formUnion([.sessionsCreate, .canonicalAgentChat]) }
             if methods.contains("sessions.patch") { supported.formUnion([.sessionsEdit, .sessionModelEdit, .reasoningEdit]) }

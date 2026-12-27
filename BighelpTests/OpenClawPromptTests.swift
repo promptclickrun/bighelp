@@ -41,13 +41,13 @@ struct OpenClawPromptTests {
     }
 
     @Test func execUsesOnlyTheDisplayedCommandAndExactAdvertisedDecision() throws {
-        for (choice, decision) in [("once", "allow-once"), ("deny", "deny")] {
+        for (choice, decision) in [("once", "allow-once"), ("always", "allow-always"), ("deny", "deny")] {
             let bridge = OpenClawPrompts()
             let prompt = try request(bridge, "exec.approval.requested", exec)
             #expect(prompt.method == "approval")
             #expect(prompt.sessionID == runtime)
             #expect(prompt.params["request_id"] == .string("remote"))
-            #expect(prompt.params["choices"] == .array([.string("once"), .string("deny")]))
+            #expect(prompt.params["choices"] == .array([.string("once"), .string("always"), .string("deny")]))
             #expect(prompt.params["description"]?.string?.contains("Check host") == true)
             #expect(!String(describing: prompt.params).contains("private argument"))
             let answer = DirectHermesServerResponse.result(.object(["choice": .string(choice), "all": .boolean(false)]))
@@ -61,7 +61,7 @@ struct OpenClawPromptTests {
 
     @Test func neverWidensAuthorityOrAnswersOnHandlerFailure() throws {
         let bridge = OpenClawPrompts()
-        for (choice, all) in [("always", false), ("session", false), ("once", true)] {
+        for (choice, all) in [("always", true), ("session", false), ("once", true)] {
             let prompt = try request(bridge, "exec.approval.requested", exec)
             #expect(throws: DirectHermesError.self) {
                 _ = try bridge.resolve(prompt, response: .result(.object(["choice": .string(choice), "all": .boolean(all)])))
@@ -261,5 +261,70 @@ extension OpenClawPromptTests {
         #expect(ask.sessionID == runtime)
         let answer = try #require(try bridge.resolve(ask, response: .result(.object(["answer": .string("Rome")]))))
         #expect(answer.physicalID == "child")
+    }
+}
+
+extension OpenClawPromptTests {
+    @Test func secretIsPrivateToOneFieldAndPreservesWhitespaceAndHosts() throws {
+        let bridge = OpenClawPrompts()
+        let hosts: JSON = .array([.string("api.example.com")])
+        let secret: Object = ["questionId": .string("credential"), "question": .string("Provide a token"),
+            "isSecret": .boolean(true), "options": .array([]),
+            "secretStore": .object(["name": .string("SERVICE_TOKEN"), "kind": .string("secret"), "allowedHosts": hosts])]
+        #expect(receive(bridge, "question.requested", question([secret])).isEmpty)
+        bridge.secureTransport = true
+        let ask = try request(bridge, "question.requested", question([secret, city]))
+        let values: Object = ["credential": .string("  sample  "), "city": .string("Rome")]
+        let call = try #require(try bridge.resolve(ask, response: .result(.object(["answers": .object(values)]))))
+        let answers = try #require(call.params["answers"]?.object?["answers"]?.object)
+        #expect(answers["credential"] == .array([.string("  sample  ")]))
+        #expect(answers["city"] == .array([.string("roma")]))
+        #expect(call.params["secretStoreAllowedHosts"] == hosts)
+    }
+
+    @Test func scopedDecisionsRequireTheExactRequestedEvidence() async throws {
+        let bridge = OpenClawPrompts()
+        var event = exec
+        var row = try #require(event["request"]?.object)
+        row["hasReviewEvidence"] = .boolean(true)
+        row["scope"] = .object(["kind": .string("external-post"), "visibility": .string("public"),
+                               "target": .string("News")])
+        event["request"] = .object(row)
+        #expect(receive(bridge, "exec.approval.requested", event).isEmpty)
+        let evidence = await bridge.review(event) { name, params in
+            #expect(name == "approval.get")
+            #expect(params["includeReviewEvidence"] == .boolean(true))
+            return .object(["approval": .object(["id": .string("remote"), "expiresAtMs": event["expiresAtMs"]!,
+                "status": .string("pending"), "presentation": .object(["kind": .string("exec")])]),
+                "reviewEvidence": .string("Content preview")])
+        }
+        let result = bridge.receive("exec.approval.requested", payload: event, evidence: evidence) { _ in runtime }
+        guard case .request(let review) = result.first else { throw DirectHermesError.invalidResponse }
+        let detail = try #require(review.params["description"]?.string)
+        #expect(detail.contains("Content preview"))
+        #expect(detail.contains("public"))
+    }
+}
+
+extension OpenClawPromptTests {
+    @Test func desktopAndResourceQuestionsRoundTripAlongsideIndependentTextFields() throws {
+        let bridge = OpenClawPrompts()
+        let field: Object = ["questionId": .string("desk"), "question": .string("Review"),
+                             "options": .array([]), "desktop": .object(["source": .object(["kind": .string("host")])])]
+        let resource: Object = ["questionId": .string("files"), "question": .string("Select files"),
+            "multiSelect": .boolean(true), "options": .array([]), "resource": .object([
+                "selection": .string("explicit"), "userOptions": .object(["kind": .string("file")])])]
+        let ask = try request(bridge, "question.requested", question([field, resource]))
+        let rows = try #require(ask.params["questions"]?.array)
+        #expect(rows[0].object?["gateway_input"]?.object?["sessionId"] == .string(runtime))
+        #expect(rows[1].object?["gateway_input"]?.object?["resource"] == resource["resource"])
+        let response: Object = ["desk": .string("Done"), "files": .string(#"["file:a","file:b"]"#)]
+        let answer = try #require(try bridge.resolve(ask, response: .result(.object(["answers": .object(response)]))))
+        #expect(answer.params["answers"]?.object?["answers"]?.object?["files"] == .array([.string("file:a"), .string("file:b")]))
+        let shape = ClarificationAnswers.Question(choices: [], isMultiSelect: false, lockedAnswer: nil,
+                                                  allowsCustomResponse: true, gatewayInput: [:])
+        #expect(ClarificationAnswers.answers(for: [shape, shape], selections: [:], ownWords: "unrelated") == nil)
+        #expect(ClarificationAnswers.answers(for: [shape, shape], selections: [:], ownWords: "unrelated",
+                                             individual: [0: "A", 1: "B"]) == ["A", "B"])
     }
 }

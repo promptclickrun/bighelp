@@ -27,6 +27,37 @@ final class OpenClawPrompts {
 
     private var entries: [String: Pending] = [:]
     private var resolutionRevision: UInt64 = 0
+    private var reviews: [String: UUID] = [:]
+    var secureTransport = false
+    var gatewayBaseURL: URL?
+
+    func isPending(id: String, sessionID: String) -> Bool {
+        entries.values.contains { $0.remoteID == id && $0.physicalID == sessionID && $0.expiresAtMs > now }
+    }
+
+    func needsEvidence(_ row: [String: JSON]) -> Bool {
+        row["hasReviewEvidence"] == .boolean(true) || row["request"]?.object?["hasReviewEvidence"] == .boolean(true)
+    }
+
+    /// Only accept evidence from the authenticated exact-ID read, never a
+    /// broadcast or a cached list. A resolution or replacement cancels the read.
+    func review(_ row: [String: JSON], call: OpenClawWorkspace.Call) async -> String? {
+        guard let id = Self.text(row["id"], limit: 4096), let source = row["request"]?.object else { return nil }
+        let token = UUID()
+        reviews[id] = token
+        defer { if reviews[id] == token { reviews[id] = nil } }
+        guard let reply = try? await call("approval.get", ["id": .string(id), "includeReviewEvidence": .boolean(true),
+                                                           "includeParticipation": .boolean(true)]).object,
+              reviews[id] == token, let record = reply["approval"]?.object,
+              record["id"] == .string(id), record["status"] == .string("pending"),
+              record["expiresAtMs"] == row["expiresAtMs"], record["canDecide"] != .boolean(false),
+              reply["canDecide"] != .boolean(false), let presentation = record["presentation"]?.object,
+              presentation["kind"] == (row["approvalKind"] ?? .string("exec")),
+              (record["sourceSessionKey"] ?? source["sessionKey"]) == source["sessionKey"],
+              (presentation["pluginId"] ?? source["pluginId"]) == source["pluginId"],
+              (presentation["title"] ?? source["title"]) == source["title"] else { return nil }
+        return Self.text(reply["reviewEvidence"], limit: 1_048_576)
+    }
     private var now: Int { Int(Date.now.timeIntervalSince1970 * 1_000) }
 
     /// Both snapshots are operator-wide. Only retain requests for the exact
@@ -42,7 +73,11 @@ final class OpenClawPrompts {
                 let rows = method == "approval" ? result.array : result.object?["questions"]?.array
                 for row in rows ?? [] {
                     guard let payload = row.object, let id = Self.text(payload["id"], limit: 4_096) else { continue }
-                    _ = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list") { key in
+                    guard (method == "approval" ? payload["request"]?.object?["sessionKey"] : payload["sessionKey"]) == .string(sessionKey)
+                    else { continue }
+                    let evidence = needsEvidence(payload) ? await review(payload, call: call) : nil
+                    guard revision == resolutionRevision else { break }
+                    _ = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list", evidence: evidence) { key in
                         key.utf8.elementsEqual(sessionKey.utf8) ? sessionID : nil
                     }
                 }
@@ -59,7 +94,7 @@ final class OpenClawPrompts {
         }
     }
 
-    func receive(_ event: String, payload: [String: JSON],
+    func receive(_ event: String, payload: [String: JSON], evidence: String? = nil,
                  presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
         var messages: [Message] = []
         for (id, entry) in entries where entry.expiresAtMs <= now {
@@ -76,6 +111,7 @@ final class OpenClawPrompts {
         guard let id = Self.text(payload["id"], limit: 4_096) else { return messages }
         let plugin = event.hasPrefix("plugin.")
         if event.hasSuffix(".resolved") {
+            if method == "approval" { reviews[id] = nil }
             resolutionRevision &+= 1
             if let existing = existing(id: id, method: method), existing.plugin == plugin {
                 entries.removeValue(forKey: existing.request.id)
@@ -83,7 +119,7 @@ final class OpenClawPrompts {
             }
             return messages
         }
-        if let request = admit(method, id: id, payload: payload, plugin: plugin,
+        if let request = admit(method, id: id, payload: payload, plugin: plugin, evidence: evidence,
                                presenting: presenting, sessionID: sessionID) {
             messages.append(.request(request))
         }
@@ -94,7 +130,7 @@ final class OpenClawPrompts {
         entries.values.first { $0.request.method == method && $0.remoteID.utf8.elementsEqual(id.utf8) }
     }
 
-    private func admit(_ method: String, id: String, payload: Object, plugin: Bool,
+    private func admit(_ method: String, id: String, payload: Object, plugin: Bool, evidence: String?,
                        presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> DirectHermesServerRequest? {
         let source = method == "approval" ? payload["request"]?.object : payload
         guard existing(id: id, method: method) == nil, entries.count < DirectHermesServerRequestState.maximumOpenRequests,
@@ -112,8 +148,7 @@ final class OpenClawPrompts {
         if method == "approval" {
             guard payload["approvalKind"] == .string(plugin ? "plugin" : "exec") || (!plugin && payload["approvalKind"] == nil),
                   payload["canDecide"] == nil || payload["canDecide"] == .boolean(true),
-                  payload["hasReviewEvidence"] != .boolean(true),
-                  source["hasReviewEvidence"] == nil || source["hasReviewEvidence"] == .boolean(false),
+                  !needsEvidence(payload) || evidence != nil,
                   source["reviewEvidence"] == nil else { return nil }
             if plugin {
                 guard let approval = Self.pluginApproval(source, id: id) else { return nil }
@@ -122,11 +157,33 @@ final class OpenClawPrompts {
                 guard let approval = Self.approval(source, id: id) else { return nil }
                 params = approval
             }
+            var detail = params["description"]?.string ?? ""
+            for field in ["scope", "streamProposal", "externalResolution"] {
+                guard let value = source[field], value != .null else { continue }
+                guard let object = value.object else { return nil }
+                if field == "scope" {
+                    guard let kind = object["kind"]?.string,
+                          ["message-send", "payment", "standing-grant", "external-post", "participant-session-grant"].contains(kind)
+                    else { return nil }
+                }
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                guard let encoded = try? encoder.encode(value) else { return nil }
+                detail += "\n\n" + field + "\n" + String(decoding: encoded, as: UTF8.self)
+            }
+            if let evidence { detail += "\n\nReview evidence\n" + evidence }
+            if params["allow_permanent"] == .boolean(true) {
+                detail += "\n\nAlways Approve grants future matching requests without asking again."
+            }
+            guard detail.utf8.count <= 1_200_000 else { return nil }
+            params["description"] = .string(detail)
+            params["openclaw_approval"] = .boolean(true)
         } else {
             guard payload["status"] == .string("pending"), payload["answers"] == nil,
-                  let rows = payload["questions"]?.array, (1...3).contains(rows.count) else { return nil }
+                  let rows = payload["questions"]?.array, (1...10).contains(rows.count) else { return nil }
             for row in rows {
-                guard let fields = row.object, let question = Question(fields, message: payload["message"]?.string),
+                guard let fields = row.object, let question = Question(fields, message: payload["message"]?.string,
+                    secure: secureTransport, baseURL: gatewayBaseURL, requestID: id, sessionID: physical, sessionKey: key),
                       !questions.contains(where: { $0.id == question.id }) else { return nil }
                 questions.append(question)
             }
@@ -158,10 +215,10 @@ final class OpenClawPrompts {
         if request.method == "approval" {
             guard fields.count == 2, fields["all"] == .boolean(false),
                   let choice = fields["choice"], request.params["choices"]?.array?.contains(choice) == true,
-                  choice == .string("once") || choice == .string("deny") else {
+                  choice == .string("once") || choice == .string("deny") || choice == .string("always") else {
                 throw DirectHermesError.invalidResponse
             }
-            let decision = choice == .string("once") ? "allow-once" : "deny"
+            let decision = choice == .string("once") ? "allow-once" : choice == .string("always") ? "allow-always" : "deny"
             return (entry.plugin ? "plugin.approval.resolve" : "exec.approval.resolve",
                     ["id": id, "decision": .string(decision)], entry.physicalID)
         }
@@ -177,7 +234,13 @@ final class OpenClawPrompts {
             }
             for question in entry.questions { answers[question.id] = try question.answers(values[question.id]) }
         }
-        return ("question.resolve", ["id": id, "answers": .object(["answers": .object(answers)])], entry.physicalID)
+        var resolution: Object = ["id": id, "answers": .object(["answers": .object(answers)])]
+        let restrictions = entry.questions.compactMap(\.allowedHosts)
+        if let first = restrictions.first {
+            guard restrictions.allSatisfy({ $0 == first }) else { throw DirectHermesError.invalidResponse }
+            resolution["secretStoreAllowedHosts"] = first
+        }
+        return ("question.resolve", resolution, entry.physicalID)
     }
 
     private static func text(_ value: JSON?, limit: Int) -> String? {
@@ -185,15 +248,20 @@ final class OpenClawPrompts {
         return text
     }
 
-    /// Only ordinary, explicitly offered decisions belong on a one-time
-    /// confirmation sheet. Specialized evidence and grants stay in OpenClaw.
+    /// Long-lived grants must be explicitly offered by the authority.
     private static func pluginApproval(_ row: Object, id: String) -> Object? {
-        guard id.hasPrefix("plugin:"), row["scope"] == nil || row["scope"] == .null,
+        guard id.hasPrefix("plugin:"),
               let plugin = text(row["pluginId"], limit: 128),
               let title = text(row["title"], limit: 1_024),
               let description = text(row["description"], limit: 16_384),
               let offered = row["allowedDecisions"]?.array, offered.contains(.string("deny")) else { return nil }
-        let choices = offered.contains(.string("allow-once")) ? ["once", "deny"] : ["deny"]
+        var choices: [String] = []
+        for (remote, local) in [("allow-once", "once"), ("allow-always", "always"), ("deny", "deny")] {
+            if offered.contains(.string(remote)), row["unavailableDecisions"]?.array?.contains(.string(remote)) != true {
+                choices.append(local)
+            }
+        }
+        guard choices.contains("deny") else { return nil }
         var lines = ["OpenClaw plugin · " + plugin, description]
         for key in ["severity", "toolName", "detail"] {
             if let field = row[key], field != .null {
@@ -203,18 +271,17 @@ final class OpenClawPrompts {
         }
         return ["request_id": .string(id), "command": .string(title),
                 "description": .string(lines.joined(separator: "\n")), "tool_name": .string("plugin"),
-                "choices": .array(choices.map(JSON.string)), "allow_permanent": .boolean(false),
+                "choices": .array(choices.map(JSON.string)), "allow_permanent": .boolean(choices.contains("always")),
                 "allow_session": .boolean(false)]
     }
 
     private static func approval(_ row: Object, id: String) -> Object? {
         // Use only the Gateway's display command. The raw argv, environment
-        // values and systemRunPlan can contain sensitive material. Specialized
-        // scopes and proposals require review in the OpenClaw client.
-        guard let command = text(row["command"], limit: 65_536),
-              row["scope"] == nil || row["scope"] == .null, row["streamProposal"] == nil else { return nil }
+        // values and systemRunPlan can contain sensitive material.
+        guard let command = text(row["command"] ?? row["commandText"], limit: 65_536) else { return nil }
         var choices: [JSON] = []
-        for (remote, local) in [("allow-once", "once"), ("deny", "deny")] {
+        for (remote, local) in [("allow-once", "once"), ("allow-always", "always"), ("deny", "deny")] {
+            if local == "always" && row["allowedDecisions"] == nil { continue }
             if let offered = row["allowedDecisions"], offered.array?.contains(.string(remote)) != true { continue }
             if let unavailable = row["unavailableDecisions"], unavailable.array?.contains(.string(remote)) != false { continue }
             choices.append(.string(local))
@@ -235,7 +302,7 @@ final class OpenClawPrompts {
         guard description.utf8.count <= 65_536, !description.contains("\0") else { return nil }
         return ["request_id": .string(id), "command": .string(command), "description": .string(description),
                 "tool_name": .string("exec"), "choices": .array(choices),
-                "allow_permanent": .boolean(false), "allow_session": .boolean(false)]
+                "allow_permanent": .boolean(choices.contains(.string("always"))), "allow_session": .boolean(false)]
     }
 
     private struct Question {
@@ -243,46 +310,101 @@ final class OpenClawPrompts {
         let params: Object
         let multi: Bool
         let allowCustom: Bool
+        let linesFormat: Bool
+        let resourceInput: Bool
+        let allowedHosts: JSON?
+        let allowEmpty: Bool
+        let secret: Bool
         private var options: [Data: String] = [:]
 
         @MainActor
-        init?(_ row: Object, message: String?) {
-            // The ordinary Clarify sheet cannot collect credentials, request a
-            // desktop handoff or bind a resource. Never downgrade those inputs.
-            guard row["isSecret"] == nil || row["isSecret"] == .boolean(false),
-                  ["secretStore", "secretStoreExisting", "desktop", "url", "resource", "answerFormat"]
-                    .allSatisfy({ row[$0] == nil }),
-                  let id = text(row["questionId"], limit: 4_096),
+        init?(_ row: Object, message: String?, secure: Bool, baseURL: URL?, requestID: String,
+              sessionID: String, sessionKey: String) {
+            guard let id = text(row["questionId"], limit: 4_096),
                   let question = text(row["question"], limit: 65_536),
-                  let rows = row["options"]?.array, rows.count <= 12 else { return nil }
+                  let rows = row["options"]?.array, rows.count <= 64,
+                  row["isSecret"] == nil || row["isSecret"]?.boolean != nil,
+                  row["answerFormat"] == nil || row["answerFormat"] == .string("lines") else { return nil }
+            secret = row["isSecret"] == .boolean(true) || row["secretStore"] != nil
+            guard !secret || (secure && rows.isEmpty && row["desktop"] == nil && row["resource"] == nil),
+                  row["secretStoreExisting"] == nil || row["secretStore"]?.object != nil else { return nil }
+            if let binding = row["secretStore"] {
+                guard let store = binding.object, let name = text(store["name"], limit: 128),
+                      name.range(of: "^[A-Z][A-Z0-9_]*$", options: .regularExpression) != nil,
+                      store["kind"] == .string("env") || store["kind"] == .string("secret") else { return nil }
+                if let hosts = store["allowedHosts"] {
+                    guard let list = hosts.array, list.count <= 128,
+                          list.allSatisfy({ text($0, limit: 253) != nil }) else { return nil }
+                }
+            }
+            allowedHosts = row["secretStore"]?.object?["allowedHosts"]
+            if let desktop = row["desktop"] {
+                guard let source = desktop.object?["source"]?.object, let kind = source["kind"]?.string,
+                      kind == "host" || (kind == "environment" && source["environmentId"]?.string != nil)
+                          || (kind == "node" && source["nodeId"]?.string != nil) else { return nil }
+            }
+            if let resource = row["resource"] {
+                guard let selection = resource.object?["selection"]?.string, ["implicit", "explicit"].contains(selection)
+                else { return nil }
+            }
+            if let url = row["url"] {
+                guard let value = text(url, limit: 2048), let link = URL(string: value), link.scheme == "https",
+                      link.host != nil, link.user == nil, link.password == nil else { return nil }
+            }
+            allowEmpty = row["allowEmpty"] == .boolean(true) && !secret
+            linesFormat = row["answerFormat"] == .string("lines") && !secret
             self.id = id
-            multi = row["multiSelect"]?.boolean == true
-            guard !multi || !rows.isEmpty else { return nil }
-            allowCustom = rows.isEmpty || row["isOther"]?.boolean == true
+            resourceInput = row["resource"]?.object?["userOptions"] != nil
+            multi = row["multiSelect"]?.boolean == true && (!rows.isEmpty || resourceInput)
+            allowCustom = rows.isEmpty || row["isOther"]?.boolean == true || row["resource"]?.object?["userOptions"] != nil
             var lines = [question]
+            if let store = row["secretStore"]?.object, let name = store["name"]?.string {
+                lines.append((row["secretStoreExisting"] == nil ? "Save " : "Replace ") + name + " on this Gateway.")
+                if let reason = store["reason"]?.string { lines.append(reason) }
+                if let hosts = allowedHosts?.array {
+                    lines.append("Allowed hosts  " + hosts.compactMap(\.string).joined(separator: ", "))
+                }
+            } else if secret { lines.append("This value will be sent to OpenClaw.") }
             if let message, message != question { lines.insert(message, at: 0) }
             var choices: [JSON] = []
             for choice in rows {
-                guard let option = choice.object, option["preview"] == nil,
-                      option["resourceUri"] == nil, option["thumbnail"] == nil,
+                guard let option = choice.object,
                       let label = text(option["label"], limit: 10_000),
-                      let value = text(option["value"] ?? option["label"], limit: 10_000),
+                      let value = text(option["value"] ?? option["resourceUri"] ?? option["label"], limit: 10_000),
                       options.updateValue(value, forKey: Data(label.utf8)) == nil else { return nil }
                 choices.append(.string(label))
+                if let uri = option["resourceUri"]?.string { lines.append(label + "  " + uri) }
+                if let title = option["preview"]?.object?["title"]?.string { lines.append(title) }
                 if let detail = option["description"]?.string, !detail.isEmpty { lines.append("\(label) — \(detail)") }
             }
             let prompt = lines.joined(separator: "\n\n")
             guard prompt.utf8.count <= 65_536, !prompt.contains("\0") else { return nil }
-            params = ["qid": .string(id), "question": .string(prompt),
+            var input = row.filter { ["resource", "desktop", "url", "multiSelect", "questionId", "answerFormat"].contains($0.key) }
+            if !secret {
+                input["defaultAnswers"] = row["defaultAnswers"]
+                input["options"] = .array(rows)
+            }
+            input["isSecret"] = .boolean(secret)
+            input["allowEmpty"] = .boolean(allowEmpty)
+            input["requestId"] = .string(requestID)
+            input["sessionId"] = .string(sessionID)
+            input["sessionKey"] = .string(sessionKey)
+            input["gatewayBaseURL"] = baseURL.map { .string($0.absoluteString) }
+            params = ["gateway_input": .object(input), "qid": .string(id), "question": .string(prompt),
                       "choices": .array(choices), "multi_select": .boolean(multi),
                       "allows_custom_response": .boolean(allowCustom)]
         }
 
         @MainActor
         func answers(_ input: JSON?) throws -> JSON {
+            if input == .string(""), allowEmpty { return .array([]) }
             guard let raw = text(input, limit: 10_000) else { throw DirectHermesError.invalidResponse }
+            if secret { return .array([.string(raw)]) }
+            if linesFormat && options.isEmpty {
+                return .array(raw.components(separatedBy: .newlines).filter { !$0.isEmpty }.map(JSON.string))
+            }
             let selected = multi ? (try? JSONDecoder().decode([String].self, from: Data(raw.utf8))) ?? [raw] : [raw]
-            guard !selected.isEmpty, selected.count <= options.count + 1 else { throw DirectHermesError.invalidResponse }
+            guard !selected.isEmpty, selected.count <= (resourceInput ? 64 : options.count + 1) else { throw DirectHermesError.invalidResponse }
             var custom = allowCustom
             var seen = Set<Data>()
             return .array(try selected.map { label in
@@ -290,7 +412,7 @@ final class OpenClawPrompts {
                       seen.insert(Data(label.utf8)).inserted else { throw DirectHermesError.invalidResponse }
                 if let value = options[Data(label.utf8)] { return .string(value) }
                 guard custom else { throw DirectHermesError.invalidResponse }
-                custom = false
+                custom = resourceInput
                 return .string(label)
             })
         }

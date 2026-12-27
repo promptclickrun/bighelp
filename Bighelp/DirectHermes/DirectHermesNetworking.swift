@@ -65,6 +65,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     private var readyContinuation: CheckedContinuation<Void, any Error>?
     private var readyDeadline: Task<Void, Never>?
     private var pending: [String: Pending] = [:]
+    let roomTurns = CrossComputerRoomTurns()
     private var serverRequestHandlers: [String: DirectHermesServerRequestHandler] = [:]
     /// The socket that last announced it answers server requests (see advertiseServerRequests).
     private var advertisedGeneration: UUID?
@@ -398,8 +399,10 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     /// `client.capabilities {server_requests: true}`; to any other app it answers them blank itself
     /// (hermes #112548). Announce once per socket, as soon as this client has handlers. Older Hermes
     /// has no such method and needs none, so a rejection is fine; a lost socket re-announces.
+    func advertiseRoomRequests() { advertiseServerRequests() }
+
     private func advertiseServerRequests() {
-        guard isConnected, socket != nil, !terminallyClosed, !serverRequestHandlers.isEmpty,
+        guard isConnected, socket != nil, !terminallyClosed, (!serverRequestHandlers.isEmpty || roomTurns.isActive),
               advertisedGeneration != generation else { return }
         advertisedGeneration = generation
         let epoch = generation
@@ -662,6 +665,8 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     }
 
     static func outboundLimit(method: String, params: [String: BighelpJSONValue]) -> Int {
+        if method == "mcp.app.formResource" { return 9_800_000 }
+        if method == "bighelp.preferences" { return 3_700_000 }
         if DirectHermesAttachmentClient.permitsLargeFrame(method: method, params: params) {
             return DirectHermesFileAttachments.maximumFrameBytes
         }
@@ -681,6 +686,11 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             openClaw = OpenClawGateway(scope: savedConnection.workspaceAuthority?.cacheScopeID ?? savedConnection.identity) { [weak self] method, params in
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
                 return try await self.sendRequest(method, params: params, timeoutNanoseconds: 45_000_000_000)
+            }
+            if let gateway = openClaw {
+                gateway.prompts.secureTransport = endpoint.baseURL.scheme == "https" || endpoint.isLiteralLoopback
+                gateway.prompts.gatewayBaseURL = endpoint.baseURL
+                OpenClawQuestionRegistry.register(gateway, baseURL: endpoint.baseURL, http: authenticator.http)
             }
             openClaw?.exchangeTalkOffer = { [weak self] ticket, offer in
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
@@ -799,6 +809,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                     // frame. Its response remains ordered and starts only now.
                     startWriter(epoch: epoch)
                 }
+                roomTurns.receive(event)
                 onEvent?(event)
             case .request(let request):
                 acceptServerRequest(request, epoch: epoch)
@@ -822,7 +833,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         case .accepted:
             break
         }
-        guard let handler = serverRequestHandlers[request.method] else {
+        guard let handler = roomTurns.handler(for: request) ?? serverRequestHandlers[request.method] else {
             queueServerResponse(
                 request,
                 response: .error(code: -32601, message: "Method not supported by this client"),
@@ -1090,6 +1101,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         readyEvent = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
+        roomTurns.disconnect()
         openClaw = nil
         readerTask?.cancel()
         readerTask = nil

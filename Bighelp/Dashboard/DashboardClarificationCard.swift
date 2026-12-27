@@ -26,6 +26,7 @@ struct DashboardClarificationAttentionCard: View {
         self.draft = model.clarificationDraft(itemID: itemID, request: request)
     }
 
+    @State private var individual: [Int: String] = [:]
     @Bindable private var draft: DashboardClarificationDraft
 
     private var accessibilityIdentifiers: DashboardClarificationAccessibilityIdentifiers {
@@ -86,6 +87,7 @@ struct DashboardClarificationAttentionCard: View {
             .opacity(isExpired ? 0.68 : 1)
         }
         .accessibilityIdentifier(accessibilityIdentifiers.card(itemID: itemID))
+        .onChange(of: itemID) { _, _ in individual.removeAll() }
     }
 
     private var isResolving: Bool {
@@ -106,6 +108,15 @@ struct DashboardClarificationAttentionCard: View {
                 .textSelection(.enabled)
                 .accessibilityIdentifier(accessibilityIdentifiers.question(questionIndex))
 
+            if let input = question.gatewayInput {
+                OpenClawQuestionField(input: input, custom: question.allowsCustomResponse, answer: Binding(
+                    get: { individual[questionIndex] ?? "" },
+                    set: { value in
+                        individual[questionIndex] = value
+                        if !value.isEmpty { draft.setSelectedIndices([], questionIndex: questionIndex) }
+                    }))
+                    .disabled(!canRespond || isResolving)
+            }
             if let locked = question.lockedAnswer {
                 Label(locked, systemImage: "lock.fill")
                     .foregroundStyle(theme.secondaryText)
@@ -184,6 +195,7 @@ struct DashboardClarificationAttentionCard: View {
             selected = [choiceIndex]
         }
         if request.questions.count == 1 { draft.customResponse = "" }
+        individual[questionIndex] = nil
         draft.setSelectedIndices(selected, questionIndex: questionIndex)
         if questionIndex == 0 {
             draft.selectedChoices = Set(selected.compactMap { index in
@@ -200,7 +212,7 @@ struct DashboardClarificationAttentionCard: View {
             ($0, draft.selectedIndices(questionIndex: $0))
         })
         guard let values = ClarificationAnswers.answers(for: shapes, selections: selections,
-                                                        ownWords: draft.customResponse) else { return nil }
+                                                        ownWords: draft.customResponse, individual: individual) else { return nil }
         let response = DashboardClarificationResponse(answers: zip(request.questions, values).map {
             DashboardClarificationAnswer(questionID: $0.id, value: $1)
         })
@@ -208,7 +220,7 @@ struct DashboardClarificationAttentionCard: View {
     }
 
     private func requiresExplicitDone() -> Bool {
-        ClarificationAnswers.needsDone(shapes, ownWords: draft.customResponse)
+        shapes.contains(where: { $0.gatewayInput != nil }) || ClarificationAnswers.needsDone(shapes, ownWords: draft.customResponse)
     }
 
     private func submitCompletedResponse() {
@@ -218,6 +230,7 @@ struct DashboardClarificationAttentionCard: View {
 
     private func submit(_ response: DashboardClarificationResponse) {
         guard !isResolving else { return }
+        individual.removeAll()
         Task { await model.respondToClarification(itemID: itemID, response: response) }
     }
 

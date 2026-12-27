@@ -159,6 +159,7 @@ struct DirectHermesPromptResponseView: View {
     @Environment(\.directHermesWorkspace) private var workspace
     @BighelpThemeReader private var theme
     /// One answer in your own words for the whole prompt (`ClarificationAnswers`).
+    @State private var individual: [Int: String] = [:]
     @State private var ownWords = ""
     @State private var selections: [Int: Set<Int>] = [:]
     @State private var initializedPromptID: String?
@@ -261,6 +262,7 @@ struct DirectHermesPromptResponseView: View {
                 .accessibilityIdentifier(
                     "direct-hermes.clarification.question.\(questionIndex).\(prompt.id)"
                 )
+            gatewayField(question, at: questionIndex)
             if let locked = question.lockedAnswer {
                 Label(locked, systemImage: "lock.fill")
                     .foregroundStyle(.secondary)
@@ -289,9 +291,22 @@ struct DirectHermesPromptResponseView: View {
         }
     }
 
+    @ViewBuilder
+    private func gatewayField(_ question: DirectHermesPrompt.Question, at index: Int) -> some View {
+        if let input = question.gatewayInput {
+            OpenClawQuestionField(input: input, custom: question.allowsCustomResponse, answer: Binding(
+                get: { individual[index] ?? "" },
+                set: { value in
+                    individual[index] = value
+                    if !value.isEmpty { selections[index] = [] }
+                }))
+        }
+    }
+
     private func initializeDrafts() {
         guard initializedPromptID != prompt.id, let clarification = prompt.clarification else { return }
         initializedPromptID = prompt.id
+        individual = [:]
         if let saved = client.promptAnswerDrafts[prompt.attentionKey] {
             ownWords = saved.ownWords
             selections = saved.selections
@@ -327,6 +342,7 @@ struct DirectHermesPromptResponseView: View {
             selected = [choiceIndex]
         }
         if clarification.questions.count == 1 { ownWords = "" }
+        individual[questionIndex] = nil
         selections[questionIndex] = selected
         guard let complete = completeAnswers(for: clarification),
               !requiresExplicitDone(clarification) else { return }
@@ -337,7 +353,7 @@ struct DirectHermesPromptResponseView: View {
         for clarification: DirectHermesPrompt.Clarification
     ) -> [String: String]? {
         guard let values = ClarificationAnswers.answers(
-            for: clarification.questions.map(\.answerShape), selections: selections, ownWords: ownWords
+            for: clarification.questions.map(\.answerShape), selections: selections, ownWords: ownWords, individual: individual
         ) else { return nil }
         var result: [String: String] = [:]
         for (question, answer) in zip(clarification.questions, values) {
@@ -347,7 +363,7 @@ struct DirectHermesPromptResponseView: View {
     }
 
     private func requiresExplicitDone(_ clarification: DirectHermesPrompt.Clarification) -> Bool {
-        clarification.isBatch
+        clarification.isBatch || clarification.questions.contains(where: { $0.gatewayInput != nil })
             || ClarificationAnswers.needsDone(clarification.questions.map(\.answerShape), ownWords: ownWords)
     }
 
@@ -384,6 +400,7 @@ struct DirectHermesPromptResponseView: View {
             defer { isSubmitting = false }
             do {
                 try await operation()
+                individual.removeAll()
                 onResolved?(outcome)
             } catch { self.error = DirectHermesConversationClient.safeMessage(error) }
         }
@@ -475,6 +492,7 @@ struct DirectHermesPromptResponseView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("direct-hermes.clarification.question.\(questionIndex).\(prompt.id)")
 
+                gatewayField(question, at: questionIndex)
                 if let locked = question.lockedAnswer {
                     Label(locked, systemImage: "lock.fill")
                         .font(.bighelp(.subheadline))

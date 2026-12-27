@@ -2,6 +2,8 @@
 
 This is the source inventory for the port. It describes the **baseline** used to judge coverage, including APIs that a particular host may disable. The OpenClaw references below identify translation targets. An RPC existing upstream says nothing about whether this client implements it.
 
+Review the [OpenClaw implementation checklist](COVERAGE.md) for supported workflows, plugin requirements and remaining gaps.
+
 ## What crosses the boundary
 
 The audit uses [Bighelp 748fa58f](https://github.com/promptclickrun/bighelp/tree/748fa58f6a27aeb8f2a242d3cc6101c3c3956386) and [bighelp-plugin 3.58.1, 048ec566](https://github.com/promptclickrun/bighelp-plugin/tree/048ec5661cf6b0271176063d5303cad61b909b24). It covers what Bighelp calls, handles or registers. Unrelated upstream Hermes endpoints fall outside that scope.

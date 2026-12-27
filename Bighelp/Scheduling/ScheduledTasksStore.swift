@@ -49,15 +49,16 @@ final class ScheduledTasksStore {
         agentFilterID = initialAgentID
     }
 
-    private var openClaw: DirectHermesWorkspaceClient? {
+    private var directClient: DirectHermesScheduledTasksClient? {
         // Resolve the current owner on every read. Holding the underlying
         // client here would keep the previous computer after a host switch.
         if let proxy = client as? WorkspaceScheduledTasksProxy,
            let current = try? proxy.box.value() {
-            return (current as? DirectHermesScheduledTasksClient)?.openClawWorkspace
+            return current as? DirectHermesScheduledTasksClient
         }
-        return (client as? DirectHermesScheduledTasksClient)?.openClawWorkspace
+        return client as? DirectHermesScheduledTasksClient
     }
+    private var openClaw: DirectHermesWorkspaceClient? { directClient?.openClawWorkspace }
     var usesOpenClaw: Bool { openClaw != nil }
     func scheduleModels(agentID: String) async -> [String] {
         (try? await openClaw?.scheduleModels(profile: agentID)) ?? []
@@ -430,20 +431,23 @@ final class ScheduledTasksStore {
         schedule: ScheduleInput,
         deliveryTarget: String? = nil,
         openClawModel: String? = nil,
+        openClawSchedule: [String: BighelpJSONValue]? = nil,
         agentID: String? = nil
     ) async throws {
         let task = try requireTask(id: id, agentID: agentID)
         let resolvedDeliveryTarget = deliveryTarget ?? task.deliveryTarget
-        let changes = ScheduledTaskChanges(
+        var changes = ScheduledTaskChanges(
             name: name,
             instructions: instructions,
             schedule: schedule,
             deliveryTarget: resolvedDeliveryTarget,
             openClawModel: openClawModel
         )
+        changes.openClawSchedule = openClawSchedule
+        let reviewed = changes
         try await mutate(task, operation: {
             self.errorMessage = nil
-            return try await self.client.update(id: id, agentID: task.agentID, changes: changes)
+            return try await self.client.update(id: id, agentID: task.agentID, changes: reviewed)
         }, commit: { updated in
             try self.accept(updated, for: task)
             self.recoverableDraft = nil
@@ -462,7 +466,10 @@ final class ScheduledTasksStore {
     func setPaused(_ paused: Bool, id: String, agentID: String? = nil) async throws {
         let task = try requireTask(id: id, agentID: agentID)
         try await mutate(task, operation: {
-            try await self.client.setPaused(paused, id: id, agentID: task.agentID)
+            if task.openClawRevision != nil, let direct = self.directClient {
+                return try await direct.controlOpenClaw(task, run: false, pause: paused)
+            }
+            return try await self.client.setPaused(paused, id: id, agentID: task.agentID)
         }, commit: { updated in
             try self.accept(updated, for: task)
         })
@@ -471,7 +478,10 @@ final class ScheduledTasksStore {
     func runNow(id: String, agentID: String? = nil) async throws {
         let task = try requireTask(id: id, agentID: agentID)
         try await mutate(task, operation: {
-            try await self.client.runNow(id: id, agentID: task.agentID)
+            if task.openClawRevision != nil, let direct = self.directClient {
+                return try await direct.controlOpenClaw(task, run: true)
+            }
+            return try await self.client.runNow(id: id, agentID: task.agentID)
         }, commit: { updated in
             try self.accept(updated, for: task)
             await self.loadRuns(id: updated.id, agentID: updated.agentID)

@@ -748,7 +748,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                                body: removing("profile", from: removing("id", from: payload))))
         case .scheduledTaskPause, .scheduledTaskResume, .scheduledTaskRun, .scheduledTaskDelete:
             let id = try pathIdentifier(payload["id"])
-            try fields(payload, allowed: ["id", "profile"], required: ["id", "profile"])
+            let allowed: Set<String> = openClaw ? ["id", "profile", "expected_revision"] : ["id", "profile"]
+            try fields(payload, allowed: allowed, required: ["id", "profile"])
             let action = operation == .scheduledTaskPause ? "pause" : operation == .scheduledTaskResume ? "resume" : "trigger"
             let path = operation == .scheduledTaskDelete ? "/api/cron/jobs/\(id)" : "/api/cron/jobs/\(id)/\(action)"
             return .http(.init(path: path, method: operation == .scheduledTaskDelete ? .delete : .post,

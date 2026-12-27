@@ -296,6 +296,7 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         var fields = try await fields(name: draft.name, instructions: draft.instructions,
             schedule: draft.schedule, delivery: draft.deliveryTarget, profile: profile)
         if openClawWorkspace != nil {
+            fields["openclaw_schedule"] = draft.openClawSchedule.map(BighelpJSONValue.object)
             fields["allow_bot_tools"] = .boolean(draft.allowOpenClawTools)
             fields["timezone"] = .string(draft.schedule.timeZoneID)
             if let model = draft.openClawModel, !model.isEmpty { fields["model"] = .string(model) }
@@ -315,6 +316,7 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
             schedule: changes.schedule, delivery: changes.deliveryTarget, profile: profile,
             allowsEmptyInstructions: true)
         if openClawWorkspace != nil {
+            fields["openclaw_schedule"] = changes.openClawSchedule.map(BighelpJSONValue.object)
             if let zone = changes.schedule.requestedTimeZoneID { fields["timezone"] = .string(zone) }
             if let model = changes.openClawModel { fields["model"] = model.isEmpty ? .null : .string(model) }
         }
@@ -372,12 +374,23 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
         return ["name": .string(name), "prompt": .string(instructions), "schedule": .string(request), "deliver": .string(target)]
     }
 
+    func controlOpenClaw(_ task: ScheduledTask, run: Bool, pause: Bool = false) async throws -> ScheduledTask {
+        guard openClawWorkspace != nil, let revision = task.openClawRevision else { throw WorkspaceClientError.conflict }
+        let operation: WorkspaceOperation = run ? .scheduledTaskRun : (pause ? .scheduledTaskPause : .scheduledTaskResume)
+        let result = try await mutate(operation, id: task.id, profile: task.agentID,
+                                      capability: run ? .schedulesRun : .schedulesEdit, revision: revision)
+        guard run || result.status == (pause ? .paused : .active) else { throw WorkspaceClientError.outcomeUnknown }
+        return result
+    }
+
     private func mutate(_ operation: WorkspaceOperation, id: String, profile: String,
-                        capability: WorkspaceCapability) async throws -> ScheduledTask {
+                        capability: WorkspaceCapability, revision: String? = nil) async throws -> ScheduledTask {
         let profile = try DirectHermesCoreRequestScope.profile(profile)
         let id = try DirectHermesCoreRequestScope.identifier(id)
         try scope.require(capability, profile: profile)
-        let result = try await scope.perform(operation, ["profile": .string(profile), "id": .string(id)])
+        var params: [String: BighelpJSONValue] = ["profile": .string(profile), "id": .string(id)]
+        params["expected_revision"] = revision.map(BighelpJSONValue.string)
+        let result = try await scope.perform(operation, params)
         let task = try DirectHermesScheduledTaskCodec.task(.object(result), profile: profile)
         guard task.id.utf8.elementsEqual(id.utf8) else { throw WorkspaceClientError.outcomeUnknown }
         return task
@@ -395,9 +408,13 @@ final class DirectHermesScheduledTasksClient: ScheduledTasksClient {
                 guard saved == (value.string ?? "") else { throw WorkspaceClientError.outcomeUnknown }
             }
         }
-        guard let name = fields["name"]?.string, task.name.utf8.elementsEqual(name.utf8),
-              let prompt = fields["prompt"]?.string, task.instructions.utf8.elementsEqual(prompt.utf8),
-              let deliver = fields["deliver"]?.string, task.deliveryTarget.utf8.elementsEqual(deliver.utf8),
+        let config = openClawWorkspace != nil ? fields["openclaw_schedule"]?.object : nil
+        // OpenClaw checks saved code and destination before projecting safe display fields.
+        let code = ["command", "script"].contains(config?["kind"]?.string ?? "")
+        guard config == nil || task.openClawKind == config?["kind"]?.string,
+              let name = fields["name"]?.string, task.name.utf8.elementsEqual(name.utf8),
+              let prompt = fields["prompt"]?.string, code || task.instructions.utf8.elementsEqual(prompt.utf8),
+              let deliver = fields["deliver"]?.string, config != nil || task.deliveryTarget.utf8.elementsEqual(deliver.utf8),
               let request = fields["schedule"]?.string,
               DirectHermesScheduledTaskCodec.matches(task, request: request) else {
             throw WorkspaceClientError.outcomeUnknown

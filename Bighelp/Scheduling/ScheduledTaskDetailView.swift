@@ -6,6 +6,7 @@ struct ScheduledTaskDetailView: View {
     @State private var isEditorPresented = false
     @State private var isDeleteConfirmationPresented = false
     @State private var isRunConfirmationPresented = false
+    @State private var confirmEnable = false
     @State private var isDuplicatePickerPresented = false
     @State private var isAdvancedExpanded = false
     @Environment(\.nerdModeEnabled) private var nerdModeEnabled
@@ -70,6 +71,11 @@ struct ScheduledTaskDetailView: View {
                     Button("Delete", role: .destructive) { Task { await delete(task) } }
                 } message: {
                     Text(presentation(for: task).deleteConfirmationMessage)
+                }
+                .confirmationDialog("Enable scheduled runs?", isPresented: $confirmEnable, titleVisibility: .visible) {
+                    Button("Resume") { Task { try? await store.setPaused(false, id: task.id, agentID: task.agentID) } }
+                } message: {
+                    Text(task.openClawPolicy)
                 }
                 .confirmationDialog(store.usesOpenClaw ? "Run this OpenClaw task now?" : "Run and resume this task?", isPresented: $isRunConfirmationPresented, titleVisibility: .visible) {
                     Button(store.usesOpenClaw ? "Run now" : "Run and resume") { Task { try? await store.runNow(id: task.id, agentID: task.agentID) } }
@@ -156,7 +162,8 @@ struct ScheduledTaskDetailView: View {
                 .accessibilityIdentifier("scheduled-task.run-now")
             actionTile(task.isPaused ? "Resume" : "Pause",
                        systemImage: task.isPaused ? "play.circle" : "pause.fill") {
-                Task { try? await store.setPaused(!task.isPaused, id: task.id, agentID: task.agentID) }
+                if task.openClawAdvanced && task.isPaused { confirmEnable = true }
+                else { Task { try? await store.setPaused(!task.isPaused, id: task.id, agentID: task.agentID) } }
             }
             .disabled(!presentation.action(.pauseOrResume).isEnabled || isPending)
             .accessibilityHint(presentation.action(.pauseOrResume).reason ?? "")
@@ -268,7 +275,7 @@ struct ScheduledTaskDetailView: View {
             detailLine("Next run", nextRunValue(task), systemImage: "clock")
             detailLine("Results go to", deliveryName(task), systemImage: "paperplane")
             if store.usesOpenClaw {
-                detailLine("Tools", task.openClawPolicy, systemImage: "wrench")
+                detailLine("Execution", task.openClawPolicy, systemImage: "wrench")
                 if let zone = task.openClawTimeZone { detailLine("Time zone", zone, systemImage: "globe") }
             }
             detailLine(
@@ -417,6 +424,7 @@ struct ScheduledTaskDetailView: View {
     }
 
     private func deliveryName(_ task: ScheduledTask) -> String {
+        if let destination = task.openClawDestination { return destination }
         let name = store.deliveryTargets.first(where: { $0.id == task.deliveryTarget })?.name
         return ScheduledTaskDeliverySelection.displayName(id: task.deliveryTarget, name: name ?? task.deliveryTarget)
     }

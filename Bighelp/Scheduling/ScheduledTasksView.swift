@@ -194,6 +194,9 @@ struct ScheduledTasksView: View {
             ProgressView()
                 .frame(minWidth: BighelpTokens.hitTarget, minHeight: BighelpTokens.hitTarget)
                 .accessibilityLabel("Updating \(task.name)")
+        } else if task.openClawAdvanced && task.isPaused {
+            // Advanced jobs require the detail view's explicit resume review.
+            Image(systemName: "chevron.right").foregroundStyle(theme.tertiaryText).accessibilityHidden(true)
         } else if task.status == .active || task.status == .paused {
             Toggle(isOn: enabledBinding(task)) {
                 Text("Run \(task.name) on schedule")

@@ -43,6 +43,10 @@ enum DirectHermesScheduledTaskCodec {
         )
         if let tools = row["openclaw_tools"]?.boolean {
             task.openClawTools = tools
+            task.openClawKind = row["openclaw_kind"]?.string
+            task.openClawDestination = row["openclaw_destination"]?.string
+            task.openClawShared = row["openclaw_shared"] == .boolean(true)
+            task.openClawRevision = row["openclaw_revision"]?.string
             task.openClawManaged = row["openclaw_managed"]?.boolean
             task.openClawTimeZone = openClawZone
             task.model = row["model"]?.string

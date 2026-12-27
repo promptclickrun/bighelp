@@ -29,8 +29,14 @@ extension OpenClawWorkspace {
     func schedules(_ request: DirectHermesHTTPRequest, path: [String], profile: String,
                    query: [String: String]) async throws -> JSON? {
         if request.path == "/api/cron/delivery-targets", request.method == .get {
-            return .object(["targets": .array([.object(["id": .string("local"),
-                "name": .string("Save the result"), "home_target_set": .boolean(true)])])])
+            var targets: [JSON] = [.object(["id": .string("local"), "name": .string("Save the result"),
+                                            "home_target_set": .boolean(true)])]
+            // Only advertise channel IDs. Account properties, credentials and
+            // destinations stay on the computer until the operator chooses one.
+            for id in await scheduleChannels().prefix(63) {
+                targets.append(.object(["id": .string(id), "name": .string(id), "home_target_set": .boolean(false)]))
+            }
+            return .object(["targets": .array(targets)])
         }
         guard path.starts(with: ["api", "cron", "jobs"]), path.count <= 5 else { return nil }
         let row = try await agent(profile)
@@ -41,12 +47,10 @@ extension OpenClawWorkspace {
                 guard let body = request.body else { throw WorkspaceClientError.invalidRequest }
                 var params = try await schedulePatch(body, previous: nil, profile: profile)
                 params["agentId"] = .string(row.id)
-                params["sessionTarget"] = .string("isolated")
                 params["wakeMode"] = .string("now")
                 let added = try await call("cron.add", params)
                 guard let job = added.object, Self.belongs(job, to: row), job["agentId"] == params["agentId"],
-                      job["sessionTarget"] == .string("isolated"), job["delivery"]?.object?["mode"] == .string("none"),
-                      job["payload"]?.object?["toolsAllow"] == params["payload"]?.object?["toolsAllow"] else {
+                      Self.saved(job, patch: params, previous: nil) else {
                     throw WorkspaceClientError.outcomeUnknown
                 }
                 return try Self.task(job, profile: row.profile, requested: body["schedule"]?.string)
@@ -68,16 +72,16 @@ extension OpenClawWorkspace {
             return try await runs(row, id: id, limit: limit, isolated: job["sessionTarget"] == .string("isolated"))
         }
 
-        // Leave scripts, shell commands, shared sessions and external delivery
-        // in OpenClaw. The app's review sheet cannot describe those effects.
-        guard job["agentId"]?.string == row.id, job["payload"]?.object?["kind"] == .string("agentTurn"),
-              job["sessionTarget"] == .string("isolated"), job["delivery"]?.object?["mode"] == .string("none"),
-              job["canManage"] != .boolean(false), let revision = job["configRevision"]?.string,
-              ["at", "every", "cron"].contains(job["schedule"]?.object?["kind"]?.string ?? "")
-        else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+        guard job["agentId"]?.string == row.id, Self.manageable(job),
+              let revision = job["configRevision"]?.string, !revision.isEmpty else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        let expected = query["expected_revision"] ?? request.body?["updates"]?.object?["openclaw_schedule"]?.object?["revision"]?.string
+        if let expected, expected != revision { throw WorkspaceClientError.conflict }
         var payload = key
         let action = path.count == 5 ? path[4] : ""
         if request.method != .delete && action != "pause" {
+            if Self.advanced(job), expected == nil { throw WorkspaceClientError.conflict }
             guard job["reauthorizationRequired"] != .boolean(true),
                   job["delivery"]?.object?["failureDestination"] == nil,
                   job["failureAlert"] == nil || job["failureAlert"] == .boolean(false) else {
@@ -112,9 +116,7 @@ extension OpenClawWorkspace {
         payload["expectedConfigRevision"] = .string(revision)
         let updated = try await call("cron.update", payload).object
         guard let updated, updated["id"] == .string(id), Self.belongs(updated, to: row),
-              updated["payload"]?.object?["toolsAllow"] == job["payload"]?.object?["toolsAllow"],
-              updated["delivery"]?.object?["mode"] == .string("none"),
-              updated["sessionTarget"] == .string("isolated") else {
+              let patch = payload["patch"]?.object, Self.saved(updated, patch: patch, previous: job) else {
             throw WorkspaceClientError.outcomeUnknown
         }
         return try Self.task(updated, profile: profile, requested: request.body?["updates"]?.object?["schedule"]?.string)
@@ -189,17 +191,19 @@ extension OpenClawWorkspace {
             "schedule": expression, "enabled": .boolean(enabled), "state": .string(status),
             "deliver": .string(local ? "local" : "OpenClaw"),
             "prompt": payload["message"] ?? payload["text"] ?? .string(""),
-            "no_agent": .boolean(payload["kind"] != .string("agentTurn"))]
+            "no_agent": .boolean(false)]
+        task["openclaw_kind"] = payload["kind"]
+        task["openclaw_revision"] = job["configRevision"]
+        task["openclaw_shared"] = .boolean(job["sessionTarget"] != .string("isolated"))
+        task["openclaw_destination"] = deliverySummary(job["delivery"]?.object).map(JSON.string)
         let tools = payload["toolsAllow"]?.array
         task["openclaw_tools"] = .boolean(tools?.isEmpty != true)
-        task["openclaw_managed"] = .boolean(local && job["agentId"] != nil &&
-            payload["kind"] == .string("agentTurn") && job["sessionTarget"] == .string("isolated")
-            && job["canManage"] != .boolean(false) && ["at", "cron", "every"].contains(kind))
+        task["openclaw_managed"] = .boolean(manageable(job))
         if kind == "cron", let zone = schedule["tz"]?.string, TimeZone(identifier: zone) != nil {
             task["openclaw_timezone"] = .string(zone)
         }
         task["last_status"] = last
-        task["last_error"] = state["lastError"]
+        task["last_error"] = state["lastError"]?.string.map { .string(Self.schedulePreview($0)) }
         task["last_run_at"] = state["lastRunAtMs"]?.number.map { .number($0 / 1000) }
         task["next_run_at"] = state["nextRunAtMs"]?.number.map { .number($0 / 1000) }
         if let model = payload["model"]?.string, validModel(model) {
@@ -208,6 +212,11 @@ extension OpenClawWorkspace {
             if !parsed.provider.isEmpty { task["provider"] = .string(parsed.provider) }
         }
         return .object(task)
+    }
+
+    private static func schedulePreview(_ value: String) -> String {
+        HermesLogRedactor.redact(String(value.prefix(2_048))).replacingOccurrences(
+            of: #"https?://[^\s<>]+"#, with: "[link]", options: .regularExpression)
     }
 
     private static func scheduleDate(_ raw: String) -> Date? {
@@ -224,19 +233,141 @@ extension OpenClawWorkspace {
         return amount * factor
     }
 
+    private func scheduleChannels() async -> [String] {
+        guard let platforms = try? await channels().object?["platforms"]?.array else { return [] }
+        return platforms.compactMap { entry in
+            guard let row = entry.object, let id = row["id"]?.string, id != "local",
+                  id.wholeMatch(of: /[a-z][a-z0-9_-]{0,63}/) != nil,
+                  row["configured"] == .boolean(true), row["enabled"] == .boolean(true) else { return nil }
+            return id
+        }
+    }
+
+    private static func webhookHost(_ target: String) -> String? {
+        guard target.utf8.count <= 2048, let url = URLComponents(string: target),
+              url.scheme == "https", url.user == nil, url.password == nil,
+              url.fragment == nil, let host = url.host, host.contains("."), !host.hasSuffix(".local"),
+              host.wholeMatch(of: /[a-zA-Z0-9.-]+/) != nil, host.last?.isLetter == true else { return nil }
+        return host
+    }
+
+    /// Never display webhook paths, query strings, account settings, command
+    /// arguments, environment variables or stored JavaScript in the task list.
+    private static func deliverySummary(_ delivery: Object?) -> String? {
+        switch delivery?["mode"]?.string {
+        case "none": return "Local only"
+        case "announce":
+            guard let channel = delivery?["channel"]?.string, channel.wholeMatch(of: /[a-z][a-z0-9_-]{0,63}/) != nil,
+                  let to = delivery?["to"]?.string, to.wholeMatch(of: /[a-zA-Z0-9+@_.:#-]{1,256}/) != nil else { return nil }
+            return "\(channel) · \(to)"
+        case "webhook":
+            guard let to = delivery?["to"]?.string, let host = webhookHost(to) else { return nil }
+            return "Webhook · " + host
+        default: return nil
+        }
+    }
+
+    private static func manageable(_ job: Object) -> Bool {
+        guard job["canManage"] != .boolean(false), let agent = job["agentId"]?.string,
+              let session = job["sessionTarget"]?.string,
+              ["at", "every", "cron"].contains(job["schedule"]?.object?["kind"]?.string ?? ""),
+              deliverySummary(job["delivery"]?.object) != nil else { return false }
+        switch job["payload"]?.object?["kind"]?.string {
+        case "agentTurn": return session == "isolated" || session == "current" || session.hasPrefix("session:agent:" + agent + ":")
+        case "systemEvent": return session == "main"
+        case "command", "script": return session == "isolated"
+        default: return false
+        }
+    }
+
+    private static func advanced(_ job: Object) -> Bool {
+        job["payload"]?.object?["kind"] != .string("agentTurn") || job["sessionTarget"] != .string("isolated")
+            || job["delivery"]?.object?["mode"] != .string("none")
+    }
+
+    private static func saved(_ job: Object, patch: Object, previous: Object?) -> Bool {
+        let before = previous?["payload"]?.object
+        let written = patch["payload"]?.object
+        let after = job["payload"]?.object
+        guard job["sessionTarget"] == (patch["sessionTarget"] ?? previous?["sessionTarget"]),
+              job["agentId"] == (patch["agentId"] ?? previous?["agentId"]),
+              patch["enabled"] == nil || job["enabled"] == patch["enabled"],
+              after?["toolsAllow"] == (before?["toolsAllow"] ?? written?["toolsAllow"]) else { return false }
+        for key in ["kind", "message", "text", "script", "argv"] {
+            if after?[key] != (written?[key] ?? before?[key]) { return false }
+        }
+        let delivery = job["delivery"]?.object
+        if let change = patch["delivery"]?.object {
+            guard delivery?["mode"] == change["mode"] else { return false }
+            if change["mode"] != .string("none"), delivery?["to"] != change["to"] { return false }
+            if change["mode"] == .string("announce"), delivery?["channel"] != change["channel"] { return false }
+        } else if job["delivery"] != previous?["delivery"] { return false }
+        return true
+    }
+
+    private func scheduleDelivery(_ config: Object, previous: Object?) async throws -> JSON? {
+        let mode = config["mode"]?.string ?? (previous == nil ? "none" : "keep")
+        var delivery: Object = ["mode": .string(mode)]
+        switch mode {
+        case "keep" where previous != nil: return nil
+        case "none": break
+        case "announce":
+            let channel = try Self.required(config["channel"])
+            guard await scheduleChannels().contains(channel) else { throw WorkspaceClientError.invalidRequest }
+            delivery["channel"] = .string(channel)
+            delivery["to"] = config["to"]
+        case "webhook":
+            let text = try Self.required(config["to"])
+            guard !text.contains("?"), !text.contains("\\"), Self.webhookHost(text) != nil else {
+                throw WorkspaceClientError.invalidRequest
+            }
+            delivery["to"] = .string(text)
+        default: throw WorkspaceClientError.invalidRequest
+        }
+        guard Self.deliverySummary(delivery) != nil else { throw WorkspaceClientError.invalidRequest }
+        return .object(delivery)
+    }
+
     private func schedulePatch(_ fields: Object, previous: Object?, profile: String) async throws -> Object {
         guard Set(fields.keys).isSubset(of: ["name", "prompt", "schedule", "deliver", "paused",
-                                            "timezone", "model", "allow_bot_tools"]),
+                                            "timezone", "model", "allow_bot_tools", "openclaw_schedule"]),
               fields["deliver"] == .string("local") else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
-        let name = try Self.required(fields["name"]), prompt = try Self.required(fields["prompt"])
-        let raw = try Self.required(fields["schedule"])
-        var turn: Object = ["kind": .string("agentTurn"), "message": .string(prompt)]
-        // Without an explicit cap the Gateway grants all configured tools.
-        // Existing jobs retain their exact policy via the native partial patch.
-        if previous == nil {
+        let name = try Self.required(fields["name"]), raw = try Self.required(fields["schedule"])
+        let config = fields["openclaw_schedule"]?.object ?? [:]
+        let kind = config["kind"]?.string ?? "agentTurn"
+        guard fields["openclaw_schedule"] == nil || fields["openclaw_schedule"]?.object != nil,
+              Set(config.keys).isSubset(of: ["kind", "mode", "to", "channel", "revision", "acknowledged"]),
+              previous == nil || previous?["payload"]?.object?["kind"] == .string(kind),
+              previous == nil || fields["allow_bot_tools"] == nil,
+              kind == "agentTurn" || fields["model"] == nil else { throw WorkspaceClientError.invalidRequest }
+        let delivery = try await scheduleDelivery(config, previous: previous)
+        let advanced = kind != "agentTurn" || (delivery?.object?["mode"] ?? previous?["delivery"]?.object?["mode"]) != .string("none")
+            || (previous != nil && previous?["sessionTarget"] != .string("isolated"))
+        guard !advanced || config["acknowledged"] == .boolean(true) else { throw WorkspaceClientError.invalidRequest }
+        let text = fields["prompt"]?.string ?? ""
+        var turn: Object = ["kind": .string(kind)]
+        switch kind {
+        case "agentTurn": turn["message"] = .string(try Self.required(fields["prompt"]))
+        case "systemEvent": turn["text"] = .string(try Self.required(fields["prompt"]))
+        case "script":
+            guard text.utf8.count <= 65536, !text.isEmpty || previous != nil else { throw WorkspaceClientError.invalidRequest }
+            if !text.isEmpty { turn["script"] = .string(text) }
+        case "command":
+            guard fields["allow_bot_tools"] != .boolean(true) else { throw WorkspaceClientError.invalidRequest }
+            if !text.isEmpty || previous == nil {
+                guard let argv = try? JSONDecoder().decode([String].self, from: Data(text.utf8)),
+                      (1...128).contains(argv.count), argv.first?.isEmpty == false,
+                      argv.allSatisfy({ !$0.contains("\0") && $0.utf8.count <= 8192 }) else {
+                    throw WorkspaceClientError.invalidRequest
+                }
+                turn["argv"] = .array(argv.map(JSON.string))
+            }
+        default: throw WorkspaceClientError.invalidRequest
+        }
+        // Commands are host processes outside agent tool policy. All other
+        // new jobs default to an explicit empty cap. Edits retain the old cap.
+        if previous == nil && kind != "command" {
             turn["toolsAllow"] = fields["allow_bot_tools"] == .boolean(true) ? .array([.string("*")]) : .array([])
-        } else if fields["allow_bot_tools"] != nil {
-            throw WorkspaceClientError.invalidRequest
         }
         if let value = fields["model"], value != previous?["payload"]?.object?["model"] {
             if value == .null && previous != nil { turn["model"] = .null }
@@ -267,10 +398,12 @@ extension OpenClawWorkspace {
             }
             schedule["staggerMs"] = previous?["schedule"]?.object?["staggerMs"] ?? .integer(0)
         } else { throw WorkspaceClientError.invalidRequest }
-        var patch: Object = ["name": .string(name), "schedule": .object(schedule),
-            "payload": .object(turn),
-            "delivery": .object(["mode": .string("none")])]
+        var patch: Object = ["name": .string(name), "schedule": .object(schedule)]
+        if turn.count > 1 { patch["payload"] = .object(turn) }
+        patch["delivery"] = delivery
+        if previous == nil { patch["sessionTarget"] = .string(kind == "systemEvent" ? "main" : "isolated") }
         if let paused = fields["paused"]?.boolean { patch["enabled"] = .boolean(!paused) }
+        if previous == nil && advanced { patch["enabled"] = .boolean(false) }
         if previous == nil || previous?["schedule"]?.object?["kind"] != schedule["kind"] {
             patch["deleteAfterRun"] = .boolean(false)
         }
@@ -335,7 +468,7 @@ extension OpenClawWorkspace {
             var result: Object = ["id": .string(run), "profile": .string(row.profile), "source": .string("cron"),
                 "is_active": .boolean(false), "started_at": .number(start / 1000), "ended_at": .number(end / 1000),
                 "last_active": .number(end / 1000)]
-            result["preview"] = (entry["summary"] ?? entry["error"])?.string.map { .string(String($0.prefix(2048))) }
+            result["preview"] = (entry["summary"] ?? entry["error"])?.string.map { .string(Self.schedulePreview($0)) }
             result["title"] = entry["jobName"]
             result["model"] = entry["model"]
             var history = selector

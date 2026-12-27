@@ -25,11 +25,21 @@ struct OpenClawScheduleTests {
                         .object(["provider": .string("local"), "id": .string("one")]),
                         .object(["provider": .string("local"), "id": .string("blocked"), "manualSelectionAllowed": .boolean(false)])
                     ])])
+                case "channels.status":
+                    return .object(["channels": .object([
+                        "slack": .object(["configured": .boolean(true), "enabled": .boolean(true),
+                                          "token": .string("do-not-display")]),
+                        "discord": .object(["configured": .boolean(true), "enabled": .boolean(false)])
+                    ])])
                 case "cron.add":
                     #expect(params["agentId"] == .string("main"))
-                    #expect(params["delivery"] == .object(["mode": .string("none")]))
-                    #expect(params["payload"]?.object?["toolsAllow"] == .array(allowed))
-                    #expect(params["payload"]?.object?["model"] == .string("local/one"))
+                    if params["payload"]?.object?["kind"] == .string("agentTurn") {
+                        #expect(params["delivery"] == .object(["mode": .string("none")]))
+                        #expect(params["payload"]?.object?["toolsAllow"] == .array(allowed))
+                        #expect(params["payload"]?.object?["model"] == .string("local/one"))
+                    } else {
+                        #expect(params["enabled"] == .boolean(false))
+                    }
                     #expect(params["schedule"]?.object?["tz"] == .string("Asia/Tokyo"))
                     job = params
                     job["id"] = .string("daily")
@@ -121,5 +131,59 @@ struct OpenClawScheduleTests {
             _ = try await workspace.http(.init(path: root + "/daily/trigger", method: .post))
         }
         #expect(fixture.actions == ["cron.add"])
+    }
+
+    @Test func reviewedScriptsCommandsAndSharedEventsKeepDestinationsAndRejectStaleRuns() async throws {
+        let fixture = Fixture()
+        let workspace = fixture.workspace()
+        let root = "/api/cron/jobs"
+        let targets = try await workspace.http(.init(path: "/api/cron/delivery-targets", method: .get))
+        #expect(targets?.object?["targets"]?.array?.compactMap { $0.object?["id"]?.string } == ["local", "slack"])
+        #expect(!String(describing: targets).contains("do-not-display"))
+        for kind in ["script", "command", "systemEvent"] {
+            var body = fields
+            body["model"] = nil
+            body["paused"] = nil
+            body["prompt"] = .string(kind == "command" ? #"["date", "-u"]"# : "Example")
+            var config: Object = ["kind": .string(kind), "mode": .string("none")]
+            if kind == "script" {
+                config["mode"] = .string("webhook")
+                config["to"] = .string("https://example.invalid/sensitive-path")
+            }
+            if kind == "command" {
+                config["mode"] = .string("announce")
+                config["channel"] = .string("slack")
+                config["to"] = .string("channel:C123")
+            }
+            body["openclaw_schedule"] = .object(config)
+            await #expect(throws: WorkspaceClientError.self) {
+                _ = try await workspace.http(.init(path: root, method: .post, body: body))
+            }
+            config["acknowledged"] = .boolean(true)
+            body["openclaw_schedule"] = .object(config)
+            let result = try await workspace.http(.init(path: root, method: .post, body: body))
+            #expect(result?.object?["openclaw_kind"] == .string(kind))
+            #expect(result?.object?["openclaw_managed"] == .boolean(true))
+            #expect(!String(describing: result).contains("sensitive-path"))
+            #expect(fixture.job["sessionTarget"] == .string(kind == "systemEvent" ? "main" : "isolated"))
+            let payload = fixture.job["payload"]
+            let delivery = fixture.job["delivery"]
+            if kind == "command" { #expect(payload?.object?["argv"] == .array([.string("date"), .string("-u")])) }
+            config = ["kind": .string(kind), "mode": .string("keep"), "acknowledged": .boolean(true),
+                      "revision": .string("revision")]
+            body["openclaw_schedule"] = .object(config)
+            if kind != "systemEvent" { body["prompt"] = .string("") }
+            body["name"] = .string("Renamed")
+            _ = try await workspace.http(.init(path: root + "/daily", method: .put, body: ["updates": .object(body)]))
+            #expect(fixture.job["payload"] == payload)
+            #expect(fixture.job["delivery"] == delivery)
+            await #expect(throws: WorkspaceClientError.self) {
+                _ = try await workspace.http(.init(path: root + "/daily/trigger", method: .post,
+                    query: [.init(name: "expected_revision", value: "stale")]))
+            }
+            _ = try await workspace.http(.init(path: root + "/daily/trigger", method: .post,
+                query: [.init(name: "expected_revision", value: "revision")]))
+        }
+        #expect(fixture.actions.filter { $0 == "cron.run" }.count == 3)
     }
 }

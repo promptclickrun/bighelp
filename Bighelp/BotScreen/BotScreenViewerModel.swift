@@ -61,6 +61,7 @@ final class BotScreenViewerModel {
 
     var isInControl: Bool { control.holder == .me }
     var isComputer: Bool { computer != nil }
+    private var questionDesktop: OpenClawQuestionDesktop? { service as? OpenClawQuestionDesktop }
 
     /// Keeps the computer's VNC password on this phone and connects again with it.
     func connect(password: String) {
@@ -86,14 +87,26 @@ final class BotScreenViewerModel {
                 end = try await attach()
             } catch RFBError.needsPassword {
                 guard !Task.isCancelled, !isClosed else { return }
+                if questionDesktop != nil {
+                    phase = .ended("Close this screen and enter the desktop credentials in the question.")
+                    return
+                }
                 phase = .needsPassword(wrong: false)
                 return
             } catch RFBError.wrongPassword {
                 guard !Task.isCancelled, !isClosed else { return }
+                if questionDesktop != nil {
+                    phase = .ended("Close this screen and check the desktop password in the question.")
+                    return
+                }
                 phase = .needsPassword(wrong: true)
                 return
             } catch {
                 guard !Task.isCancelled, !isClosed else { return }
+                if questionDesktop != nil {
+                    phase = .ended("Couldn’t connect to the OpenClaw desktop. Check the desktop settings and credentials.")
+                    return
+                }
                 if let sentence = Self.endingSentence(for: error) {
                     phase = .ended(sentence)
                     return
@@ -123,6 +136,7 @@ final class BotScreenViewerModel {
     /// One attach: a fresh ticket, the socket, then pictures until it closes.
     private func attach() async throws -> BotScreenStreamEnd {
         let observation = try await service.observe(agentID: agentID, viewerID: control.viewerID)
+        defer { questionDesktop?.release(ticket: observation.ticket) }
         try Task.checkCancellation()
         guard !isClosed else { throw CancellationError() }
         control.adopt(viewerID: observation.viewerID)
@@ -136,7 +150,7 @@ final class BotScreenViewerModel {
             transport.close(handBack: true)
             throw CancellationError()
         }
-        let session = RFBSession(transport: transport, password: computer?.passwords.read())
+        let session = RFBSession(transport: transport, password: questionDesktop?.password ?? computer?.passwords.read())
         self.session = session
         self.transport = transport
         defer {
@@ -147,7 +161,7 @@ final class BotScreenViewerModel {
         }
         do {
             try await session.run(
-                onServerInit: { [weak self] info in await self?.serverReady(info) },
+                onServerInit: { [weak self] info in await self?.serverReady(info, ticket: observation.ticket) },
                 onFrame: { [weak self] frame in await self?.show(frame) })
             return BotScreenStreamEnd(closeCode: transport.closeCode)
         } catch let error as RFBError where [.unsupportedSecurity, .needsPassword, .wrongPassword].contains(error) {
@@ -158,8 +172,9 @@ final class BotScreenViewerModel {
         }
     }
 
-    private func serverReady(_ info: RFBSession.ServerInfo) {
+    private func serverReady(_ info: RFBSession.ServerInfo, ticket: String) {
         guard !isClosed else { return }
+        questionDesktop?.release(ticket: ticket, claimed: true)
         desktopName = info.name.isEmpty ? nil : info.name
         screenSize = BotScreenSize(width: info.width, height: info.height)
     }
@@ -217,6 +232,7 @@ final class BotScreenViewerModel {
                 return
             }
             apply(lease)
+            if questionDesktop != nil { retry() }
         } catch {
             guard !isClosed else { return }
             post(notice: "Couldn't take control. Try again.")
@@ -232,6 +248,7 @@ final class BotScreenViewerModel {
             let lease = try await service.handBack(agentID: agentID, viewerID: viewerID)
             guard !isClosed else { return }
             apply(lease)
+            if questionDesktop != nil { retry() }
             showsKeyboard = false
         } catch {
             guard !isClosed else { return }

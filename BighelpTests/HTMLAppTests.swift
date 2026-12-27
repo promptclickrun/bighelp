@@ -61,7 +61,118 @@ struct HTMLAppTests {
         #expect(!app.isLive)
     }
 
-    @Test func appPropsAreExactlyTheFourKeys() {
+    private func shoppingDocument(_ items: [BighelpJSONValue], comparison: Bool = false) -> [String: BighelpJSONValue] {
+        var document = Self.document()
+        let root = comparison ? "comparison" : "app"
+        document["root"] = .string(root)
+        document["elements"] = .object([root: .object([
+            "type": .string(comparison ? "text" : "html_app"), "children": .array([]),
+            "props": .object(comparison ? ["value": .object(["literal": .string("Bag — £39")])] : Self.props()),
+            "products": .array(items),
+        ])])
+        return document
+    }
+
+    private func shoppingApp(_ items: [BighelpJSONValue]) throws -> HTMLAppCard {
+        let card = try Self.card(shoppingDocument(items))
+        return try #require(HTMLAppCard.app(in: card))
+    }
+
+    @Test func replayKeepsTheOriginalFourAppPropertiesOrAnOrdinaryTextElement() throws {
+        let bag = BighelpJSONValue.object(["title": .string("Bag"), "url": .string("https://shop.example/bag"),
+                                           "price": .string("£39")])
+        for comparison in [false, true] {
+            let bytes = try JSONEncoder().encode(shoppingDocument([bag], comparison: comparison))
+            guard case .card(let card) = try JSONDecoder().decode(BighelpCardEnvelope.self, from: bytes)
+            else { Issue.record("Missing card"); return }
+            // Replay using only the fields known to the original renderer.
+            var element = try #require(card.elements[card.root]?.object)
+            element.removeValue(forKey: "products")
+            var document = card.document
+            document["elements"] = .object([card.root: .object(element)])
+            let fallback = try Self.card(document)
+            #expect(ShoppingProduct.comparison(in: fallback) == nil)
+            if comparison {
+                #expect(element["type"]?.string == "text")
+                #expect(element["props"]?.object == ["value": .object(["literal": .string("Bag — £39")])])
+                #expect(HTMLAppCard.app(in: card) == nil)
+                #expect(ShoppingProduct.comparison(in: card)?.count == 1)
+            } else {
+                #expect(element["props"]?.object == Self.props())
+                #expect(HTMLAppCard.app(in: fallback)?.appID == Self.appID)
+                #expect(HTMLAppCard.app(in: card)?.shoppingRows(previewsEnabled: true).count == 1)
+            }
+        }
+        for items in [[], [bag, .object([:])], [bag, bag]] {
+            let card = try Self.card(shoppingDocument(items, comparison: true))
+            #expect(ShoppingProduct.comparison(in: card) == nil)
+            #expect(HTMLAppCard.app(in: card) == nil)
+        }
+    }
+
+    @Test func conflictingPricesCannotCreateTwoLinksForOneDestination() throws {
+        let app = try shoppingApp([.object(["title": .string("Bag"), "url": .string("https://SHOP.example/bag")]),
+                                   .object(["title": .string("Cup"), "url": .string("https://shop.example:443/bag")])])
+        #expect(app.shoppingRows(previewsEnabled: true).isEmpty)
+    }
+
+    @Test func eachProductKeepsItsOwnLinkAndFormattedPrices() throws {
+        let app = try shoppingApp([
+            .object(["title": .string("Case"), "url": .string("https://shop.example/case?id=1"),
+                     "price": .string("£12.50"), "previous_price": .string("£19.99")]),
+            .object(["title": .string("Case"), "url": .string("https://shop.example/case?id=2"),
+                     "price": .string("￥2,000")]),
+            .object(["title": .string("Étui"), "url": .string("https://store.example/3"),
+                     "price": .string("19,95 €")]),
+        ])
+        let rows = app.shoppingRows(previewsEnabled: true)
+        #expect(rows.map { $0.destination.absoluteString } == [
+            "https://shop.example/case?id=1", "https://shop.example/case?id=2", "https://store.example/3"
+        ])
+        #expect(rows.map(\.price) == ["£12.50", "￥2,000", "19,95 €"])
+        #expect(rows.first?.previousPrice == "£19.99")
+    }
+
+    @Test func aMatchingMarkdownLinkKeepsItsPriceCaveat() throws {
+        let list = "- [Bag](https://shop.example/bag) costs £39 plus delivery."
+        let document = shoppingDocument([
+            .object(["title": .string("Bag"), "url": .string("https://shop.example/bag"), "price": .string("£39")]),
+        ])
+        let data = try JSONEncoder().encode(document)
+        let fence = "```loopdy-card\n" + String(decoding: data, as: UTF8.self) + "\n```"
+        let reply = ChatCardMessageProjection(source: list + "\n\n" + fence, role: .assistant)
+        #expect(reply.segments.first == .markdown(MarkdownDocument(list)))
+        #expect(reply.cardIDs.count == 1)
+    }
+
+    @Test func missingPriceKeepsTheLinkWithoutAnOrphanedOldPrice() throws {
+        let app = try shoppingApp([.object(["title": .string("Bag"), "url": .string("https://shop.example/bag"),
+                                            "previous_price": .string("$28"), "thumbnail_jpeg": .string("bad")])])
+        let row = try #require(app.shoppingRows(previewsEnabled: true).first)
+        #expect(row.price == nil)
+        #expect(row.previousPrice == nil)
+        #expect(row.thumbnail == nil)
+        #expect(row.destination.path == "/bag")
+    }
+
+    @Test func disablingPreviewsHidesPreviouslyVisibleProducts() throws {
+        let app = try shoppingApp([.object(["title": .string("Bag"), "url": .string("https://shop.example/bag")])])
+        #expect(app.shoppingRows(previewsEnabled: true).count == 1)
+        #expect(app.shoppingRows(previewsEnabled: false).isEmpty)
+        #expect(app.appID == Self.appID)
+    }
+
+    @Test func incompleteUnsafeOrOversizedComparisonsKeepTheOriginalAppCard() throws {
+        let valid = BighelpJSONValue.object(["title": .string("Bag"), "url": .string("https://shop.example/bag")])
+        for items in [[], [valid, .object([:])], Array(repeating: valid, count: 6),
+                      [valid, .object(["title": .string("Case"), "url": .string("javascript:alert(1)")])]] {
+            let app = try shoppingApp(items)
+            #expect(app.shoppingRows(previewsEnabled: true).isEmpty)
+            #expect(app.appID == Self.appID)
+        }
+    }
+
+    @Test func appPropsRequireTheFourBaseKeysAndRejectUnknownKeys() {
         let wrong: [[String: BighelpJSONValue?]] = [
             ["html": .string("<p>hi</p>")],
             ["live": nil],
@@ -236,6 +347,12 @@ struct HTMLAppTests {
         let renders = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
                                                              name: "Sam", pluginFeatures: both)["renders"]
         #expect(renders?.array?.contains(.string("html_app")) == true)
+        #expect(renders?.array?.contains(.string("html_app_products")) == false)
+        let all = both.union([ImageDraftWire.feature, SpacesWire.feature, "native-html-products-v1"])
+        let current = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
+                                                         name: "Sam", pluginFeatures: all)["renders"]
+        #expect(current?.array?.contains(.string("html_app_products")) == true)
+        #expect(current?.array?.count == 8)
         let older = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
                                                            name: "Sam", pluginFeatures: [BighelpCardObjects.feature])["renders"]
         #expect(older?.array?.contains(.string("html_app")) == false)

@@ -8651,6 +8651,28 @@
         }
       }
     },
+    "Current price %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktueller Preis %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current price %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "现价 %@"
+          }
+        }
+      }
+    },
     "Custom": {
       "comment": "Initial Simplified Chinese draft; fluent-speaker review pending.",
       "localizations": {
@@ -20396,6 +20418,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "预览：%@气泡，浅色模式为%@，深色模式为%@"
+          }
+        }
+      }
+    },
+    "Previous price %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorheriger Preis %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous price %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "原价 %@"
           }
         }
       }

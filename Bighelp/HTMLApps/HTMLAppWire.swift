@@ -15,23 +15,30 @@ enum HTMLAppWire {
 }
 
 /// A card's one `html_app` element: which app, what it says, and what it can do. The validator and
-/// the card read it through the same initializer, so a card that validates always opens.
+/// the card read it through the same initializer, with the same four properties on every client.
 struct HTMLAppCard: Equatable, Sendable {
     let appID: String
     let title: String
     let description: String
     let sendsAnswers: Bool
     let isLive: Bool
+    private let products: [ShoppingProduct]
 
-    init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool) {
+    func shoppingRows(previewsEnabled: Bool) -> [ShoppingProduct] {
+        previewsEnabled ? products : []
+    }
+
+    init(appID: String, title: String, description: String, sendsAnswers: Bool, isLive: Bool,
+         products: [ShoppingProduct] = []) {
         self.appID = appID
         self.title = title
         self.description = description
         self.sendsAnswers = sendsAnswers
         self.isLive = isLive
+        self.products = products
     }
 
-    init(props: [String: BighelpJSONValue], title: String) throws {
+    init(props: [String: BighelpJSONValue], title: String, products: BighelpJSONValue? = nil) throws {
         let keys: Set<String> = ["app_id", "description", "sends_answers", "live"]
         guard Set(props.keys) == keys,
               let appID = props["app_id"]?.string, Self.isAppID(appID),
@@ -41,7 +48,8 @@ struct HTMLAppCard: Equatable, Sendable {
               !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               case .boolean(let sendsAnswers)? = props["sends_answers"],
               case .boolean(let isLive)? = props["live"] else { throw BighelpCardValidationError.invalid }
-        self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers, isLive: isLive)
+        self.init(appID: appID, title: title, description: description, sendsAnswers: sendsAnswers,
+                  isLive: isLive, products: ShoppingProduct.rows(products))
     }
 
     /// `a_` and 32 lowercase hex digits, as the plugin makes them.
@@ -56,7 +64,7 @@ struct HTMLAppCard: Equatable, Sendable {
         for element in elements.values {
             guard let object = element.object, object["type"]?.string == HTMLAppWire.type,
                   let props = object["props"]?.object else { continue }
-            return try? HTMLAppCard(props: props, title: card.title)
+            return try? HTMLAppCard(props: props, title: card.title, products: object["products"])
         }
         return nil
     }
@@ -65,6 +73,75 @@ struct HTMLAppCard: Equatable, Sendable {
     static func validateComposition(_ elements: [String: BighelpJSONValue]) throws {
         let apps = elements.values.filter { $0.object?["type"]?.string == HTMLAppWire.type }.count
         guard apps == 0 || elements.count == 1 else { throw BighelpCardValidationError.invalid }
+    }
+}
+
+/// Optional display data only. Never infer prices or links from the surrounding answer.
+struct ShoppingProduct: Equatable, Sendable {
+    let title: String
+    let destination: URL
+    let price: String?
+    let previousPrice: String?
+    let thumbnail: Data?
+
+    /// Older readers show this single text element. Only replace our own exact fallback.
+    static func comparison(in card: BighelpCardDocument) -> [Self]? {
+        guard card.root == "comparison", card.elements.count == 1,
+              let element = card.elements[card.root]?.object, element["type"]?.string == "text",
+              let value = element["products"], let props = element["props"]?.object, props.count == 1,
+              let binding = props["value"]?.object, binding.count == 1,
+              let text = binding["literal"]?.string else { return nil }
+        let items = rows(value)
+        guard !items.isEmpty, items.allSatisfy({ $0.price != nil }),
+              text == items.map({ "\($0.title) — \($0.price ?? "")" }).joined(separator: "\n") else { return nil }
+        return items
+    }
+
+    var spokenLabel: String {
+        var parts = [title, destination.host ?? ""]
+        if let price { parts.append(String(localized: "Current price \(price)")) }
+        if let previousPrice { parts.append(String(localized: "Previous price \(previousPrice)")) }
+        return parts.joined(separator: ", ")
+    }
+
+    static func rows(_ value: BighelpJSONValue?) -> [Self] {
+        guard let items = value?.array, (1...5).contains(items.count) else { return [] }
+        var rows: [Self] = []
+        var destinations = Set<String>()
+        for item in items {
+            // An incomplete comparison falls back to the original app card.
+            guard let fields = item.object, let row = Self(fields) else { return [] }
+            guard var url = URLComponents(url: row.destination, resolvingAgainstBaseURL: false) else { return [] }
+            url.host = url.host?.lowercased()
+            if url.port == 443 { url.port = nil }
+            if url.path.isEmpty { url.path = "/" }
+            guard let key = url.string, destinations.insert(key).inserted else { return [] }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private init?(_ fields: [String: BighelpJSONValue]) {
+        func text(_ key: String, limit: Int) -> String? {
+            guard let value = fields[key]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty, value.unicodeScalars.count <= limit,
+                  value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            return value
+        }
+        guard let name = text("title", limit: 160),
+              let link = text("url", limit: 2048),
+              let url = URL(string: link, encodingInvalidCharacters: false),
+              let validated = try? BighelpCardNetworkPolicy.validate(url) else { return nil }
+        title = name
+        destination = validated.url
+        price = text("price", limit: 40)
+        previousPrice = price == nil ? nil : text("previous_price", limit: 40)
+        if let encoded = fields["thumbnail_jpeg"]?.string, encoded.utf8.count <= 8192,
+           let data = Data(base64Encoded: encoded), data.starts(with: [0xff, 0xd8, 0xff]) {
+            thumbnail = data
+        } else {
+            thumbnail = nil
+        }
     }
 }
 

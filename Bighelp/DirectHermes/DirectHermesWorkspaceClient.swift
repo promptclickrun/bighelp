@@ -27,6 +27,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
     var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    var openClawMethods: Set<String> { (rpc as? DirectHermesClient)?.openClaw?.methods ?? [] }
     func scheduleModels(profile: String) async throws -> [String] {
         try check(capturedOwner)
         guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw,
@@ -410,8 +411,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .displayLeaseAcquire, .displayLeaseRelease:
             return try rpc(operation, payload, allowed: ["profile", "viewer_id"], required: ["profile", "viewer_id"])
         case .profilesCreate, .profilesClone:
-            try fields(payload, allowed: ["name", "clone_from", "clone_all", "no_alias", "mirror_credentials", "description", "no_skills"],
-                       required: ["name"])
+            var allowed: Set<String> = ["name", "clone_from", "clone_all", "no_alias", "mirror_credentials", "description", "no_skills"]
+            if openClaw { allowed.formUnion(["copy_history", "copy_policy", "copy_skills"]) }
+            try fields(payload, allowed: allowed, required: ["name"])
             return .rpc("profiles.create", payload)
         case .sessionCreate:
             return try rpc(operation, payload,

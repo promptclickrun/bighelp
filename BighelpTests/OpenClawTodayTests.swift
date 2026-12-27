@@ -81,4 +81,59 @@ struct OpenClawTodayTests {
         #expect(recent["items"]?.array?.count == 1)
         #expect(gateway.sessions.isEmpty && gateway.helpers.isEmpty)
     }
+
+    @Test func findsOlderProcessesVerifiedFormerParentsAndBoundRunsBeyondPageOne() async throws {
+        let time = 1_790_000_000_000
+        let prefix = "agent:main:bighelp:"
+        var reads = Set<String>()
+        let gateway = OpenClawGateway(scope: "today") { method, fields in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list":
+                var rows: [JSON] = (0..<15).map { index in
+                    .object(["agentId": .string("main"), "kind": .string("direct"),
+                             "key": .string(prefix + String(index)), "sessionId": .string("chat" + String(index)),
+                             "updatedAt": .integer(time - index), "previousSessionId": .string("previous" + String(index))])
+                }
+                rows.append(.object(["spawnedBy": .string(prefix + "0"), "parentSessionId": .string("previous0"),
+                    "agentId": .string("main"), "key": .string("agent:main:subagent:prior"), "sessionId": .string("child"),
+                    "status": .string("done"), "startedAt": .integer(time)]))
+                return .object(["sessions": .array(rows)])
+            case "sessions.processes.list":
+                let key = try #require(fields["key"]?.string)
+                reads.insert(key)
+                let suffix = String(key.dropFirst(prefix.count))
+                let process: Object = ["name": .string("Old job"), "startedAt": .integer(time),
+                    "status": .string("running"), "instanceId": .string("p")]
+                return .object(["sessionId": .string("chat" + suffix),
+                                "processes": .array(suffix == "14" ? [.object(process)] : [])])
+            case "cron.list": return .object(["jobs": .array([])])
+            case "cron.runs":
+                var run: Object = ["jobId": .string("deleted"), "jobName": .string("Past job"),
+                    "status": .string("ok"), "runAtMs": .integer(time), "ts": .integer(time + 1200)]
+                if fields["offset"] == .integer(0) {
+                    run["agentId"] = .string("other")
+                    return .object(["entries": .array([.object(run)]), "hasMore": .boolean(true), "nextOffset": .integer(1)])
+                }
+                #expect(fields["offset"] == .integer(1))
+                run["sessionKey"] = .string("agent:main:cron:deleted:run:one")
+                var unknown = run
+                unknown["jobId"] = .string("different")
+                return .object(["entries": .array([.object(run), .object(unknown)]), "hasMore": .boolean(false)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "cron.list", "cron.runs", "sessions.processes.list"]
+        let auth: Object = ["role": .string("operator"), "scopes": .array([.string("operator.read")])]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4), "auth": .object(auth),
+                                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let result = try await gateway.today(["agentId": .string("default"), "since": .integer(time / 1000)], detail: false)
+        let ids = try #require(result["items"]?.array?.compactMap { $0.object?["id"]?.string })
+        #expect(Set(ids) == ["process:chat14:\(time):p", "helper:child:\(time)", "cron:deleted:\(time)"])
+        #expect(reads.count == 15)
+        #expect(result["truncated"] == .boolean(false))
+        #expect(gateway.sessions.isEmpty && gateway.helpers.isEmpty)
+    }
 }

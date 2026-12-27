@@ -39,7 +39,9 @@ extension OpenClawGateway {
         }
         if id == nil || id?.hasPrefix("cron:") == true,
            methods.isSuperset(of: ["cron.list", "cron.runs"]) {
-            activities += try await scheduleActivities(agent: agent, detail: detail)
+            let scheduled = try await scheduleActivities(agent: agent, id: id, since: since)
+            activities += scheduled.items
+            truncated = truncated || scheduled.truncated
         }
         if let id {
             guard let activity = activities.first(where: { $0.id == id }) else {
@@ -67,7 +69,7 @@ extension OpenClawGateway {
         var parents: [String: OpenClawSession] = [:]
         var children: [Object] = []
         var offset = 0
-        let prefix = "agent:\(agent):bighelp:"
+        let prefix = "agent:\(agent):"
         repeat {
             let page = try await call("sessions.list", ["offset": .integer(offset), "limit": .integer(200),
                 "archived": .string("all"), "excludeCron": .boolean(true)]).object
@@ -76,7 +78,9 @@ extension OpenClawGateway {
             for row in rows {
                 guard let key = row["key"]?.string, let session = row["sessionId"]?.string, !session.isEmpty else { continue }
                 if key.hasPrefix(prefix), row["kind"] == .string("direct"), row["agentId"] == .string(agent),
-                   OpenClawSession.isBotChatKey(key) || UUID(uuidString: String(key.dropFirst(prefix.count))) != nil {
+                   row["isBackground"] != .boolean(true), row["isDock"] != .boolean(true),
+                   !key.hasPrefix(prefix + "bighelp-side:"), !key.hasPrefix(prefix + "bighelp-room:"),
+                   key.hasPrefix(prefix + "bighelp:") || row["createdVia"] == .string("operator") || row["isMain"] == .boolean(true) {
                     parents[key] = OpenClawSession(id: session, profile: profile, key: key, row: row)
                 } else if row["spawnedBy"]?.string?.hasPrefix(prefix) == true {
                     children.append(row)
@@ -89,8 +93,22 @@ extension OpenClawGateway {
             offset = next
         } while true
         var activities: [Activity] = children.compactMap { row in
-            guard let key = row["spawnedBy"]?.string, let parent = parents[key],
-                  let helper = OpenClawSubagent(row, parent: parent),
+            guard let key = row["spawnedBy"]?.string, let current = parents[key],
+                  let physical = row["parentSessionId"]?.string, !physical.isEmpty else { return nil }
+            // After a reset the key points at a new transcript. Only the
+            // Gateway's explicit previousSessionId can establish that prior
+            // parent. This temporary value is never added to the live roster.
+            let parent: OpenClawSession
+            if current.id == physical {
+                parent = current
+            } else {
+                guard current.row["previousSessionId"] == .string(physical),
+                      ["done", "failed", "timeout", "interrupted", "killed"].contains(row["status"]?.string ?? ""),
+                      row["hasActiveRun"] != .boolean(true) else { return nil }
+                parent = OpenClawSession(id: physical, profile: profile, key: key,
+                                         row: ["sessionId": .string(physical), "key": .string(key)])
+            }
+            guard let helper = OpenClawSubagent(row, parent: parent),
                   let start = (row["startedAt"] ?? row["createdAt"])?.integer, start > 0 else { return nil }
             let state: String
             switch row["status"]?.string {
@@ -108,43 +126,56 @@ extension OpenClawGateway {
         guard methods.contains("sessions.processes.list"), id == nil || id?.hasPrefix("process:") == true else {
             return (activities, false)
         }
-        // OpenClaw scopes process lookups by key. Bound dashboard fan-out,
-        // then rejoin every reply to the exact physical transcript.
+        // Each lookup is key-scoped. Visit every eligible parent with a
+        // bounded number of in-flight requests and verify each physical ID.
         let eligible = parents.values.filter { parent in
             guard parent.id.utf8.count <= 128, !parent.id.contains(":") else { return false }
             return id?.hasPrefix("process:\(parent.id):") ?? true
         }.sorted { ($0.row["updatedAt"]?.number ?? 0) > ($1.row["updatedAt"]?.number ?? 0) }
-        var truncated = eligible.count > 12
-        for parent in eligible.prefix(12) {
+        var truncated = false
+        for offset in stride(from: 0, to: eligible.count, by: 4) {
             try Task.checkCancellation()
-            let fields: Object = ["key": .string(parent.key), "agentId": .string(agent)]
-            guard let page = try? await call("sessions.processes.list", fields).object,
-                  page["sessionId"] == .string(parent.id), let processes = page["processes"]?.array,
-                  processes.count <= 50 else {
-                truncated = true
-                continue
-            }
-            truncated = truncated || page["truncated"] == .boolean(true)
-            for value in processes {
-                guard let process = value.object, let start = process["startedAt"]?.integer, start > 0,
-                      let instance = process["instanceId"]?.string, !instance.isEmpty, instance.utf8.count <= 200,
-                      let name = process["name"]?.string, !name.isEmpty else { continue }
-                let state = ["running": "running", "completed": "done", "failed": "failed",
-                             "killed": "stopped"][process["status"]?.string ?? ""] ?? "unknown"
-                let label = Self.activityText(name)
-                let key = "process:\(parent.id):\(start):\(instance)"
-                var command: Object = ["command": .string(label)]
-                if id == key {
-                    command["exitCode"] = process["exitCode"]
-                    command["output"] = process["tail"]?.string.map { .string(Self.activityText($0)) }
-                    command["outputTruncated"] = process["truncated"]
+            let batch = Array(eligible.dropFirst(offset).prefix(4))
+            async let one = processPage(batch, at: 0, agent: agent)
+            async let two = processPage(batch, at: 1, agent: agent)
+            async let three = processPage(batch, at: 2, agent: agent)
+            async let four = processPage(batch, at: 3, agent: agent)
+            let pages = await [one, two, three, four]
+            for (parent, response) in zip(batch, pages) {
+                guard let page = response, page["sessionId"] == .string(parent.id),
+                      let processes = page["processes"]?.array, processes.count <= 50 else {
+                    truncated = true
+                    continue
                 }
-                activities.append(Activity(id: key, state: state, start: Double(start), end: process["endedAt"]?.number,
-                    title: label, helper: nil, scheduled: nil, command: command))
+                truncated = truncated || page["truncated"] == .boolean(true)
+                for value in processes {
+                    guard let process = value.object, let start = process["startedAt"]?.integer, start > 0,
+                          let instance = process["instanceId"]?.string, !instance.isEmpty, instance.utf8.count <= 200,
+                          let name = process["name"]?.string, !name.isEmpty else { continue }
+                    let state = ["running": "running", "completed": "done", "failed": "failed",
+                                 "killed": "stopped"][process["status"]?.string ?? ""] ?? "unknown"
+                    let label = Self.activityText(name)
+                    let key = "process:\(parent.id):\(start):\(instance)"
+                    var command: Object = ["command": .string(label)]
+                    if id == key {
+                        command["exitCode"] = process["exitCode"]
+                        command["output"] = process["tail"]?.string.map { .string(Self.activityText($0)) }
+                        command["outputTruncated"] = process["truncated"]
+                    }
+                    activities.append(Activity(id: key, state: state, start: Double(start), end: process["endedAt"]?.number,
+                        title: label, helper: nil, scheduled: nil, command: command))
+                }
             }
         }
         try Task.checkCancellation()
         return (activities, truncated)
+    }
+
+    private func processPage(_ batch: [OpenClawSession], at index: Int, agent: String) async -> Object? {
+        guard batch.indices.contains(index), !Task.isCancelled else { return nil }
+        return try? await call("sessions.processes.list", [
+            "key": .string(batch[index].key), "agentId": .string(agent)
+        ]).object
     }
 
     private func helperDetail(_ helper: OpenClawSubagent, done: Bool) async throws -> JSON {
@@ -174,11 +205,14 @@ extension OpenClawGateway {
         return .object(result)
     }
 
-    /// Join the run ledger to the selected agent's own jobs. A deleted or
-    /// reassigned job cannot be recovered from an unscoped run identifier.
-    private func scheduleActivities(agent: String, detail: Bool) async throws -> [Activity] {
+    /// An unscoped run identifier alone never authorizes access. A removed
+    /// job needs an explicit agent binding or the exact native cron key.
+    private func scheduleActivities(agent: String, id requested: String?, since: Double) async throws
+        -> (items: [Activity], truncated: Bool) {
         let filter: Object = ["agentId": .string(agent), "limit": .integer(100)]
         var jobs: [String: String] = [:]
+        var revision: JSON?
+        var foreign = Set<String>()
         var result: [Activity] = []
         var request = filter
         request["includeDisabled"] = .boolean(true)
@@ -186,10 +220,14 @@ extension OpenClawGateway {
         repeat {
             request["offset"] = .integer(offset)
             let page = try await call("cron.list", request).object
-            for job in try OpenClawWorkspace.rows(page?["jobs"]) {
+            guard revision == nil || page?["snapshotRevision"] == revision else { throw WorkspaceClientError.conflict }
+            revision = page?["snapshotRevision"]
+            let rows = try OpenClawWorkspace.rows(page?["jobs"])
+            guard rows.count <= 100 else { throw WorkspaceClientError.invalidResponse }
+            for job in rows {
+                guard let id = job["id"]?.string, !id.isEmpty, id.utf8.count <= 160 else { continue }
                 guard (job["effectiveAgentId"] ?? job["agentId"]) == .string(agent),
-                      let id = job["id"]?.string, !id.isEmpty, id.utf8.count <= 160,
-                      let name = job["name"]?.string else { continue }
+                      let name = job["name"]?.string else { foreign.insert(id); continue }
                 let title = Self.activityText(name)
                 jobs[id] = title
                 guard let start = job["state"]?.object?["runningAtMs"]?.integer, start > 0 else { continue }
@@ -197,33 +235,63 @@ extension OpenClawGateway {
                     title: title, helper: nil, scheduled: ["job": .string(title), "status": .string("running")]))
             }
             if page?["hasMore"] != .boolean(true) { break }
-            guard let next = page?["nextOffset"]?.integer, next > offset, next < 500 else {
+            guard let next = page?["nextOffset"]?.integer, next > offset, next < 10_000 else {
                 throw WorkspaceClientError.capacityExceeded
             }
             offset = next
         } while true
-        if jobs.isEmpty { return result }
+        if let requested, result.contains(where: { $0.id == requested }) { return (result, false) }
         request = filter
         request["scope"] = .string("all")
         request["sortDir"] = .string("desc")
-        request["view"] = .string(detail ? "full" : "summary")
-        let page = try await call("cron.runs", request).object
-        for entry in try OpenClawWorkspace.rows(page?["entries"]) {
-            guard let id = entry["jobId"]?.string, let name = jobs[id],
-                  entry["agentId"] == nil || entry["agentId"] == .string(agent),
-                  entry["sessionKey"]?.string?.hasPrefix("agent:\(agent):") != false,
-                  let start = entry["runAtMs"]?.integer, start > 0, let end = entry["ts"]?.number,
-                  let status = entry["status"]?.string else { continue }
-            let state = ["ok": "done", "error": "failed", "skipped": "stopped"][status] ?? "unknown"
-            var body: Object = ["job": .string(name), "status": .string(status)]
-            if detail {
-                body["output"] = entry["summary"]?.string.map { .string(Self.activityText($0)) }
-                body["error"] = entry["error"]?.string.map { .string(Self.activityText($0)) }
+        request["view"] = .string(requested == nil ? "summary" : "full")
+        offset = 0
+        var seen = Set(result.map(\.id))
+        repeat {
+            try Task.checkCancellation()
+            request["offset"] = .integer(offset)
+            let page = try await call("cron.runs", request).object
+            let entries = try OpenClawWorkspace.rows(page?["entries"])
+            guard entries.count <= 100, page?["offset"] == nil || page?["offset"] == .integer(offset) else {
+                throw WorkspaceClientError.invalidResponse
             }
-            result.append(Activity(id: "cron:\(id):\(start)", state: state, start: Double(start), end: end,
-                                   title: name, helper: nil, scheduled: body))
-        }
-        return result
+            for entry in entries {
+                guard let id = entry["jobId"]?.string, !id.isEmpty, id.utf8.count <= 160, !foreign.contains(id),
+                      entry["agentId"] == nil || entry["agentId"] == .string(agent),
+                      entry["sessionKey"]?.string?.hasPrefix("agent:\(agent):") != false,
+                      let start = entry["runAtMs"]?.integer, start > 0, let end = entry["ts"]?.number, end >= since,
+                      let status = entry["status"]?.string else { continue }
+                let identity = "cron:\(id):\(start)"
+                guard requested == nil || requested == identity, seen.insert(identity).inserted else { continue }
+                let name: String
+                if let known = jobs[id] {
+                    name = known
+                } else {
+                    let binding = "agent:\(agent):cron:\(id)"
+                    let key = entry["sessionKey"]?.string
+                    guard entry["agentId"] == .string(agent) || key == binding ||
+                            key?.hasPrefix(binding + ":run:") == true else { continue }
+                    name = Self.activityText(entry["jobName"]?.string ?? "Removed task")
+                }
+                let state = ["ok": "done", "error": "failed", "skipped": "stopped"][status] ?? "unknown"
+                var body: Object = ["job": .string(name), "status": .string(status)]
+                if requested != nil {
+                    body["output"] = entry["summary"]?.string.map { .string(Self.activityText($0)) }
+                    body["error"] = entry["error"]?.string.map { .string(Self.activityText($0)) }
+                }
+                result.append(Activity(id: identity, state: state, start: Double(start), end: end,
+                                       title: name, helper: nil, scheduled: body))
+                if requested != nil { return (result, false) }
+            }
+            if page?["hasMore"] != .boolean(true) { break }
+            if requested == nil, entries.last?["ts"]?.number ?? since < since { break }
+            guard !entries.isEmpty, let next = page?["nextOffset"]?.integer, next == offset + entries.count else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            if next >= 10_000 { return (result, true) }
+            offset = next
+        } while true
+        return (result, false)
     }
 
     private static func activityText(_ value: String) -> String {

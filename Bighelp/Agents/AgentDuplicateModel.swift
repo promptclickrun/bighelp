@@ -80,6 +80,15 @@ final class AgentDuplicateModel: Identifiable {
         }
     }
 
+    func select(_ field: WritableKeyPath<AgentProfileClonePlan, Bool>, _ value: Bool) {
+        guard !isSubmitting, let plan else { return }
+        var updated = plan
+        updated[keyPath: field] = value
+        guard plan.allows(updated) else { return }
+        acknowledgesSensitiveCopy = false
+        self.plan = updated
+    }
+
     func revise() {
         guard !isSubmitting, result == nil else { return }
         generation += 1

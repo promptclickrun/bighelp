@@ -61,8 +61,8 @@ extension OpenClawGateway {
                         "confirm_required": .boolean(false)])
     }
 
-    /// The Gateway forks *before* a user entry, returning that entry as
-    /// editor text. Only fork where this exactly matches the selected prefix.
+    /// Prefer native turn boundaries. An intervening checkpoint needs a
+    /// server-side prefix copy. The caller never supplies transcript text.
     private func branch(_ session: OpenClawSession, _ p: Object) async throws -> JSON {
         let parent = try await history(session, includeEntryIDs: true)
         func visible(_ rows: [JSON]) -> [JSON] {
@@ -82,19 +82,15 @@ extension OpenClawGateway {
         let expected = messages(Array(rows.prefix(count)))
         let title = p["name"] ?? .string("Fork")
         let child: OpenClawSession
-        if count == rows.count {
+        if count == rows.count, rows.last?.object?["role"] == .string("assistant") {
             let created = try await create(["title": title], parent: session)
             guard let id = created.object?["session_id"]?.string, let fork = sessions[id] else {
                 throw DirectHermesError.invalidResponse
             }
             child = fork
-        } else {
-            guard methods.contains("sessions.fork"), methods.contains("sessions.patch"),
-                  rows[count].object?["role"] == .string("user"),
-                  let entry = rows[count].object?["entry_id"]?.string, !entry.isEmpty else {
-                throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
-                    "Choose the end of a turn to fork an OpenClaw chat"))
-            }
+        } else if count < rows.count, rows[count].object?["role"] == .string("user"),
+                  methods.contains("sessions.fork"), methods.contains("sessions.patch"),
+                  let entry = rows[count].object?["entry_id"]?.string, !entry.isEmpty {
             let fork = try await call("sessions.fork", ["sessionKey": .string(session.key), "entryId": .string(entry)])
             let agent = try await workspace.agentID(session.profile)
             guard let key = fork.object?["sessionKey"]?.string, key.hasPrefix("agent:\(agent):dashboard:"),
@@ -108,8 +104,25 @@ extension OpenClawGateway {
             }
             child = try remember(row, profile: session.profile)
             _ = try await edit(child, fields: ["title": title])
+        } else {
+            guard methods.contains("bighelp.checkpoint"), scopes.contains("operator.admin"),
+                  let entry = rows[count - 1].object?["entry_id"]?.string, !entry.isEmpty else {
+                throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
+                    "This checkpoint requires Bighelp conversation access on the OpenClaw host."))
+            }
+            let agent = try await workspace.agentID(session.profile)
+            let copy = try await call("bighelp.checkpoint", ["source": .string(agent), "key": .string(session.key),
+                "sessionId": .string(session.id), "entry": .string(entry), "title": title])
+            guard let key = copy.object?["key"]?.string, key.hasPrefix("agent:\(agent):bighelp:"),
+                  key != session.key, keyIndex[key] == nil, let id = copy.object?["sessionId"]?.string,
+                  id != session.id else { throw DirectHermesError.invalidResponse }
+            let described = try await call("sessions.describe", ["key": .string(key)])
+            guard let row = described.object?["session"]?.object, row["key"] == .string(key),
+                  row["agentId"] == .string(agent), row["sessionId"] == .string(id),
+                  row["kind"] == .string("direct") else { throw DirectHermesError.invalidResponse }
+            child = try remember(row, profile: session.profile)
         }
-        guard messages(visible(try await history(child))) == expected else { throw DirectHermesError.invalidResponse }
+        guard messages(visible(try await history(child, includeEntryIDs: true))) == expected else { throw DirectHermesError.invalidResponse }
         child.attached = true
         var result = child.snapshot(omitted: false).object ?? [:]
         result["title"] = .string(child.title)

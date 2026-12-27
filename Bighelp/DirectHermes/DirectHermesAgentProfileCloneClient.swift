@@ -40,11 +40,15 @@ final class DirectHermesAgentProfileCloneClient: AgentProfileCloneClient {
         }
         let snapshot = try await service.snapshot(row: source)
         let gateway = (service.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
+        let methods = (service.workspace as? DirectHermesWorkspaceClient)?.openClawMethods ?? []
         let plan = AgentProfileClonePlan(
             id: UUID(), owner: owner, sourceProfileID: sourceProfileID,
             destinationProfileID: destinationProfileID,
             includesCredentials: !gateway, includesMemory: true, includesHistory: false,
-            includesSkills: !gateway, includesAvatar: snapshot.profile.avatar != nil
+            includesSkills: !gateway, includesAvatar: snapshot.profile.avatar != nil,
+            offersPolicy: gateway && methods.isSuperset(of: ["config.get", "config.patch"]),
+            offersPrivateCopy: gateway && methods.contains("bighelp.clone"),
+            offersHistory: gateway && methods.isSuperset(of: ["bighelp.clone", "bighelp.checkpoint"])
         )
         preparation = Preparation(plan: plan, source: snapshot.profile, expiresAt: now().addingTimeInterval(300))
         return plan
@@ -52,7 +56,7 @@ final class DirectHermesAgentProfileCloneClient: AgentProfileCloneClient {
 
     func clone(_ reviewedPlan: AgentProfileClonePlan) async throws -> WorkspaceMutationOutcome<AgentProfileMutationReceipt> {
         try service.requireOwner()
-        guard !isCloning, let prepared = preparation, prepared.plan == reviewedPlan,
+        guard !isCloning, let prepared = preparation, prepared.plan.allows(reviewedPlan),
               prepared.expiresAt > now() else { throw WorkspaceClientError.conflict }
         preparation = nil
         isCloning = true
@@ -67,13 +71,22 @@ final class DirectHermesAgentProfileCloneClient: AgentProfileCloneClient {
         guard !rows.contains(where: { $0.id == destination }) else {
             throw WorkspaceClientError.conflict
         }
+        let gateway = (service.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
         let response: [String: BighelpJSONValue]
         do {
-            response = try await service.request(.profilesClone, [
+            var request: [String: BighelpJSONValue] = [
                 "name": .string(destination), "clone_from": .string(reviewedPlan.sourceProfileID),
                 "clone_all": .boolean(false), "no_alias": .boolean(true),
                 "mirror_credentials": .boolean(false), "description": .string(prepared.source.role)
-            ], capability: .profilesClone, profileID: reviewedPlan.sourceProfileID)
+            ]
+            if gateway {
+                request["mirror_credentials"] = .boolean(reviewedPlan.includesCredentials)
+                request["copy_history"] = .boolean(reviewedPlan.includesHistory)
+                request["copy_policy"] = .boolean(reviewedPlan.includesPolicy)
+                request["copy_skills"] = .boolean(reviewedPlan.includesSkills)
+            }
+            response = try await service.request(.profilesClone, request, capability: .profilesClone,
+                                                 profileID: reviewedPlan.sourceProfileID)
         } catch {
             try service.requireOwner()
             return .unconfirmed
@@ -83,7 +96,12 @@ final class DirectHermesAgentProfileCloneClient: AgentProfileCloneClient {
         let receipt = AgentProfileMutationReceipt(profileID: destination)
         var incomplete: Set<String> = []
         if let mirrored = response["mirrored"]?.object {
-            if ["env", "auth", "model_inherited", "voice"].contains(where: { mirrored[$0]?.boolean != false }) {
+            if gateway {
+                for (key, expected) in ["auth": reviewedPlan.includesCredentials, "skills": reviewedPlan.includesSkills,
+                                        "history": reviewedPlan.includesHistory, "policy": reviewedPlan.includesPolicy] {
+                    if mirrored[key]?.boolean != expected { incomplete.insert(key) }
+                }
+            } else if ["env", "auth", "model_inherited", "voice"].contains(where: { mirrored[$0]?.boolean != false }) {
                 incomplete.insert("credential policy")
             }
         } else {

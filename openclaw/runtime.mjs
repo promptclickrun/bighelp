@@ -27,13 +27,15 @@ function scope(ctx, runtime) {
       (memoryAudience.kind === "conversation" &&
        (memoryAudience.sessionKey !== sessionKey || memoryAudience.sessionId !== ctx.sessionId)))) return;
   const base = "agent:" + agentId + ":bighelp:";
-  if (!sessionKey?.startsWith(base) || !chatName.test(sessionKey.slice(base.length))) return;
+  const dashboard = "agent:" + agentId + ":dashboard:";
+  if (!(sessionKey?.startsWith(base) && chatName.test(sessionKey.slice(base.length))) &&
+      !(sessionKey?.startsWith(dashboard) && /^[0-9a-f-]{36}$/i.test(sessionKey.slice(dashboard.length)))) return;
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
 }
 
 // A key survives reset and can be chosen by other Gateway clients. Bind the
 // exact physical chat and its operator before using personal data or tools.
-function eligible(entry, id) {
+export function eligible(entry, id) {
   const actor = entry?.createdActor;
   const participants = entry?.participants ?? [];
   return entry?.sessionId === id && entry.createdVia === "operator" &&
@@ -50,7 +52,24 @@ async function currentSession(api, runtime, ctx) {
   const { session } = api.runtime.agent;
   const storePath = session.resolveStorePath(runtime.config.session?.store, { agentId });
   const entry = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
-  return eligible(entry, ctx.sessionId);
+  if (!eligible(entry, ctx.sessionId)) return false;
+  if (!sessionKey.startsWith("agent:" + agentId + ":dashboard:")) return true;
+  // A dashboard chat only inherits Bighelp tools through an intact chain
+  // of Gateway-created forks of a private operator chat.
+  let parent = entry;
+  const seen = new Set([sessionKey]);
+  while (parent.forkSource) {
+    const { sessionKey: key, sessionId: id, entryId } = parent.forkSource;
+    if (typeof key !== "string" || !entryId || !id || seen.has(key) || seen.size >= 64 ||
+        !key.startsWith("agent:" + agentId + ":")) return false;
+    seen.add(key);
+    parent = await session.getSessionEntryAsync({ agentId, storePath, sessionKey: key, readConsistency: "latest" });
+    if (!eligible(parent, id)) return false;
+    const base = "agent:" + agentId + ":bighelp:";
+    if (key.startsWith(base)) return chatName.test(key.slice(base.length));
+    if (!key.startsWith("agent:" + agentId + ":dashboard:")) return false;
+  }
+  return false;
 }
 
 // Match agents.list when explicit ownership has no ambient default. This
@@ -128,6 +147,7 @@ async function bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)
   const lookup = { agentId, storePath, sessionId: id };
   const row = await session.getSessionEntryByIdAsync({ ...lookup, readConsistency: "latest" });
   if (!eligible(row?.entry, id) || !scope({ ...lookup, sessionKey: row.sessionKey }, runtime)) return false;
+  if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey })) return false;
   const binding = { op: "session", profile, sessionId: id };
   if (path.endsWith("/attachments/resolve") || path.endsWith("/voice/offer")) {
     if (runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return false;

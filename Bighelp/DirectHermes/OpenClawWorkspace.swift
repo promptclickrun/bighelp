@@ -307,7 +307,7 @@ final class OpenClawWorkspace {
     private func createAgent(_ params: Object) async throws -> JSON {
         let name = try Self.required(params["name"])
         guard name.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil,
-              !["all", "default"].contains(name), params["mirror_credentials"] != .boolean(true),
+              !["all", "default"].contains(name),
               params["no_skills"] != .boolean(true), params["clone_all"] != .boolean(true) else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
@@ -318,8 +318,21 @@ final class OpenClawWorkspace {
         if let profile = params["clone_from"]?.string {
             source = try await cloneSource(profile)
         } else { source = [] }
-        let created = try await call("agents.create", ["name": .string(name), "agentId": .string(name),
-                                                       "onboarding": .boolean(false)])
+        let auth = params["mirror_credentials"] == .boolean(true)
+        let skills = params["copy_skills"] == .boolean(true)
+        let history = params["copy_history"] == .boolean(true)
+        let policy = params["copy_policy"] == .boolean(true)
+        let created: JSON
+        if auth || skills || history {
+            guard let from = source.first?.agent else { throw WorkspaceClientError.invalidRequest }
+            created = try await call("bighelp.clone", ["source": .string(from), "destination": .string(name),
+                "credentials": .boolean(auth), "skills": .boolean(skills), "history": .boolean(history)])
+            guard created.object?["credentials"] == .boolean(auth), created.object?["skills"] == .boolean(skills),
+                  created.object?["history"] == .boolean(history) else { throw WorkspaceClientError.outcomeUnknown }
+        } else {
+            created = try await call("agents.create", ["name": .string(name), "agentId": .string(name),
+                                                        "onboarding": .boolean(false)])
+        }
         guard created.object?["ok"] == .boolean(true), created.object?["agentId"]?.string == name else {
             throw WorkspaceClientError.outcomeUnknown
         }
@@ -334,10 +347,10 @@ final class OpenClawWorkspace {
         let settings = ["description": params["description"] ?? .string("")]
         if let shared = try await sharedRead(name, "display") { try await sharedSave(shared, settings) }
         else { try save(settings, for: name) }
-        // No credentials or choice of model are copied from another agent.
-        // As with agents created in OpenClaw, Gateway-wide defaults still apply.
+        if policy, let from = source.first?.agent { try await copyPolicy(from: from, to: name) }
         return .object(["ok": .boolean(true), "name": .string(name), "mirrored": .object([
-            "auth": .boolean(false), "env": .boolean(false), "voice": .boolean(false), "model_inherited": .boolean(false)
+            "auth": .boolean(auth), "skills": .boolean(skills), "history": .boolean(history), "policy": .boolean(policy),
+            "env": .boolean(false), "voice": .boolean(false), "model_inherited": .boolean(policy)
         ])])
     }
 

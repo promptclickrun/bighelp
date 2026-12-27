@@ -76,8 +76,37 @@ extension OpenClawWorkspace {
         }
     }
 
-    // A named collection is local to this pairing. Only the active instructions
-    // are sent to the Gateway. Keep the user's original SOUL.md bytes intact.
+    /// Use Gateway merge-by-id and an exact base hash. Exclude identity,
+    /// other agents' directories, routing, secrets and ownership grants.
+    func copyPolicy(from: String, to: String) async throws {
+        let config = try await call("config.get", [:]).object
+        guard config?["valid"] == .boolean(true), let hash = config?["hash"]?.string,
+              let agents = config?["sourceConfig"]?.object?["agents"]?.object else { throw WorkspaceClientError.conflict }
+        let keyed = agents["entries"]?.object != nil
+        func entry(_ agents: Object, id: String) -> Object? {
+            if keyed { return agents["entries"]?.object?[id]?.object }
+            return agents["list"]?.array?.first(where: { $0.object?["id"] == .string(id) })?.object
+        }
+        guard entry(agents, id: to) != nil else { throw WorkspaceClientError.conflict }
+        let source = entry(agents, id: from) ?? [:]
+        let keys: Set<String> = ["model", "skills", "tools", "subagents", "sandbox", "memorySearch", "params"]
+        var agent = source.filter { keys.contains($0.key) }
+        guard !agent.isEmpty else { return }
+        if !keyed { agent["id"] = .string(to) }
+        let updates: Object = keyed ? ["entries": .object([to: .object(agent)])] : ["list": .array([.object(agent)])]
+        let patch: JSON = .object(["agents": .object(updates)])
+        let raw = String(decoding: try JSONEncoder().encode(patch), as: UTF8.self)
+        guard !raw.contains("__OPENCLAW_REDACTED__") else { throw WorkspaceClientError.invalidRequest }
+        let saved = try await call("config.patch", ["baseHash": .string(hash), "raw": .string(raw),
+                                                   "response": .string("summary")])
+        let after = try await call("config.get", [:])
+        guard saved.object?["ok"] == .boolean(true),
+              let rows = after.object?["sourceConfig"]?.object?["agents"]?.object,
+              let copy = entry(rows, id: to),
+              agent.allSatisfy({ copy[$0.key] == $0.value }) else { throw WorkspaceClientError.outcomeUnknown }
+    }
+
+    // Keep the user's original SOUL.md bytes intact.
     private static let personalityHeader = "\n\n<!-- bighelp:personality "
     private static let personalityEnd = "\n<!-- /bighelp:personality -->"
     private static func digest(_ value: String) -> String {

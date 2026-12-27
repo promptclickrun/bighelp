@@ -420,7 +420,7 @@ struct FirstRunOnboardingView: View {
         }
     }
 
-    private var usesOpenClaw: Bool { registry.selectedWorkspace?.savedConnection?.isOpenClaw == true }
+    private var usesOpenClaw: Bool { registry.selectedHost?.isOpenClaw == true }
 
     private func restoreSavedProgress() {
         let destination: Step

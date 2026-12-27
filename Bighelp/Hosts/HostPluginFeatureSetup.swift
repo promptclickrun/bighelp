@@ -70,7 +70,7 @@ struct HostPluginFeatureSection: View {
     }
 
     var body: some View {
-        if registry?.selectedWorkspace?.savedConnection?.isOpenClaw == true {
+        if registry?.selectedHost?.isOpenClaw == true {
             Section {
                 if let lead { lead.bighelpFont(.metadata).foregroundStyle(.secondary) }
                 if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {

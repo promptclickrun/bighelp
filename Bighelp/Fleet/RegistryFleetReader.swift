@@ -135,8 +135,11 @@ final class RegistryFleetReader: FleetHostReading {
                                                     capabilities: .init(owner: owner), currentOwner: current)
         let manifest = try await store.discoverCapabilityManifest(expectedOwner: generation)
         var availability = manifest.operationAvailability
-        for capability in manifest.supportedOperations.union(DirectHermesReleaseContract.profileOperations) {
-            availability[capability] = .available
+        // A peer keeps its own Gateway grants even while another computer is selected.
+        if !verified.saved.isOpenClaw {
+            for capability in DirectHermesReleaseContract.profileOperations {
+                availability[capability] = .available
+            }
         }
         try workspace.installCapabilities(WorkspaceCapabilities(owner: owner, values: availability))
         return try await body(workspace, owner, current, client)

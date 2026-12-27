@@ -611,6 +611,7 @@ final class NativeWorkspaceRuntime {
     /// then says whether it's there at all.
     private static func pluginState(after error: any Error, store: DirectHermesWorkspaceStore) async -> PluginState {
         guard case WorkspaceClientError.unavailable(.pluginRequired) = error else { return .unreachable }
+        if store.savedConnection?.isOpenClaw == true { return .notInstalled }
         guard let list = try? await store.managePlugins(["action": .string("list")]),
               let rows = try? HostInstalledPlugin.decodeList(list) else { return .unreachable }
         return rows.contains(where: \.configuredEnabled) ? .notLoaded : .notInstalled
@@ -867,7 +868,12 @@ final class NativeWorkspaceRuntime {
                 // plugin notification channel are core plugin capabilities, not
                 // versioned feature flags: a fetched native context means the
                 // bighelp plugin is installed and serving them.
-                supported.formUnion([.cards, .forms, .cloudNotifications])
+                if directStore.savedConnection?.isOpenClaw == true {
+                    if context.features.contains("bighelp-openclaw-cards-v1") { supported.formUnion([.cards, .forms]) }
+                    if context.features.contains("bighelp-openclaw-notifications-v1") { supported.insert(.cloudNotifications) }
+                } else {
+                    supported.formUnion([.cards, .forms, .cloudNotifications])
+                }
                 if context.features.contains("native-device-tools-v1") { supported.insert(.phoneTools) }
                 if context.features.contains("native-project-git-read-v1") { supported.insert(.projectChangesRead) }
                 if context.features.contains("native-agent-board-v1") { supported.insert(.agentBoard) }
@@ -895,9 +901,12 @@ final class NativeWorkspaceRuntime {
             try await agents.load()
             try require(owner, request: request)
             try agentRepository.save(agents.profiles)
-            supported.formUnion(DirectHermesReleaseContract.profileOperations)
+            // OpenClaw advertises reads and writes independently. A successful
+            // read can never upgrade a device's grants.
+            let usesOpenClaw = directStore.savedConnection?.isOpenClaw == true
+            if !usesOpenClaw { supported.formUnion(DirectHermesReleaseContract.profileOperations) }
             try publishCapabilities()
-            connections.cloneClient = DirectHermesAgentProfileCloneClient(
+            connections.cloneClient = usesOpenClaw ? nil : DirectHermesAgentProfileCloneClient(
                 workspace: workspace, owner: owner, currentOwner: { [weak connections] in connections?.owner }
             )
             connections.openCanonicalSession = { [weak self] profile, expectedOwner in
@@ -920,7 +929,7 @@ final class NativeWorkspaceRuntime {
             // features; publishing them must not delay the first send.
             await refreshScheduledTasks(expectedOwner: owner)
             try require(owner, request: request)
-            if scheduledTasks.loadState == .loaded { supported.formUnion([.schedulesEdit, .schedulesRun]) }
+            if !usesOpenClaw, scheduledTasks.loadState == .loaded { supported.formUnion([.schedulesEdit, .schedulesRun]) }
             if let profile = agents.resolvedAgent(explicitID: nil) {
                 let projectClient = DirectHermesProjectClient(
                     workspace: workspace, owner: owner, currentOwner: { [weak connections] in connections?.owner },
@@ -929,7 +938,7 @@ final class NativeWorkspaceRuntime {
                 do {
                     _ = try await projectClient.load(agentID: profile.id)
                     try require(owner, request: request)
-                    supported.formUnion([.projectsEdit, .sessionWorkspaceEdit])
+                    if !usesOpenClaw { supported.formUnion([.projectsEdit, .sessionWorkspaceEdit]) }
                 } catch {
                     try require(owner, request: request)
                     optionalFeatureMessage = "Project actions could not be verified. Refresh this computer before changing projects."

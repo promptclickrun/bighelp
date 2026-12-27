@@ -111,7 +111,8 @@ final class DirectHermesWorkspaceStore {
         let owner = generation
         isConnecting = true
         requiresAuthentication = false
-        status = "Connecting securely to Hermes…"
+        if case .openClaw = auth { status = "Connecting to OpenClaw…" }
+        else { status = "Connecting securely to Hermes…" }
         defer { if generation == owner { isConnecting = false } }
         await previous?.disconnect()
         guard owner == generation else { return }
@@ -734,7 +735,7 @@ final class DirectHermesWorkspaceStore {
         client = connection
         isConnected = true
         requiresAuthentication = false
-        status = "Connected directly to Hermes"
+        status = connection.savedConnection.isOpenClaw ? "Connected directly to OpenClaw" : "Connected directly to Hermes"
         let promptConnection = DirectHermesPromptConnection(
             owner: owner,
             principalIdentity: connection.savedConnection.identity,

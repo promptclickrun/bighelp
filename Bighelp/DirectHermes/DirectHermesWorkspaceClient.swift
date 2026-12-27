@@ -61,6 +61,26 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     func perform(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue],
                  owner expectedOwner: WorkspaceOwner) async throws -> [String: BighelpJSONValue] {
         try check(expectedOwner)
+        if let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw {
+            guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
+            switch operation {
+            case .botChatCreate:
+                // The catalog will use the idempotent native session key.
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            case .agentsToday, .agentsTodayDetail:
+                let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .coreFilesList, .coreFilesRead, .coreFilesWrite:
+                let action = operation == .coreFilesList ? "list" : operation == .coreFilesRead ? "read" : "write"
+                let result = try await gateway.coreFiles(action, payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            default: break
+            }
+        }
         if DirectHermesNativePluginClient.supports(operation) {
             guard let transport = http as? any DirectHermesNativeHTTP else {
                 throw WorkspaceClientError.unavailable(.pluginRequired)

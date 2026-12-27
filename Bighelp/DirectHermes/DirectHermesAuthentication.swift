@@ -761,12 +761,21 @@ final class DirectHermesAuthenticator {
         // only for methods that can use it.
         let enrichProviders: Bool
         switch input {
+        case .openClaw(let token, let key, let admin):
+            try DirectHermesSecretValidation.validate(token)
+            var connection = DirectHermesSavedConnection(endpoint: http.endpoint,
+                authentication: .bearer(accessToken: token, refreshToken: nil, expiresAt: nil),
+                provider: "openclaw", userID: try OpenClawHandshake.deviceID(key))
+            connection.openClawDeviceKey = key
+            connection.openClawAdmin = admin
+            return connection
         case .password, .passwordProvider, .browser: enrichProviders = true
         case .dashboard, .token: enrichProviders = false
         }
         let discovery = try await discoverAuthentication(enrichProviders: enrichProviders)
         let gated = discovery.authRequired
         switch input {
+        case .openClaw: throw DirectHermesError.unsupportedAuthentication
         case .token(let token):
             try DirectHermesSecretValidation.validate(token)
             if gated {
@@ -821,6 +830,7 @@ final class DirectHermesAuthenticator {
 
     func verifyModeAndSession() async throws {
         guard let saved = savedConnection else { throw DirectHermesError.notConnected }
+        if saved.isOpenClaw { return } // Verified on every socket by the signed challenge.
         let gated = try await discoverGatedMode()
         switch saved.authentication {
         case .dashboardSession(let oldToken, let automatic):
@@ -855,6 +865,18 @@ final class DirectHermesAuthenticator {
 
     func websocketRequest() async throws -> URLRequest {
         guard let saved = savedConnection else { throw DirectHermesError.notConnected }
+        if saved.isOpenClaw {
+            guard var url = URLComponents(url: http.endpoint.baseURL, resolvingAgainstBaseURL: false) else {
+                throw DirectHermesError.invalidEndpoint
+            }
+            url.scheme = url.scheme == "https" ? "wss" : "ws"
+            if url.path.isEmpty { url.path = "/" }
+            guard let gateway = url.url else { throw DirectHermesError.invalidEndpoint }
+            var request = URLRequest(url: gateway, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            request.httpShouldHandleCookies = false
+            http.applyAccessHeaders(to: &request)
+            return request
+        }
         var components = URLComponents(url: try http.endpoint.url(for: "/api/ws"), resolvingAgainstBaseURL: false)!
         components.scheme = http.endpoint.baseURL.scheme == "https" ? "wss" : "ws"
         var protocols: String?
@@ -952,7 +974,7 @@ final class DirectHermesAuthenticator {
     }
 
     private func mintTicket() async throws -> String {
-        guard let saved = savedConnection, case .bearer(let token, _, _) = saved.authentication else {
+        guard let saved = savedConnection, !saved.isOpenClaw, case .bearer(let token, _, _) = saved.authentication else {
             throw DirectHermesError.notConnected
         }
         var response = try await http.send(route: "/api/auth/ws-ticket", method: "POST", body: [:], bearer: token)
@@ -1157,6 +1179,9 @@ final class DirectHermesAuthenticator {
 
     func authenticatedResponse(_ request: DirectHermesHTTPRequest,
                                nativeGuard: DirectHermesNativeRequestGuard? = nil) async throws -> DirectHermesHTTP.Response {
+        if savedConnection?.isOpenClaw == true, !request.path.hasPrefix("/api/plugins/loopdy/") {
+            throw DirectHermesError.rpcRejected(code: -32601)
+        }
         func send(_ tokens: (bearer: String?, dashboard: String?)) async throws -> DirectHermesHTTP.Response {
             try await http.send(route: request.path, method: request.method.rawValue,
                                 query: request.query, body: request.body, bearer: tokens.bearer,
@@ -1204,6 +1229,7 @@ final class DirectHermesAuthenticator {
         willDispatch: @MainActor () throws -> Void,
         didReceiveStatus: @MainActor (Int) -> Void
     ) async throws -> DirectHermesHTTP.Response {
+        guard savedConnection?.isOpenClaw != true else { throw DirectHermesError.rpcRejected(code: -32601) }
         let tokens = try await authenticatedTokens()
         return try await http.sendManagedFile(
             request,
@@ -1219,6 +1245,7 @@ final class DirectHermesAuthenticator {
         willDispatch: @MainActor () throws -> Void,
         didReceiveStatus: @MainActor (Int) -> Void
     ) async throws -> DirectHermesHTTP.Response {
+        guard savedConnection?.isOpenClaw != true else { throw DirectHermesError.rpcRejected(code: -32601) }
         let tokens = try await authenticatedTokens()
         return try await http.sendHostImportUpload(
             request,
@@ -1232,6 +1259,7 @@ final class DirectHermesAuthenticator {
     func authenticatedKanbanAttachmentResponse(
         _ request: DirectHermesKanbanAttachmentRequest
     ) async throws -> DirectHermesHTTP.Response {
+        guard savedConnection?.isOpenClaw != true else { throw DirectHermesError.rpcRejected(code: -32601) }
         let tokens = try await authenticatedTokens()
         return try await http.sendKanbanAttachment(
             request,

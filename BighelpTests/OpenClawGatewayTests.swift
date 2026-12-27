@@ -1,0 +1,202 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+@MainActor
+struct OpenClawGatewayTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private func connection() throws -> DirectHermesSavedConnection {
+        let raw = OpenClawHandshake.newKey()
+        var saved = DirectHermesSavedConnection(endpoint: try DirectHermesEndpoint(address: "https://gateway.example/prefix"),
+            authentication: .bearer(accessToken: "sample-gateway-token", refreshToken: nil, expiresAt: nil),
+            provider: "openclaw", userID: try OpenClawHandshake.deviceID(raw))
+        saved.openClawDeviceKey = raw
+        return saved
+    }
+
+    @Test func savedHermesConnectionsDoNotChangeTransport() throws {
+        let old = DirectHermesSavedConnection(endpoint: try DirectHermesEndpoint(address: "https://host.example"),
+            authentication: .bearer(accessToken: "sample-hermes-token", refreshToken: "refresh", expiresAt: nil),
+            provider: "openclaw", userID: "user")
+        let bytes = try JSONEncoder().encode(old)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("openClawDeviceKey"))
+        let restored = try JSONDecoder().decode(DirectHermesSavedConnection.self, from: bytes)
+        try restored.validate()
+        #expect(restored == old)
+        #expect(!restored.isOpenClaw)
+        var other = try connection()
+        let encoded = try JSONEncoder().encode(other)
+        #expect(try JSONDecoder().decode(DirectHermesSavedConnection.self, from: encoded) == other)
+        try other.validate()
+        other.openClawDeviceKey = OpenClawHandshake.newKey()
+        #expect(throws: DirectHermesError.savedConnectionInvalid) { try other.validate() }
+    }
+
+    @Test func challengeUsesThePairedDeviceAndGrantsAreExplicit() throws {
+        var saved = try connection()
+        func requests(_ saved: DirectHermesSavedConnection, nonce: String) throws -> Object {
+            let frame: JSON = .object(["type": .string("event"), "event": .string("connect.challenge"),
+                "payload": .object(["nonce": .string(nonce), "ts": .integer(1_800_000_000_000)])])
+            let raw = try OpenClawHandshake.connect(frame, saved: saved, id: "request")
+            let connect = try JSONDecoder().decode(JSON.self, from: Data(raw.utf8))
+            #expect(connect.object?["method"] == .string("connect"))
+            return try #require(connect.object?["params"]?.object)
+        }
+        let params = try requests(saved, nonce: "first")
+        let device = try #require(params["device"]?.object)
+        #expect(device["id"]?.string == saved.userID)
+        #expect(params["scopes"]?.array?.contains(.string("operator.admin")) == false)
+        #expect(try requests(saved, nonce: "second")["device"]?.object?["signature"] != device["signature"])
+        #expect(throws: DirectHermesError.invalidResponse) { try requests(saved, nonce: "bad|nonce") }
+        saved.openClawAdmin = true
+        #expect(try requests(saved, nonce: "third")["scopes"]?.array?.contains(.string("operator.admin")) == true)
+    }
+
+    private func gateway(scopes: [String] = ["operator.read", "operator.write"],
+                         call: @escaping OpenClawWorkspace.Call = { _, _ in throw DirectHermesError.invalidResponse })
+    throws -> OpenClawGateway {
+        let gateway = OpenClawGateway(scope: "fixture", call: call)
+        let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "chat.history",
+                       "chat.send", "chat.abort", "cron.list", "cron.add", "agents.files.set"]
+        let result = try gateway.receive(.object([
+            "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        #expect(result.count == 1)
+        return gateway
+    }
+
+    @Test func readsNeverEnableWritesOrExtras() async throws {
+        let reader = try gateway(scopes: ["operator.read"])
+        let availability = reader.manifest.operationAvailability
+        #expect(availability[.schedulesRead] == .available)
+        for key in [WorkspaceCapability.chatSend, .schedulesEdit, .profilesClone, .phoneTools, .agentBoard] {
+            #expect(availability[key] != .available)
+        }
+        let common = try gateway()
+        #expect(common.manifest.operationAvailability[.chatSend] == .available)
+        #expect(common.manifest.operationAvailability[.schedulesEdit] != .available)
+        let admin = try gateway(scopes: ["operator.admin"])
+        #expect(admin.manifest.operationAvailability[.schedulesEdit] == .available)
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await common.rpc("gateway.restart", [:])
+        }
+    }
+
+    private let key = "agent:main:bighelp:test"
+
+    private func attach(_ gateway: OpenClawGateway) throws -> OpenClawSession {
+        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000)]
+        let session = try gateway.remember(row, profile: "default")
+        session.attached = true
+        return session
+    }
+
+    @Test func globalEpochAndReplayMatchTheChatCatalog() async throws {
+        let gateway = try gateway()
+        let session = try attach(gateway)
+        let empty = try await gateway.rpc("session.events.since", ["session_id": .string("")])
+        #expect(empty.object?["count"] == .integer(0))
+        #expect(empty.object?["truncated"] == .boolean(false))
+        #expect(empty.object?["open_requests"] == .array([]))
+        func frame(_ state: String, _ text: String, _ seq: Int) -> JSON {
+            .object(["type": .string("event"), "event": .string("chat"), "seq": .integer(seq),
+                "payload": .object(["sessionKey": .string(key), "runId": .string("run"), "state": .string(state),
+                                    "message": .object(["content": .string(text)])])])
+        }
+        _ = try gateway.receive(frame("delta", "Good", 1))
+        _ = try gateway.receive(frame("delta", "Good morning", 2))
+        _ = try gateway.receive(frame("final", "Good morning", 3))
+        let replay = try await gateway.rpc("session.events.since", ["session_id": .string("a"), "last_seen": .integer(0)])
+        let events = try #require(replay.object?["events"]?.array)
+        #expect(replay.object?["count"]?.integer == events.count)
+        #expect(replay.object?["epoch"] == empty.object?["epoch"])
+        #expect(events.compactMap { $0.object?["type"]?.string } ==
+            ["message.start", "message.delta", "message.delta", "message.complete", "session.info"])
+        #expect(events[2].object?["payload"]?.object?["text"] == .string(" morning"))
+        #expect(events.last?.object?["payload"]?.object?["profile_name"] == .string("default"))
+        #expect(!session.running)
+        #expect(throws: DirectHermesError.disconnected(outcomeUnknown: true)) {
+            try gateway.receive(frame("delta", "gap", 5))
+        }
+        for _ in 1...520 { _ = session.event("message.start") }
+        #expect(session.replay([:], epoch: "socket").object?["truncated"] == .boolean(true))
+        #expect(session.events.count == 512)
+    }
+
+    @Test func attachmentAndStopBelongToTheSameTurn() async throws {
+        let submission = UUID()
+        var writes = [String]()
+        let gateway = try gateway { method, input in
+            writes.append(method)
+            #expect(input["sessionId"] == .string("a"))
+            if method == "chat.send" {
+                #expect(input["idempotencyKey"]?.string == submission.uuidString.lowercased())
+                #expect(input["expectedSessionId"] == .string("a"))
+                #expect(input["attachments"]?.array?.first?.object?["fileName"] == .string("test.txt"))
+                #expect(input["message"] == .string("Read"))
+                return .object(["status": .string("started"), "runId": .string("run")])
+            }
+            #expect(input["runId"] == .string("run"))
+            return .object(["aborted": .boolean(true)])
+        }
+        let session = try attach(gateway)
+        let file = try await OpenClawAttachment.$currentSubmission.withValue(submission) {
+            try await session.stage("file.attach", ["name": .string("test.txt"),
+                "data_url": .string("data:text/plain;base64,SGk=")])
+        }
+        let reference = try #require(file.object?["ref_text"]?.string)
+        _ = try await gateway.rpc("prompt.submit", ["session_id": .string("a"), "text": .string("Read" + reference),
+            "submission_id": .string(submission.uuidString.lowercased())])
+        #expect(session.staged.isEmpty)
+        _ = try await gateway.rpc("session.interrupt", ["session_id": .string("a")])
+        #expect(writes == ["chat.send", "chat.abort"])
+        await #expect(throws: (any Error).self) {
+            try await gateway.rpc("session.interrupt", ["session_id": .string("a"), "profile": .string("other")])
+        }
+        #expect(writes.count == 2)
+    }
+
+    @Test func aChangedSessionCannotReceiveAnotherChatsHistory() async throws {
+        let gateway = try gateway { method, input in
+            #expect(method == "chat.history")
+            #expect(input["sessionId"] == nil)
+            return .object(["sessionKey": input["sessionKey"] ?? .null, "sessionId": .string("replacement"),
+                            "messages": .array([])])
+        }
+        let session = try attach(gateway)
+        await #expect(throws: DirectHermesError.invalidResponse) { try await gateway.history(session) }
+        _ = try gateway.remember(["key": .string(key), "sessionId": .string("replacement")], profile: "default")
+        #expect(gateway.sessions["a"] == nil)
+    }
+
+    @Test func coreFileWritesRequireTheWorkspaceAndRevisionReadByTheEditor() async throws {
+        var writes = 0
+        let gateway = try gateway(scopes: ["operator.admin"]) { method, p in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "agents.files.get":
+                return .object(["agentId": .string("main"), "workspace": .string("/bot"),
+                    "file": .object(["name": .string("USER.md"), "content": .string("old"), "hash": .string("v1"),
+                                     "missing": .boolean(false)])])
+            case "agents.files.set":
+                writes += 1
+                #expect(p["expectedWorkspace"] == .string("/bot"))
+                #expect(p["expectedHash"] == .string("v1"))
+                return .object(["ok": .boolean(true), "agentId": .string("main"),
+                                "file": .object(["name": .string("USER.md"), "hash": .string("v2")])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let input: Object = ["profile": .string("default"), "kind": .string("user"),
+                             "text": .string("new"), "expectedSha256": .string("v1")]
+        _ = try await gateway.coreFiles("read", input)
+        _ = try await gateway.coreFiles("write", input)
+        await #expect(throws: WorkspaceClientError.conflict) { try await gateway.coreFiles("write", input) }
+        #expect(writes == 1)
+    }
+}

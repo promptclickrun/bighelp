@@ -1,0 +1,269 @@
+import Foundation
+
+/// One adapter per physical connection. Never forward an unrecognized Hermes
+/// method to the Gateway (several names overlap and have different meanings).
+@MainActor
+final class OpenClawGateway {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+    typealias Wire = DirectHermesWire.Message
+    let connectID = UUID().uuidString
+    var challengeSent = false
+    private(set) var methods = Set<String>()
+    private(set) var scopes = Set<String>()
+    private var ready = false
+    private var eventSequence: Int?
+    let prompts = OpenClawPrompts()
+    let workspace: OpenClawWorkspace
+    let call: OpenClawWorkspace.Call
+    var sessions: [String: OpenClawSession] = [:]
+    var helpers: [String: OpenClawSubagent] = [:]
+    var selectedProjects: [String: String] = [:]
+    var coreReads: [String: (workspace: String, version: JSON)] = [:]
+    var publish: (([Wire]) -> Void)?
+    var questions = Set<String>()
+    var keyIndex: [String: String] = [:]
+    var admitting = Set<String>()
+    var sideTasks: [String: (session: OpenClawSession, kind: String, question: String)] = [:]
+
+    init(scope: String, call: @escaping OpenClawWorkspace.Call) {
+        workspace = OpenClawWorkspace(scope: scope, call: call)
+        self.call = call
+    }
+
+    func receive(_ frame: JSON) throws -> [Wire] {
+        guard let row = frame.object else { throw DirectHermesError.invalidResponse }
+        if row["type"]?.string == "res", let id = row["id"]?.string, let ok = row["ok"]?.boolean {
+            if !ready {
+                guard id == connectID else { throw DirectHermesError.invalidResponse }
+                let hello = row["payload"]?.object
+                if !ok {
+                    let error = row["error"]?.object
+                    if error?["code"]?.string == "NOT_PAIRED" || error?["details"]?.object?["code"]?.string == "PAIRING_REQUIRED" {
+                        throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                            "Approve this device in OpenClaw, then enter the Gateway token again"))
+                    }
+                    throw DirectHermesError.invalidCredentials
+                }
+                guard hello?["type"]?.string == "hello-ok", hello?["protocol"]?.integer == 4,
+                      let auth = hello?["auth"]?.object, auth["role"]?.string == "operator",
+                      let features = hello?["features"]?.object, let advertised = features["methods"]?.array,
+                      let grants = auth["scopes"]?.array else { throw DirectHermesError.invalidResponse }
+                methods = Set(advertised.compactMap(\.string))
+                scopes = Set(grants.compactMap(\.string))
+                guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
+                      methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
+                    throw DirectHermesError.unsupportedAuthentication
+                }
+                ready = true
+                return [.event(.init(type: "gateway.ready", sessionID: nil,
+                                     payload: ["heartbeat": .boolean(true), "replay_epoch": .string(connectID)],
+                                     sequence: nil))]
+            }
+            if ok { return [.result(id: id, value: row["payload"] ?? .object([:]))] }
+            let error = row["error"]?.object
+            // Only a proven pre-dispatch refusal may tell the journal to forget a send.
+            let code: Int
+            if error?["details"]?.object?["type"]?.string == "agent_file_conflict" {
+                return [.failure(id: id, code: 4091, reason: nil, message: .none)]
+            }
+            switch error?["code"]?.string {
+            case "FORBIDDEN": code = 4030
+            case "METHOD_NOT_FOUND": code = -32601
+            default: code = -32000
+            }
+            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string))]
+        }
+        guard ready, row["type"]?.string == "event", let name = row["event"]?.string else {
+            throw DirectHermesError.invalidResponse
+        }
+        if let seq = row["seq"]?.integer {
+            if let previous = eventSequence, seq != previous + 1 {
+                // A new socket forces durable rehydration instead of replaying a gap.
+                throw DirectHermesError.disconnected(outcomeUnknown: true)
+            }
+            eventSequence = seq
+        }
+        let payload = row["payload"]?.object ?? [:]
+        if name == "chat" || name == "agent" { return try activity(name, payload) }
+        if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
+        return prompts.receive(name, payload: payload) { key in
+            guard let id = self.keyIndex[key], self.sessions[id]?.attached == true else { return nil }
+            return id
+        }
+    }
+
+    func rpc(_ method: String, _ params: Object) async throws -> JSON {
+        switch method {
+        case "client.capabilities": return .object(["accepted": .boolean(true)])
+        case "gateway.capabilities": return .object(["per_session_exclusive_submit": .boolean(canSend)])
+        case "session.events.since":
+            let id = params["session_id"]?.string ?? ""
+            if id.isEmpty {
+                return .object(["epoch": .string(connectID), "latest_seq": .integer(0), "count": .integer(0),
+                                "truncated": .boolean(false), "events": .array([]), "open_requests": .array([])])
+            }
+            guard let session = sessions[id], session.attached else { throw DirectHermesError.rpcRejected(code: 4001) }
+            return session.replay(params, epoch: connectID, openRequests: prompts.openRequests(id))
+        case "projects.list", "projects.create", "projects.update", "projects.set_active",
+             "projects.tree", "projects.project_sessions":
+            return try await projectRPC(method, params)
+        case "session.create": return try await create(params)
+        case "session.list", "session.active_list", "session.most_recent": return try await list(method, params)
+        case "profiles.list" where params["include_sessions"]?.boolean == true:
+            // The catalog reads profiles before the first session page. Include
+            // the hidden Bot Chat on a cold connection as well as on refresh.
+            guard let directory = try await workspace.rpc(method, params)?.object?["profiles"]?.array else {
+                throw DirectHermesError.invalidResponse
+            }
+            var rows: [JSON] = []
+            for item in directory {
+                guard var profile = item.object, let name = profile["name"]?.string else {
+                    throw DirectHermesError.invalidResponse
+                }
+                let sessions = try await inventory(name)
+                profile["canonical_session"] = sessions.first(where: \.canonical).map { .object($0.summary) }
+                rows.append(.object(profile))
+            }
+            return .object(["profiles": .array(rows)])
+        case "commands.catalog":
+            let response = try await call("commands.list", [:])
+            let items = (response.object?["commands"]?.array ?? []).prefix(2048).compactMap { value -> JSON? in
+                guard let name = value.object?["name"]?.string else { return nil }
+                return .array([.string("/" + name), value.object?["description"] ?? .string("")])
+            }
+            return .object(["pairs": .array(items)])
+        default: break
+        }
+        if let id = params["session_id"]?.string {
+            let stored = ["session.resume", "session.archive", "session.set_hidden", "session.delete"]
+            let session = try await resolve(id: id, profile: params["profile"]?.string)
+            guard session.attached || stored.contains(method) else { throw DirectHermesError.rpcRejected(code: 4001) }
+            switch method {
+            case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
+                return try await subagent(session, method, params)
+            case "session.status":
+                try await refresh(session)
+                let state = session.running ? "Working" : "Idle"
+                let model = session.row["model"]?.string ?? "Default model"
+                return .object(["output": .string([session.title, model, state].joined(separator: " · "))])
+            case "session.resume", "session.activate":
+                try await refresh(session)
+                session.attached = true
+                if method == "session.resume" {
+                    await prompts.pending(session.key, sessionID: id) { [self] name, input in
+                        guard methods.contains(name), scopes.contains("operator.admin") ||
+                                scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
+                            throw DirectHermesError.unsupportedAuthentication
+                        }
+                        return try await call(name, input)
+                    }
+                }
+                let omit = params["omit_messages"]?.boolean == true || params["defer_history"]?.boolean == true
+                if !omit {
+                    let messages = try await history(session)
+                    var snapshot = session.snapshot(omitted: false).object ?? [:]
+                    snapshot["messages"] = .array(messages)
+                    snapshot["message_count"] = .integer(messages.count)
+                    return .object(snapshot)
+                }
+                return session.snapshot(omitted: true)
+            case "session.close":
+                guard !session.running, !admitting.contains(id) else { throw DirectHermesError.rpcRejected(code: 4090) }
+                session.attached = false
+                session.staged.removeAll()
+                return .object(["closed": .boolean(true)])
+            case "session.history": return .object(["messages": .array(try await history(session))])
+            case "session.title", "session.set_hidden", "session.archive", "session.delete":
+                return try await edit(session, fields: params, delete: method == "session.delete")
+            case "prompt.submit", "session.queue", "session.steer", "session.redirect",
+                 "prompt.background", "prompt.btw", "session.interrupt", "slash.exec", "command.dispatch":
+                return try await turn(session, method: method, params: params)
+            case "image.attach_bytes", "file.attach", "pdf.attach": return try await session.stage(method, params)
+            case "model.options":
+                var p = params
+                p["sessionKey"] = .string(session.key)
+                p["profile"] = .string(session.profile)
+                p["model"] = session.row["model"]
+                p["provider"] = session.row["modelProvider"]
+                if let result = try await workspace.rpc(method, p) { return result }
+            case "config.set", "config.get", "session.usage", "session.compress", "session.branch":
+                return try await control(session, method, params)
+            default: break
+            }
+        }
+        if let result = try await workspace.rpc(method, params) { return result }
+        throw DirectHermesError.rpcRejected(code: -32601)
+    }
+
+    func http(_ request: DirectHermesHTTPRequest) async throws -> JSON {
+        if request.path == "/api/audio/speak", request.method == .post {
+            guard canSend, methods.contains("tts.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
+            return try await workspace.speech(request)
+        }
+        if request.path == "/api/health", request.method == .get {
+            _ = try await call("health", [:])
+            return .object(["ok": .boolean(true), "auth_required": .boolean(true)])
+        }
+        if request.path == "/api/sessions" || request.path.hasPrefix("/api/sessions/") {
+            return try await catalog(request)
+        }
+        if let result = try await workspace.http(request) { return result }
+        throw DirectHermesError.rpcRejected(code: -32601)
+    }
+
+    var canSend: Bool {
+        methods.contains("chat.send") && !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
+    }
+
+    var manifest: DirectHermesCapabilityManifest {
+        let admin = scopes.contains("operator.admin")
+        var supported: Set<WorkspaceCapability> = [.profilesRead, .sessionsRead, .profilesEdit]
+        let reads: [WorkspaceCapability: String] = [
+            .logsRead: "logs.tail", .modelsRead: "models.list", .schedulesRead: "cron.list", .projectsRead: "projects.list",
+            .systemStatus: "system.info", .memoryRead: "memory.status", .skillsRead: "skills.status", .usageRead: "usage.status",
+            .pluginsRead: "plugins.list", .toolsetsRead: "tools.catalog", .messagingPlatformsRead: "channels.status",
+            .filesRead: "agents.workspace.list", .mcpServersRead: "config.get", .configRead: "config.get"
+        ]
+        for (feature, name) in reads where methods.contains(name) { supported.insert(feature) }
+        if canSend {
+            supported.formUnion([.chatSend, .chatQueue, .attachmentsUpload])
+            if methods.contains("tts.speak") { supported.insert(.voiceOutput) }
+            if methods.contains("commands.list") { supported.insert(.slashCommands) }
+            if methods.contains("sessions.create") { supported.formUnion([.sessionsCreate, .canonicalAgentChat]) }
+            if methods.contains("sessions.patch") { supported.formUnion([.sessionsEdit, .sessionModelEdit, .reasoningEdit]) }
+            if methods.contains("sessions.steerActive") { supported.insert(.chatSteer) }
+            if methods.contains("chat.abort") { supported.insert(.chatStop) }
+            if methods.contains("sessions.fork") { supported.insert(.sessionsFork) }
+        }
+        if methods.isSuperset(of: ["sessions.list", "sessions.describe", "chat.history"]) {
+            supported.formUnion([.subagentsRead, .subagentTail])
+            if canSend, methods.contains("chat.abort") { supported.insert(.subagentStop) }
+            if canSend, methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) {
+                supported.insert(.subagentSteer)
+            }
+        }
+        if methods.isSuperset(of: ["sessions.list", "chat.history", "agents.list"]) {
+            supported.formUnion([.agentToday, .agentTodayDetail])
+        }
+        if admin || scopes.contains("operator.approvals") {
+            if methods.contains("exec.approval.resolve") { supported.formUnion([.approvalsRead, .approvalsRespond]) }
+        }
+        if methods.contains("question.resolve"), admin || scopes.contains("operator.questions") {
+            supported.formUnion([.clarificationRespond, .batchClarification])
+        }
+        if admin {
+            if methods.isSuperset(of: ["projects.list", "projects.register", "projects.rename"]) {
+                supported.insert(.projectsEdit)
+            }
+            if methods.contains("agents.create") { supported.insert(.profilesCreate) }
+            if methods.contains("agents.update") { supported.insert(.agentDefaultsEdit) }
+            if methods.contains("cron.add") { supported.insert(.schedulesEdit) }
+            if methods.contains("cron.run") { supported.insert(.schedulesRun) }
+        }
+        return .init(perSessionExclusiveSubmit: canSend, operationAvailability: Dictionary(
+            uniqueKeysWithValues: WorkspaceCapability.allCases.map {
+                ($0, supported.contains($0) ? WorkspaceAvailability.available : .unavailable(.unsupportedHost))
+            }))
+    }
+}

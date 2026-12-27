@@ -4,6 +4,60 @@ import XCTest
 
 final class DirectHermesLiveTests: XCTestCase {
     @MainActor
+    func testOpenClawPairingStaysOutOfWebSocketHeadersAndURLs() async throws {
+        let endpoint = try DirectHermesEndpoint(address: "https://host.example/gateway")
+        let auth = DirectHermesAuthenticator(endpoint: endpoint)
+        defer { auth.http.invalidate() }
+        try await auth.signIn(.openClaw(token: "sample-openclaw-token", deviceKey: OpenClawHandshake.newKey(), admin: false))
+        let request = try await auth.websocketRequest()
+        XCTAssertEqual(request.url?.absoluteString, "wss://host.example/gateway")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Hermes-Session-Token"))
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        do {
+            _ = try await auth.authenticatedResponse(.init(path: "/api/config", method: .get))
+            XCTFail("A Gateway token must never go to a Hermes dashboard route")
+        } catch DirectHermesError.rpcRejected(code: -32601, _) {}
+    }
+
+    @MainActor
+    func testStockOpenClawCreateSendAndRecoverAfterReconnecting() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["BIGHELP_ISOLATED_OPENCLAW"], URL(string: address)?.host == "127.0.0.1",
+              let token = env["BIGHELP_ISOLATED_OPENCLAW_TOKEN"], !token.isEmpty else {
+            throw XCTSkip("Requires a disposable loopback OpenClaw Gateway and a local fixture model")
+        }
+        let vault = DirectHermesKeychainVault(service: "app.loopdy.openclaw-test." + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let first = DirectHermesWorkspaceStore(vault: vault, drafts: .init(root: root))
+        defer {
+            first.suspendForPresentationExit()
+            try? vault.delete()
+            try? FileManager.default.removeItem(at: root)
+        }
+        await first.connect(address: address, auth: .openClaw(token: token, deviceKey: OpenClawHandshake.newKey(),
+                                                             admin: false), allowPrivateHTTP: true)
+        XCTAssertTrue(first.isConnected, first.status)
+        await first.newChat()
+        let chat = try XCTUnwrap(first.selectedChat, first.status)
+        let question = "Reply with exactly BIGHELP_OPENCLAW_OK."
+        _ = try await sendForVoiceWithTimeout(chat.client, message: question)
+        try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_OPENCLAW_OK")
+        await first.suspend()
+        let second = DirectHermesWorkspaceStore(vault: vault, drafts: .init(root: root))
+        defer { second.suspendForPresentationExit() }
+        await second.reconnect()
+        XCTAssertTrue(second.isConnected, second.status)
+        await second.loadSessions()
+        let summary = try XCTUnwrap(second.sessions.first { $0.storedID == chat.client.storedID }, second.status)
+        await second.openSession(summary)
+        let recovered = try XCTUnwrap(second.selectedChat, second.status)
+        XCTAssertTrue(recovered.model.items.contains { $0.role == .human && $0.content == .message(question) })
+        XCTAssertTrue(recovered.model.items.contains { $0.role == .assistant && $0.content == .message("BIGHELP_OPENCLAW_OK") })
+    }
+
+    @MainActor
     func testCreateSendAndReopenAgainstIsolatedGateway() async throws {
         guard let address = ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY"],
               URL(string: address)?.host == "127.0.0.1" else {

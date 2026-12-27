@@ -108,7 +108,7 @@ extension OpenClawAttachment {
             let output = NSMutableData()
             guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
-                  let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
+                  let destination = CGImageDestinationCreateWithData(output as CFMutableData, "public.png" as CFString, 1, nil) else {
                 throw DirectHermesError.invalidResponse
             }
             bitmap.setFillColor(gray: 1, alpha: 1)

@@ -212,7 +212,7 @@ extension OpenClawGateway {
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }
 
-    func history(_ session: OpenClawSession, latest: Int? = nil) async throws -> [JSON] {
+    func history(_ session: OpenClawSession, latest: Int? = nil, includeEntryIDs: Bool = false) async throws -> [JSON] {
         var request: Object = ["sessionKey": .string(session.key),
                                "limit": .integer(200)]
         var pages: [[JSON]] = []
@@ -245,6 +245,7 @@ extension OpenClawGateway {
                 var row: Object = ["id": .integer(seq), "role": .string(role == "toolResult" ? "tool" : role),
                     "session_id": .string(session.id), "content": .string(Self.text(message["content"]))]
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
+                if includeEntryIDs { row["entry_id"] = meta["id"] }
                 row["tool_call_id"] = message["toolCallId"]
                 row["tool_name"] = message["toolName"]
                 let calls = (message["content"]?.array ?? []).compactMap { part -> JSON? in

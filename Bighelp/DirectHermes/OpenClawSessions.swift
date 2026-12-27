@@ -199,7 +199,7 @@ extension OpenClawGateway {
             let rows = list.map { session -> JSON in
                 let summary = session.summary
                 return .object(["id": .string(session.id), "session_key": .string(session.id),
-                    "title": .string(session.title), "preview": summary["preview"] ?? .string(""),
+                    "title": .string(session.title), "preview": .string(summary["preview"]?.string ?? ""),
                     "started_at": summary["started_at"] ?? .null, "last_active": summary["last_active"] ?? .null,
                     "message_count": summary["message_count"]?.integer.map(JSON.integer) ?? .integer(0),
                     "model": .string(summary["model"]?.string ?? ""),

@@ -857,6 +857,9 @@ final class NativeWorkspaceRuntime {
                 optionalFeatureMessage = "Optional computer integrations are unavailable. Core access does not require them."
                 let state = await Self.pluginState(after: error, store: directStore)
                 try require(owner, request: request)
+                if directStore.savedConnection?.isOpenClaw == true, state == .notInstalled {
+                    optionalFeatureMessage = nil
+                }
                 pluginStates.record(state, owner: owner)
             }
             if let context = workspace.nativeContext {

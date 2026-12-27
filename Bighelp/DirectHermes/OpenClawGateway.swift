@@ -78,6 +78,7 @@ final class OpenClawGateway {
             throw DirectHermesError.invalidResponse
         }
         if let seq = row["seq"]?.integer {
+            guard seq >= 0, seq < Int.max else { throw DirectHermesError.invalidResponse }
             if let previous = eventSequence, seq != previous + 1 {
                 // A new socket forces durable rehydration instead of replaying a gap.
                 throw DirectHermesError.disconnected(outcomeUnknown: true)

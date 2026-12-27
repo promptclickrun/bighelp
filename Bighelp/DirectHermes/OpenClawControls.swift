@@ -61,27 +61,57 @@ extension OpenClawGateway {
                         "confirm_required": .boolean(false)])
     }
 
-    // Whole transcript forks use the same idempotent creation path. Don't substitute
-    // a whole transcript if the selected checkpoint does not match its tip.
+    /// The Gateway forks *before* a user entry, returning that entry as
+    /// editor text. Only fork where this exactly matches the selected prefix.
     private func branch(_ session: OpenClawSession, _ p: Object) async throws -> JSON {
-        let parent = try await history(session)
+        let parent = try await history(session, includeEntryIDs: true)
         func visible(_ rows: [JSON]) -> [JSON] {
-            rows.compactMap { value -> JSON? in
+            rows.filter { value in
                 guard let row = value.object, let role = row["role"]?.string, ["user", "assistant"].contains(role),
-                      let text = row["content"]?.string, !text.isEmpty else { return nil }
-                return .object(["role": .string(role), "text": .string(text)])
+                      let text = row["content"]?.string else { return false }
+                return !text.isEmpty
             }
         }
-        let expected = visible(parent)
-        guard p["count"]?.integer == expected.count, !session.running else {
-            throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
-                "OpenClaw can fork this chat at its latest message"))
+        func messages(_ rows: [JSON]) -> [JSON] {
+            rows.map { .object(["role": $0.object?["role"] ?? .null, "text": $0.object?["content"] ?? .null]) }
         }
-        let created = try await create(["title": p["name"] ?? .string("Fork")], parent: session)
-        guard var result = created.object, let id = result["session_id"]?.string,
-              let child = sessions[id], visible(try await history(child)) == expected else {
-            throw DirectHermesError.invalidResponse
+        let rows = visible(parent)
+        guard let count = p["count"]?.integer, count > 0, count <= rows.count, !session.running else {
+            throw DirectHermesError.rpcRejected(code: 4002)
         }
+        let expected = messages(Array(rows.prefix(count)))
+        let title = p["name"] ?? .string("Fork")
+        let child: OpenClawSession
+        if count == rows.count {
+            let created = try await create(["title": title], parent: session)
+            guard let id = created.object?["session_id"]?.string, let fork = sessions[id] else {
+                throw DirectHermesError.invalidResponse
+            }
+            child = fork
+        } else {
+            guard methods.contains("sessions.fork"), methods.contains("sessions.patch"),
+                  rows[count].object?["role"] == .string("user"),
+                  let entry = rows[count].object?["entry_id"]?.string, !entry.isEmpty else {
+                throw DirectHermesError.rpcRejected(code: -32601, message: HermesRefusalMessage(
+                    "Choose the end of a turn to fork an OpenClaw chat"))
+            }
+            let fork = try await call("sessions.fork", ["sessionKey": .string(session.key), "entryId": .string(entry)])
+            let agent = try await workspace.agentID(session.profile)
+            guard let key = fork.object?["sessionKey"]?.string, key.hasPrefix("agent:\(agent):dashboard:"),
+                  key != session.key, keyIndex[key] == nil else { throw DirectHermesError.invalidResponse }
+            let described = try await call("sessions.describe", ["key": .string(key)])
+            guard let row = described.object?["session"]?.object, row["key"]?.string == key,
+                  row["agentId"]?.string == agent, row["kind"]?.string == "direct",
+                  let source = row["forkSource"]?.object, source["sessionId"]?.string == session.id,
+                  source["sessionKey"]?.string == session.key, source["entryId"]?.string == entry else {
+                throw DirectHermesError.invalidResponse
+            }
+            child = try remember(row, profile: session.profile)
+            _ = try await edit(child, fields: ["title": title])
+        }
+        guard messages(visible(try await history(child))) == expected else { throw DirectHermesError.invalidResponse }
+        child.attached = true
+        var result = child.snapshot(omitted: false).object ?? [:]
         result["title"] = .string(child.title)
         result["parent"] = .string(session.id)
         result["messages"] = .array(expected)

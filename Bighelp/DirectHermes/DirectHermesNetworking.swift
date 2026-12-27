@@ -461,6 +461,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             try Task.checkCancellation()
             return value
         }
+        if let openClaw, !openClaw.canSend { throw DirectHermesError.rpcRejected(code: 4030) }
         var receivedStatus: Int?
         do {
             let response = try await authenticator.authenticatedResponse(request)
@@ -577,6 +578,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                              nativeGuard: DirectHermesNativeRequestGuard) async throws -> URLRequest {
         guard !terminallyClosed, isConnected else { throw DirectHermesError.notConnected }
         let owner = generation
+        if let openClaw, !openClaw.canSend { throw DirectHermesError.rpcRejected(code: 4030) }
         let request = try await authenticator.authenticatedBigFileChunkRequest(chunk, nativeGuard: nativeGuard)
         guard generation == owner, !terminallyClosed else { throw WorkspaceClientError.ownerChanged }
         return request
@@ -586,6 +588,9 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                         requestGuard: DirectHermesNativeRequestGuard?) async throws -> DirectHermesHTTP.Response {
         guard !terminallyClosed, isConnected else { throw DirectHermesError.notConnected }
         let owner = generation
+        // The optional plugin authenticates the shared Gateway token independently.
+        // Never let that grant exceed a read-only pairing on this connection.
+        if let openClaw, !openClaw.canSend { throw DirectHermesError.rpcRejected(code: 4030) }
         let response = try await authenticator.authenticatedResponse(request, nativeGuard: requestGuard)
         guard generation == owner, !terminallyClosed else { throw WorkspaceClientError.ownerChanged }
         try Task.checkCancellation()

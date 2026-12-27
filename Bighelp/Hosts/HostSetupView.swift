@@ -228,7 +228,14 @@ struct HostSetupView: View {
             }
             discover()
         }
-        .onChange(of: address) { _, _ in needsProxyPassword = false; invalidateDiscovery(); saveRetainedDraft() }
+        .onChange(of: address) { _, _ in
+            // The saved address was just populated by the reauthentication task.
+            // Do not cancel its in-flight discovery.
+            guard hostToAuthenticate == nil else { return }
+            needsProxyPassword = false
+            invalidateDiscovery()
+            saveRetainedDraft()
+        }
         .onChange(of: port) { _, _ in invalidateDiscovery(); saveRetainedDraft() }
         .onChange(of: name) { _, _ in saveRetainedDraft() }
         .modifier(HostSetupAccessChanges(values: [usesCloudflareAccess ? "on" : "off", accessClientID, accessClientSecret,

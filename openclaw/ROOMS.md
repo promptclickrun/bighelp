@@ -2,9 +2,20 @@
 
 Bighelp uses [OpenClaw's Gateway](https://docs.openclaw.ai/gateway/protocol) directly for individual chats. Native session folders organize conversations. The optional [Bighelp plugin](README.md) adds shared conversations with an ordered log, a roster, per-member turns and recoverable decisions. It registers one Gateway method, `bighelp.groups`. It opens no listener.
 
-## Using a room
+## Groups across computers
 
-On a personal token-authenticated Gateway, pair Bighelp as the owner with read, write and approval scopes. Select two to six local agents in New Group Chat. Each room belongs to one Gateway. Switching computers changes which rooms Bighelp can open. This integration does not pair remote room participants or implement Hermes RoomLink.
+Connect the computers separately in Bighelp. On the computer where the group should appear, open New Group Chat, select a local bot, then expand another computer to select its bots. Use two to six bots in total. Return to that same home computer and device to reopen the group. A computer name or an agent name alone never identifies a participant.
+
+For a group spanning Hermes and OpenClaw, Bighelp runs the conversation on this device and uses a fresh hidden chat on each addressed computer. An OpenClaw Gateway with permission to create, describe, hide, send to and abort sessions needs no plugin for this. Bighelp also uses this mode for single-computer groups on a stock OpenClaw Gateway with those permissions. Hermes-only groups keep their existing hosted and RoomLink behavior.
+
+- Keep Bighelp open for replies. Select a bot with its unique `@handle` or address everyone. Each addressed bot receives recent messages from this group and the shared settings. Direct chat history and sign-in credentials stay separate.
+- History and pending actions live in the home workspace on this device. Participating computers may retain their own hidden sessions, prompts and responses. Shared notes and the group purpose are editable. Automatic speaker selection and named leads require a hosted coordinator.
+- Stop targets active sessions. On a switch or disconnect, cancellation is best effort. Reopening the room reconciles interrupted turns. Retry is offered for work that failed before dispatch or reported a failure. Uncertain work can be discarded without replaying it. Discarding cannot reverse actions on a computer.
+- Simple permission requests can be denied or approved once. A response is bound to its participant and active attempt. Credentials and other private prompts cannot be answered in a shared group.
+
+## Using a Gateway-hosted room
+
+On a personal token-authenticated Gateway, pair Bighelp as the owner with read, write and approval scopes. Select two to six local agents in New Group Chat. Each hosted room belongs to one Gateway. Switching computers changes which rooms Bighelp can open.
 
 - Use `@handle` for particular participants or `@everyone` for the whole group. The default gives everyone a turn.
 - Set the purpose, shared notes and routing in Group Settings. A named lead or the automatic picker can nominate participants for unaddressed messages. The picker uses a separate [OpenClaw model completion](https://docs.openclaw.ai/plugins/sdk-runtime/models) with the purpose, roster and current message. Explicit mentions bypass it. Model calls can incur provider costs.
@@ -13,7 +24,7 @@ On a personal token-authenticated Gateway, pair Bighelp as the owner with read, 
 - Native exec decisions are limited to deny and allow once, subject to OpenClaw policy. Bighelp checks the live request, room, member, task, execution generation, session and active run before submitting a decision. More complex requests, such as those with review evidence or a proposed stream policy, stay in OpenClaw.
 - Tool names and typing indicators are best-effort observations on the current connection. Tool arguments and results do not enter the activity feed.
 
-## Recovery and storage
+## Gateway recovery and storage
 
 The coordinator persists the room log, attempt state and idempotency receipts in a private `bighelp-rooms-<primary-agent>/rooms.sqlite3` under the Gateway state directory. Keep this directory outside agent workspaces. A disbanded room becomes a tombstone. Disbanding does not erase records or OpenClaw's native sessions and transcripts.
 

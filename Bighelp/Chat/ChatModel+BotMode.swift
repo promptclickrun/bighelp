@@ -25,7 +25,7 @@ extension ChatModel {
         }
         if let state = botModeRoom?.nativeState, !state.members.isEmpty {
             return HermesBotModeRoomSummary(
-                room: state, capabilities: botModeRoomStore?.nativeCapabilities
+                room: state, capabilities: botModeRoomStore?.capabilities(for: state)
             ).canExecute
         }
         if botModeRoom?.hasNativeRoom == true || botModeRoom?.nativePendingCreation != nil {

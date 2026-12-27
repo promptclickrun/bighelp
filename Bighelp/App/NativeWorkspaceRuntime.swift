@@ -219,6 +219,7 @@ final class NativeWorkspaceRuntime {
         )
         let rooms = BotModeRoomStore(client: unavailable, repository: roomRepository, executionEnabled: false)
         // Group chats with agents on the person's other computers reach them with their own sign-ins.
+        rooms.crossComputerRoomsDirectory = root.appendingPathComponent("computer-rooms", isDirectory: true)
         rooms.peerHosts = peerHosts ?? RegistryRoomPeerHosts(registry: connections.hosts)
         self.rooms = rooms
         let repository = SessionContentRepository(directory: root, name: "native-sessions-v2", currentSchemaVersion: 2)
@@ -795,7 +796,7 @@ final class NativeWorkspaceRuntime {
         refreshID = request
         isRefreshing = true
         errorMessage = nil
-        rooms.configureNativeClient(HermesHostedRoomClient(workspace: workspace, owner: owner), preservingCatalog: isReady)
+        rooms.configureDirectRooms(workspace: workspace, owner: owner, registry: connections.hosts, preservingCatalog: isReady)
         defer { if refreshID == request { isRefreshing = false } }
         do {
             let health = try await workspace.perform(.hostHealth, payload: [:], owner: owner)
@@ -966,7 +967,7 @@ final class NativeWorkspaceRuntime {
                 supported.subtract(denied)
                 // Override optimistic method discovery when publishing the final snapshot.
                 deniedRoomOperations = denied
-            } else if !usesOpenClaw && rooms.nativeExecutionAvailable {
+            } else if rooms.nativeExecutionAvailable {
                 supported.formUnion([.groupsRead, .groupsCreate, .groupsSend, .groupsRename, .groupsStop,
                                      .groupsRetry, .groupsApprove, .groupsDisband])
             }

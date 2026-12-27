@@ -29,7 +29,12 @@ struct BotModeCreateRoomView: View {
         _presentationOwnerID = State(initialValue: rooms.nativePresentationOwnerID)
     }
 
-    private var isGroupSelection: Bool { selected.count >= 2 }
+    @State private var selectedPeers: [HermesBotModePeerCandidate] = []
+    private var totalSelected: Int { selected.count + selectedPeers.count }
+    private var isGroupSelection: Bool { totalSelected >= 2 }
+    private var deviceGroup: Bool {
+        !selectedPeers.isEmpty || rooms.nativeCapabilities?.features.contains("device_rooms") == true
+    }
 
     @Environment(\.bighelpUIV3Enabled) private var uiV3Enabled
     @Environment(\.dismiss) private var dismiss
@@ -98,7 +103,19 @@ struct BotModeCreateRoomView: View {
             } header: {
                 Text("Participants")
             } footer: {
-                Text("Choose two to six bots on this computer. Hermes fixes the participants when the room is created.")
+                Text("Choose two to six bots. Participants are fixed when the group is created.")
+            }
+            if let peers = rooms.peerHosts as? RegistryRoomPeerHosts, !peers.additionalComputers.isEmpty {
+                Section {
+                    CrossComputerPicker(peers: peers, count: totalSelected, selected: $selectedPeers)
+                        .buttonStyle(.borderless)
+                        .disabled(isSubmitting || hasPendingCreation || ownerChanged)
+                }
+            }
+            if deviceGroup {
+                Section {
+                    Text("This device keeps the group history. Keep Bighelp open while the bots reply. The bots you address receive recent group messages and shared notes.")
+                }
             }
             if let sectionChoice {
                 Section { sectionPicker(sectionChoice) }
@@ -123,7 +140,7 @@ struct BotModeCreateRoomView: View {
                 .disabled(isCreateDisabled)
                 .frame(minHeight: BighelpTokens.hitTarget)
                 .accessibilityIdentifier("bot-mode.create.submit")
-                if isSubmitting { ProgressView("Confirming with Hermes") }
+                if isSubmitting { ProgressView("Confirming group") }
             }
         }
     }
@@ -149,7 +166,7 @@ struct BotModeCreateRoomView: View {
                     HStack(alignment: .firstTextBaseline) {
                         sectionCaption("Who’s in the chat")
                         Spacer(minLength: BighelpTokens.space8)
-                        Text("\(selected.count) of \(BotModeRoom.maximumMembers)")
+                        Text("\(totalSelected) of \(BotModeRoom.maximumMembers)")
                             .bighelpFont(.metadata)
                             .monospacedDigit()
                             .foregroundStyle(theme.secondaryText)
@@ -174,7 +191,16 @@ struct BotModeCreateRoomView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if offersRoomSettings { roomSettings }
+                if let peers = rooms.peerHosts as? RegistryRoomPeerHosts, !peers.additionalComputers.isEmpty {
+                    CrossComputerPicker(peers: peers, count: totalSelected, selected: $selectedPeers)
+                        .disabled(isSubmitting || hasPendingCreation || ownerChanged)
+                }
+                if deviceGroup {
+                    Text("This device keeps the group history. Keep Bighelp open while the bots reply. The bots you address receive recent group messages and shared notes.")
+                        .bighelpFont(.metadata)
+                        .foregroundStyle(theme.secondaryText)
+                }
+                if offersRoomSettings && !deviceGroup { roomSettings }
                 if let sectionChoice {
                     sectionPicker(sectionChoice)
                         .padding(.horizontal, BighelpTokens.space16)
@@ -231,7 +257,7 @@ struct BotModeCreateRoomView: View {
     private var createBar: some View {
         VStack(spacing: BighelpTokens.space8) {
             if isSubmitting {
-                ProgressView("Confirming with Hermes")
+                ProgressView("Confirming group")
                     .bighelpFont(.metadata)
                     .foregroundStyle(theme.secondaryText)
             }
@@ -364,7 +390,7 @@ struct BotModeCreateRoomView: View {
 
     /// What the new room starts with, or nil to keep Hermes' defaults (everyone answers).
     private var newRoomContext: HermesBotModeRoomContext? {
-        guard offersRoomSettings else { return nil }
+        guard offersRoomSettings, !deviceGroup else { return nil }
         let context = HermesBotModeRoomContext(purpose: purpose, routing: routing,
                                                leadMemberID: routing == .lead ? leadProfileID : nil)
         guard context.isSavable, routing != .everyone || !HermesBotModeRoomContext.savedPurpose(purpose).isEmpty else {
@@ -396,7 +422,7 @@ struct BotModeCreateRoomView: View {
                     }
                 }
                 Label {
-                    Text("Hermes hosts this group on the selected computer. Mention @handle for one bot or @all for everyone. Earlier direct chats stay private.")
+                    Text("Mention @handle for one bot or @all for everyone. Earlier direct chats stay private.")
                 } icon: {
                     Image(systemName: "lock.shield")
                 }
@@ -493,7 +519,7 @@ struct BotModeCreateRoomView: View {
         }
         .buttonStyle(.plain)
         .disabled(isSubmitting || hasPendingCreation || ownerChanged
-            || (!isSelected && selected.count >= BotModeRoom.maximumMembers))
+            || (!isSelected && totalSelected >= BotModeRoom.maximumMembers))
         .accessibilityLabel(profile.role.isEmpty ? profile.name : "\(profile.name), \(profile.role)")
         .accessibilityValue(isSelected ? "Selected" : "Not selected")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -503,7 +529,7 @@ struct BotModeCreateRoomView: View {
 
     private var isCreateDisabled: Bool {
         isSubmitting || ownerChanged || !rooms.canCreateNativeRoom
-            || !(2...BotModeRoom.maximumMembers).contains(selected.count)
+            || selected.isEmpty || !(2...BotModeRoom.maximumMembers).contains(totalSelected)
             || unseatableNote != nil
             || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || name.count > 200
@@ -538,7 +564,7 @@ struct BotModeCreateRoomView: View {
     private func toggle(_ profile: AgentProfile) {
         if selected.contains(profile.id) {
             selected.remove(profile.id)
-        } else if selected.count < BotModeRoom.maximumMembers {
+        } else if totalSelected < BotModeRoom.maximumMembers {
             selected.insert(profile.id)
         }
     }
@@ -554,7 +580,7 @@ struct BotModeCreateRoomView: View {
         do {
             let room = try await rooms.createNativeRoom(
                 roomID: roomID, name: name,
-                profiles: agents.profiles.filter { selected.contains($0.id) }
+                profiles: agents.profiles.filter { selected.contains($0.id) }, peers: selectedPeers
             )
             guard !ownerChanged, !Task.isCancelled else { throw WorkspaceClientError.ownerChanged }
             // A save Hermes doesn't confirm stays with the room, in its Group Settings.

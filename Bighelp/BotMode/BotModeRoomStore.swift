@@ -101,6 +101,7 @@ final class BotModeRoomStore {
     var nativeContinuesInFlight: Set<String> = []
     var nativeContinueProblems: [String: String] = [:]
     /// Other saved computers, for group chats with their agents (RoomLink).
+    var crossComputerRoomsDirectory: URL?
     var peerHosts: (any HermesBotModePeerHosts)?
     /// Why an agent on another computer isn't linked to its room yet, by room.
     var nativePeerLinkProblems: [String: String] = [:]

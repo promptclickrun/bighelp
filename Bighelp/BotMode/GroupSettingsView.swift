@@ -46,6 +46,12 @@ struct GroupSettingsView: View {
     var body: some View {
         List {
             identitySection
+            if rooms.room(id: roomID)?.nativeAuthorityGatewayID?.hasPrefix("device-") == true {
+                Section {
+                    Text("This group is saved on this device. Keep Bighelp open while bots reply. Address a bot by @handle or let everyone answer. Recent group messages and shared notes go to each responding bot.")
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let problem = pendingEdit?.problem { problemSection(problem) }
             if canChangeSettings {
                 if draft.routing != nil { routingSection }

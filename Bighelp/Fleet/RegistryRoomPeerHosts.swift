@@ -29,8 +29,31 @@ final class RegistryRoomPeerHosts: HermesBotModePeerHosts {
         }
     }
 
+    var additionalComputers: [BighelpConfiguredHost] {
+        guard let selected = registry.selectedHost else { return [] }
+        return registry.hosts.filter { $0.id != selected.id && (selected.isOpenClaw || $0.isOpenClaw) }
+    }
+
+    func candidates(on host: BighelpConfiguredHost) async throws -> [HermesBotModePeerCandidate] {
+        guard additionalComputers.contains(host) else { throw WorkspaceClientError.ownerChanged }
+        return try await reader.withWorkspace(host.id) { workspace, owner, current, _ in
+            let service = DirectHermesAgentProfileService(workspace: workspace, owner: owner, currentOwner: current)
+            return try await service.rows().map { row in
+                HermesBotModePeerCandidate(hostID: host.id.uuidString, hostName: host.name, profileID: row.id, name: row.name)
+            }
+        }
+    }
+
+    private func host(_ peerID: String) -> BighelpConfiguredHost? {
+        if peerID.hasPrefix(CrossComputerRoom.peerPrefix),
+           let id = UUID(uuidString: String(peerID.dropFirst(CrossComputerRoom.peerPrefix.count))) {
+            return registry.hosts.first { $0.id == id }
+        }
+        return registry.hosts.first { HermesBotModePeerMembers.slug($0.name) == peerID }
+    }
+
     func hostName(peerID: String) -> String? {
-        registry.hosts.first { HermesBotModePeerMembers.slug($0.name) == peerID }?.name
+        host(peerID)?.name
     }
 
     func agent(peerID: String, profile: String) -> HermesBotModePeerAgent? {
@@ -42,7 +65,7 @@ final class RegistryRoomPeerHosts: HermesBotModePeerHosts {
     }
 
     func connect(peerID: String) async throws -> any HermesBotModePeerConnection {
-        guard let host = registry.hosts.first(where: { HermesBotModePeerMembers.slug($0.name) == peerID }) else {
+        guard let host = host(peerID) else {
             throw WorkspaceClientError.invalidRequest
         }
         let held = try await reader.holdWorkspace(host.id)

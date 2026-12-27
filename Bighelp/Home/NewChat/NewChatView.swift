@@ -85,6 +85,9 @@ struct NewChatToRow: View {
                 line(refusal.message, id: "new-chat.to.refusal")
             } else if let note = session.note {
                 line(note.message, id: "new-chat.to.note")
+            } else if !NewChatRecipients.split(session.recipients, rules: context.rules).peers.isEmpty {
+                line(String(localized: "Bots on different computers will share recent group messages. Keep Bighelp open for replies."),
+                     id: "new-chat.to.computers")
             }
             Rectangle().fill(theme.separator).frame(height: BighelpTokens.hairline)
         }

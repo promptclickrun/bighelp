@@ -298,6 +298,12 @@ struct HTMLAppTests {
         let renders = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
                                                              name: "Sam", pluginFeatures: both)["renders"]
         #expect(renders?.array?.contains(.string("html_app")) == true)
+        #expect(renders?.array?.contains(.string("html_app_products")) == false)
+        let all = both.union([ImageDraftWire.feature, SpacesWire.feature, "native-html-products-v1"])
+        let current = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
+                                                         name: "Sam", pluginFeatures: all)["renders"]
+        #expect(current?.array?.contains(.string("html_app_products")) == true)
+        #expect(current?.array?.count == 8)
         let older = DirectHermesChatSpeakerNote.payload(agentID: "default", storedSessionID: "s1", personID: "p",
                                                            name: "Sam", pluginFeatures: [BighelpCardObjects.feature])["renders"]
         #expect(older?.array?.contains(.string("html_app")) == false)

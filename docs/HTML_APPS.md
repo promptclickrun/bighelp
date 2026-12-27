@@ -38,9 +38,9 @@ and **Open App**. After the person sent an answer from the app, the card says "Y
 
 ### Shopping rows
 
-This is a client-side extension. Older clients require exactly four props. Senders must omit
-`products` unless they know the recipient supports it. The existing `html_app` capability alone
-does not indicate support. The current plugin needs no changes to keep showing ordinary apps.
+Older clients require exactly four props. When the plugin offers both `native-html-apps-v1`
+and `native-html-products-v1`, the chat lists `html_app_products` alongside `html_app` in
+its speaker note. Senders must omit `products` unless the chat declares both names.
 
 ```json
 "products": [

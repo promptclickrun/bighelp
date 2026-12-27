@@ -61,7 +61,36 @@ The [room coordinator](ROOMS.md) registers the authenticated `bighelp.groups` me
 
 To use a Wiki, create a folder named `wiki` inside the selected agent’s workspace. Connect its absolute path or an existing subfolder from Bighelp. Reading, searching and disconnecting work with writes off. Set `allowWorkspaceWrites` to true for Markdown creation and editing. This switch also enables workspace uploads. A replaced folder needs a new grant. Disconnecting removes the grant and pending saves without deleting the folder.
 
-For Git changes, start with the native session diff. Local index operations additionally require an administrator and an exact list of trusted checkout paths in `gitRoots`. For example, use `["/srv/projects/demo"]`. Supply the canonical absolute path for each approved worktree. Do not allowlist untrusted repositories. An empty list disables this route. The app can review, stage, unstage, discard a reviewed change, commit and switch a local branch. The worker never pushes or deletes a worktree.
+### Projects and Git
+
+The Gateway provides session diffs, eligible project destinations, managed worktrees and GitHub publication. When moving an idle chat, choose the project default or a checkout offered by OpenClaw to bring its commit and unsaved files into the new worktree. Worktree creation can run the repository’s setup script. The app only removes manual, unprotected worktrees when OpenClaw confirms lossless cleanup. A separate review lets you request a draft pull request using the Gateway’s verified shared GitHub account. That publication can push changes under the Gateway’s own GitHub policy.
+
+For staging, unstaging, discarding reviewed changes, committing and switching local branches, an administrator must set `gitRoots` in the plugin configuration. Supply the canonical absolute path for each trusted checkout, including any approved worktrees. An empty list disables the route.
+
+Standalone pushes are off by default. To enable them, install GitHub CLI and authenticate it for the account running the Gateway. Configure exact destinations in `gitPushTargets` alongside `gitRoots`. For example, the following configuration permits one branch on one repository.
+
+```json
+{
+  "gitRoots": ["/srv/projects/demo"],
+  "gitPushTargets": [
+    {
+      "root": "/srv/projects/demo",
+      "repository": "example/demo",
+      "branches": ["feature/report"]
+    }
+  ]
+}
+```
+
+The checkout must be clean. Its single origin push URL must match the approved GitHub repository. Fetch the branch or a base branch named `main` or `master` on the computer first. Review the destination, branch and commit in Bighelp. The worker verifies the remote revision, uses HTTPS with GitHub CLI’s credential helper and checks the resulting remote commit. Force pushes are unavailable.
+
+### Scheduled tasks
+
+Bighelp uses the Gateway’s [native automation methods](https://docs.openclaw.ai/automation/cron-jobs). New bot tasks start with no tool access unless you enable the bot’s configured tools. Edits preserve existing tool restrictions. The editor also supports shared conversation events, JavaScript and host commands. Enter a command as a JSON array such as `["date", "-u"]`. Commands run on the host outside agent approval prompts and require Gateway administrator privileges. The editor keeps existing code on the computer unless you explicitly replace it.
+
+Choose local delivery, an enabled messaging channel and recipient, or an HTTPS webhook without credentials or a query string. Webhook paths stay hidden in task details. New tasks with code, shared events or external delivery start paused. Review their effects before resuming or running them. The Gateway enforces its own configuration, identity, sandbox and delivery policies.
+
+### Companion routes
 
 The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. It checks operator access and a single bearer header and rejects delegated profile or plugin-grant requests. The companion treats this connection as a single owner with a null principal. Anyone with that Gateway token has access to its enabled features across the configured agents. Use a protected transport and never share the token. This installation does not support a shared multi-user Gateway.
 
@@ -74,7 +103,7 @@ The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. 
 | `native/device-tools/*`, `native/image-actions/*`, `native/image-drafts/*` | Device connection, polling, permission requests, results, close and reviewable drafts for phone photos. The manifest lists all 13 iPhone tools. |
 | `native/workspace-files/*`, `native/attachments/*` | Configured workspace browsing, file reads, recent files and chunked attachment delivery. Chat files must match a full-line `MEDIA:/absolute/path` in the agent's recent replies or an explicit phone save grant. |
 | `native/wiki/*` | Connect, list, resolve, browse, search, preview, save and disconnect an agent Wiki. |
-| `native/openclaw/git` | Admin-only checkout status, branch, diff and revision-checked local operations on approved roots. |
+| `native/openclaw/git` | Admin-only checkout status, branch, diff, revision-checked edits and separately authorized GitHub pushes. |
 | `native/uploads/*` | Set `allowWorkspaceWrites` to true to enable chunked workspace uploads. Agent instruction files use the OpenClaw Gateway. |
 | `notifications/*`, `native/alerts/*`, `native/notifications/quiet-hours` | Managed notification capabilities, enrollment, preferences, per-chat subscriptions, live activities, instant alerts and quiet hours. Delivery needs a valid Bighelp enrollment. |
 | `native/voice/*` | Bighelp uses native Gateway-controlled Talk when supported. For Gemini and older Gateways, set `liveVoice` to true and supply `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the Gateway environment for the corresponding live provider. Calls can send recent conversation context to that provider. |

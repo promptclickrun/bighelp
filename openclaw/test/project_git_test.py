@@ -99,6 +99,46 @@ class ProjectGitTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises((WorkspaceGitError, native_context.NativeAPIError)):
             self.mutate("diff", paths=["link"], side="head")
 
+    def test_canonical_roots_only(self):
+        alias = self.root.parent / "shortcut"
+        alias.symlink_to(self.root, target_is_directory=True)
+        padded = self.root.with_name(self.root.name + " ")
+        padded.mkdir()
+        for path in ["/", "checkout", str(alias), str(self.root) + "/", str(padded),
+                     str(self.root) + "/../checkout", str(self.root) + "/.", str(self.root) + "\n"]:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                ProjectGit([path])
+        with self.assertRaises(ValueError):
+            ProjectGit([str(self.root), str(self.root)])
+        with self.assertRaises(native_context.NativeAPIError):
+            self.service.perform(dict(root=str(alias), action="snapshot"))
+
+    def test_replaced_root_and_git_symlinks_are_refused(self):
+        other = self.root.with_name("replaced")
+        self.root.rename(other)
+        self.root.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(native_context.NativeAPIError):
+            self.snapshot()
+        self.root.unlink()
+        other.rename(self.root)
+        metadata = self.root / ".git"
+        metadata.rename(other)
+        metadata.symlink_to(other, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            ProjectGit([str(self.root)])
+        with self.assertRaises(ValueError):
+            self.snapshot()
+
+    def test_linked_worktrees_use_their_own_root(self):
+        tree = self.root.with_name("linked")
+        self.git("worktree", "add", str(tree), "other")
+        self.assertTrue((tree / ".git").is_file())
+        separate = ProjectGit([str(tree)])
+        status = separate.perform(dict(root=str(tree), action="snapshot"))
+        self.assertEqual(status["branch"], "other")
+        with self.assertRaises(native_context.NativeAPIError):
+            separate.perform(dict(root=str(self.root), action="snapshot"))
+
     def test_respects_signing_policy(self):
         self.git("config", "commit.gpgSign", "true")
         self.file.write_text("new\n")

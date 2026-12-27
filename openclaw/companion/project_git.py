@@ -23,14 +23,21 @@ class ProjectGit:
         if not isinstance(roots, list) or len(roots) > 64:
             raise ValueError("Expected a list of approved repository roots")
         self.roots = {}
+        self.identities = {}
         self.lock = threading.Lock()
         for item in roots:
-            if not isinstance(item, str) or not item.startswith("/") or item == "/":
+            # WorkspaceGitService trims config strings. Reject ambiguous names
+            # before resolving so its status and our commands use one path.
+            if (not isinstance(item, str) or item != item.strip() or not item.startswith("/")
+                    or item == "/" or "\\" in item or not item.isprintable()
+                    or len(item.encode()) > 4096 or item in self.roots):
                 raise ValueError("Choose an absolute project root")
             root = Path(item)
-            if root.resolve(strict=True) != root or str(root) != item or root == Path.home():
+            if (root.resolve(strict=True) != root or str(root) != item or root == Path.home()
+                    or not root.is_dir() or (root / ".git").is_symlink()):
                 raise ValueError("Use the canonical project root")
             self.roots[item] = root
+            self.identities[root] = self._identity(root)
         self.enabled = bool(self.roots)
         # Reuse the companion's identity pinning, symlink checks, diff bounds,
         # index and worktree digests, and process environment isolation.
@@ -38,6 +45,21 @@ class ProjectGit:
             [dict(workspace_id=str(i), label="Project", root=key, operations=["status"], branches=[], remotes=[])
              for i, key in enumerate(self.roots)], read_only=True, timeout=12.0)
         self.ids = {key: str(i) for i, key in enumerate(self.roots)}
+
+    @staticmethod
+    def _identity(root):
+        # A linked worktree legitimately uses a regular .git file. Neither
+        # that file nor the worktree directory can be replaced with a link.
+        info = root.stat(follow_symlinks=False)
+        metadata = (root / ".git").stat(follow_symlinks=False)
+        if (not stat.S_ISDIR(info.st_mode)
+                or not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode))):
+            raise ValueError("Use a Git worktree")
+        return info.st_dev, info.st_ino, metadata.st_dev, metadata.st_ino
+
+    def _check_root(self, root):
+        if root.resolve(strict=True) != root or self._identity(root) != self.identities[root]:
+            refuse()
 
     def mount(self, app, prefix, owner):
         if not self.enabled:
@@ -68,6 +90,7 @@ class ProjectGit:
             return self._perform(root, self.ids[str(root)], body)
 
     def _perform(self, root, identifier, body):
+        self._check_root(root)
         status = self.reader.status(identifier)
         token = status["status_token"]
         if len(status["files"]) != status["changes"]["files"] or len(status["files"]) > 200:
@@ -77,9 +100,15 @@ class ProjectGit:
         files = {row["path"]: row for row in status["files"]}
 
         def run(*args):
+            self._check_root(root)
             self.reader._verify_workspace(workspace)
+            if args[0] in {"add", "restore", "rm", "commit", "switch"}:
+                if self.reader.status(identifier)["status_token"] != token:
+                    refuse()
             output, truncated = git._run_git_bounded(
-                root, 12.0, 1_048_576, 65_536, "--literal-pathspecs", *args)
+                root, 12.0, 1_048_576, 65_536, "--literal-pathspecs",
+                "-c", "submodule.recurse=false", "-c", "maintenance.auto=false",
+                "-c", "gc.auto=0", *args)
             if truncated:
                 refuse(413, "project_too_large")
             return output.decode("utf-8", "strict")
@@ -107,7 +136,7 @@ class ProjectGit:
                                  added=file["insertions"], removed=file["deletions"]))
             revisions = {}
             if head.get("oid"):
-                oid, parents, tree = run("log", "-1", "--format=%H%x00%P%x00%T", "HEAD").strip().split("\0")
+                oid, parents, tree = run("log", "--no-show-signature", "-1", "--format=%H%x00%P%x00%T", "HEAD").strip().split("\0")
                 if oid != head["oid"]:
                     refuse()
                 revisions = {"HEAD": oid, "HEAD^": parents.split(" ")[0] or None, "HEAD^{tree}": tree}

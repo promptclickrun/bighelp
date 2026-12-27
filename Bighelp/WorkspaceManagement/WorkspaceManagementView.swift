@@ -7,6 +7,7 @@ struct WorkspaceManagementView: View {
     var onOpenExisting: ((WorkspaceDestination) -> Void)?
     var gatewayProviders: WorkspaceManagementStore?
     var gatewayDefaults: ModelsBotDefaults?
+    var gatewayAdministration: OpenClawAdministration?
 
     @BighelpThemeReader private var theme
 
@@ -67,10 +68,34 @@ struct WorkspaceManagementView: View {
                     LabeledContent("Profile", value: store.profileName)
                 }
             }
+            if let service = gatewayAdministration {
+                if destination == .keys, service.capabilities.contains(.keysEdit) {
+                    Section {
+                        NavigationLink("Manage API keys") {
+                            OpenClawAdministrationView(service: service, page: .providers,
+                                host: store.hostName, onSaved: { await store.refresh() })
+                        }.accessibilityIdentifier("openclaw.manage-keys")
+                    }
+                } else if destination == .webhooks, service.capabilities.contains(.webhooksEdit) {
+                    Section {
+                        NavigationLink("Manage incoming webhooks") {
+                            OpenClawAdministrationView(service: service, page: .hooks,
+                                host: store.hostName, onSaved: { await store.refresh() })
+                        }.accessibilityIdentifier("openclaw.manage-webhooks")
+                    }
+                } else if destination == .system, service.capabilities.contains(.configEdit) {
+                    Section {
+                        NavigationLink("Gateway settings") {
+                            OpenClawAdministrationView(service: service, page: .settings, host: store.hostName)
+                        }.accessibilityIdentifier("openclaw.manage-settings")
+                    }
+                }
+            }
             if let gatewayProviders {
                 Section {
                     NavigationLink("AI providers") {
-                        WorkspaceManagementView(store: gatewayProviders, destination: .keys)
+                        WorkspaceManagementView(store: gatewayProviders, destination: .keys,
+                                                gatewayAdministration: gatewayAdministration)
                     }
                 }
                 if let gatewayDefaults { ModelsDefaultModelSection(defaults: gatewayDefaults) }
@@ -143,7 +168,7 @@ struct WorkspaceManagementView: View {
             Section("Status") {
                 LabeledContent("Webhook platform", value: enabled ? "Enabled" : "Disabled")
                 if store.usesOpenClaw {
-                    Text("These incoming hooks share the Gateway’s configuration. Check delivery and manage routes in OpenClaw.")
+                    Text("These incoming hooks share the Gateway’s configuration. Check delivery in OpenClaw.")
                         .font(.bighelp(.footnote)).foregroundStyle(.secondary)
                 } else {
                     Text("These are the serving profile's existing webhooks. Global enablement, secrets, scripts and delivery configuration remain on Hermes.")

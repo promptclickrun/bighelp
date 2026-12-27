@@ -16,7 +16,7 @@ struct SkillsHubManagementView: View {
 
     var body: some View {
         if model.isOpenClawInventory {
-            SkillsInstalledView(model: model, profileName: profileName)
+            SkillsInstalledView(model: model, profileName: profileName, host: hostName)
                 .task { await model.loadIfNeeded() }
         } else {
             hub
@@ -405,6 +405,7 @@ private struct SkillsOfficialView: View {
 private struct SkillsInstalledView: View {
     @Bindable var model: SkillsHubManagementModel
     let profileName: String
+    var host: String = ""
     @State private var search = ""
     @State private var filter: HermesToolFilter = .all
     /// The skill whose switch is changing, so only its row shows the new value.
@@ -412,6 +413,16 @@ private struct SkillsInstalledView: View {
 
     var body: some View {
         List {
+            if model.isOpenClawInventory, let service = model.gatewayAdministration,
+               service.capabilities.contains(.skillsEdit) || service.capabilities.contains(.skillsImport) {
+                Section {
+                    NavigationLink("Manage skills") {
+                        OpenClawAdministrationView(service: service, page: .skills, host: host,
+                            onSaved: { await model.load() })
+                            .id(service.gateway.connectID + service.profile)
+                    }.accessibilityIdentifier("openclaw.manage-skills")
+                }
+            }
             HermesToolSearchSection(search: $search, prompt: String(localized: "Search \(profileName)'s skills"),
                                     searchIdentifier: "skills.installed.search", filters: filters,
                                     filter: $filter, filtersIdentifier: "skills.installed.filters")
@@ -451,7 +462,7 @@ private struct SkillsInstalledView: View {
         section(String(localized: "On"), skills.filter(\.isEnabled))
         section(String(localized: "Off"), skills.filter { !$0.isEnabled })
         if model.isOpenClawInventory {
-            Section { Text("Manage installed skills in OpenClaw. Changing a skill there can affect other bots.") }
+            Section { Text("Skills can also require software, credentials or permissions on the Gateway.") }
         } else {
             updateSection
         }

@@ -196,10 +196,7 @@ extension RootShellView {
                 }
             )
         case (.skillsAndTools, _):
-            SkillsAndToolsCatalogView(
-                store: skillsAndTools,
-                agentID: agents.resolvedAgent(explicitID: nil)?.id ?? "default"
-            )
+            skillsAndToolsPage(agentID: agents.resolvedAgent(explicitID: nil)?.id ?? "default")
         case (.approval, .approval(let model)?):
             ApprovalDestinationView(model: model)
         case (.chat(let conversationID), nil) where appState.suspendedChat?.chatID == conversationID

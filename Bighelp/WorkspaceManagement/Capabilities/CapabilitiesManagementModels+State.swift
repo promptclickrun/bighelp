@@ -337,8 +337,10 @@ final class SkillsHubManagementModel: CapabilityActionTrackingState {
         searchResult = nil
     }
 
-    // OpenClaw's installed inventory is read-only. Its enable switch on the
-    // Gateway changes every bot, whereas this screen describes one bot.
+    var gatewayAdministration: OpenClawAdministration? {
+        (client as? DirectHermesSkillsHubClient)?.gatewayAdministration
+    }
+
     var isOpenClawInventory: Bool {
         snapshot?.sources.contains { $0.id == "openclaw-installed" } == true
     }

@@ -107,6 +107,7 @@ final class NativeAdministrationPresentation: Identifiable {
     let webhooks: WebhookEditorStore
     let gatewayPage: WorkspaceManagementStore?
     let gatewayProviders: WorkspaceManagementStore?
+    let gatewayAdministration: OpenClawAdministration?
     let canSetGatewayDefaults: Bool
     let providerAccounts: ProviderAccountsStore
     let models: DirectHermesModelAdministrationClient
@@ -164,10 +165,12 @@ final class NativeAdministrationPresentation: Identifiable {
             }
             gatewayPage = page()
             gatewayProviders = destination == .models ? page() : nil
+            gatewayAdministration = direct.gatewayAdministration(profile: profileID, current: current)
             canSetGatewayDefaults = direct.openClaw?.manifest.supportedOperations.contains(.agentDefaultsEdit) == true
         } else {
             gatewayPage = nil
             gatewayProviders = nil
+            gatewayAdministration = nil
             canSetGatewayDefaults = false
         }
         stockGitCoordinator = stockGit?.coordinator
@@ -321,7 +324,8 @@ struct NativeAdministrationDestination: View {
         Group {
             if presentation.isCurrent, let store = presentation.gatewayPage {
                 WorkspaceManagementView(store: store, destination: presentation.destination,
-                    gatewayProviders: presentation.gatewayProviders, gatewayDefaults: botDefaults)
+                    gatewayProviders: presentation.gatewayProviders, gatewayDefaults: botDefaults,
+                    gatewayAdministration: presentation.gatewayAdministration)
                     .onAppear {
                         if presentation.destination == .models && presentation.canSetGatewayDefaults { makeBotDefaults() }
                     }

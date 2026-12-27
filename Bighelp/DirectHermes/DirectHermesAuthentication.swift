@@ -486,6 +486,34 @@ final class DirectHermesHTTP {
         } catch { throw Self.safeError(error) }
     }
 
+    /// Only called after validating an OpenClaw artifact ticket. Keep the
+    /// original percent-encoded key and ticket, and inherit this connection's
+    /// TLS, proxy headers and no-redirect policy. No Gateway bearer or cookies.
+    func openClawArtifact(_ address: String, size: Int) async throws -> Data {
+        guard (1...ChatAttachment.maximumAgentBytes).contains(size),
+              let ticket = URLComponents(string: address), ticket.scheme == nil, ticket.host == nil,
+              ticket.fragment == nil, ticket.percentEncodedPath.hasPrefix("/api/"),
+              var base = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false) else {
+            throw DirectHermesError.invalidEndpoint
+        }
+        base.percentEncodedPath += ticket.percentEncodedPath
+        base.percentEncodedQuery = ticket.percentEncodedQuery
+        guard let url = base.url else { throw DirectHermesError.invalidEndpoint }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
+        request.httpShouldHandleCookies = false
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        applyAccessHeaders(to: &request)
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
+                  http.expectedContentLength <= Int64(size) else {
+                bytes.task.cancel()
+                throw DirectHermesError.invalidResponse
+            }
+            return try await Self.collectBody(bytes, maximumBytes: size)
+        } catch { throw Self.safeError(error) }
+    }
+
     /// AsyncBytes.next runs off the main actor. Consuming each byte on the
     /// main actor otherwise adds an executor hop for every byte of a video.
     /// Preserve the incremental size fence instead of buffering an unlimited

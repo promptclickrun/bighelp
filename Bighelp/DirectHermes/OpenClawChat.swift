@@ -85,7 +85,10 @@ extension OpenClawGateway {
             session.lastCompletedRun = run
             session.runs.remove(run)
             session.partial[run] = nil
-            let text = snapshot.map { Self.text($0) } ?? previous
+            var text = snapshot.map { Self.text($0) } ?? previous
+            if state == "final" {
+                text = artifactText(text, message: payload["message"]?.object, session: session, run: run)
+            }
             var result: Object = ["text": .string(text)]
             if state == "error" {
                 result["status"] = .string("failed")
@@ -244,6 +247,10 @@ extension OpenClawGateway {
                 }
                 var row: Object = ["id": .integer(seq), "role": .string(role == "toolResult" ? "tool" : role),
                     "session_id": .string(session.id), "content": .string(Self.text(message["content"]))]
+                if role == "assistant", !includeEntryIDs {
+                    row["content"] = .string(artifactText(Self.text(message["content"]), message: message,
+                                                          session: session, sequence: seq))
+                }
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
                 row["tool_call_id"] = message["toolCallId"]

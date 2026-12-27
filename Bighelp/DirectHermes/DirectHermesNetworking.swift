@@ -682,6 +682,12 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
                 return try await self.sendRequest(method, params: params, timeoutNanoseconds: 45_000_000_000)
             }
+            openClaw?.downloadArtifact = { [weak self] ticket, size in
+                guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
+                let data = try await self.authenticator.http.openClawArtifact(ticket, size: size)
+                guard self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
+                return data
+            }
             openClaw?.publish = { [weak self] messages in
                 self?.accept(messages, epoch: epoch)
             }

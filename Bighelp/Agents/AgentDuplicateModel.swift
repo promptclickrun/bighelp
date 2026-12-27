@@ -66,7 +66,7 @@ final class AgentDuplicateModel: Identifiable {
             guard generation == request, isCurrent(), !Task.isCancelled else { return }
             guard reviewed.owner == owner, reviewed.sourceProfileID == source.id,
                   reviewed.destinationProfileID == destination else {
-                errorMessage = "Hermes returned a different duplication plan. Nothing has been submitted."
+                errorMessage = "The computer returned a different duplication plan. Nothing has been submitted."
                 return
             }
             destinationProfileID = destination

@@ -32,9 +32,17 @@ struct AgentDuplicateView: View {
                         copyScope("Avatar", included: plan.includesAvatar)
                         if plan.offersHistory { option("Direct chat history", \.includesHistory) }
                         else { copyScope("Chat history", included: plan.includesHistory) }
-                        Text("Creates a separate profile with the source configuration and instructions. Scheduled tasks and local pins stay behind.")
-                            .font(.bighelp(.footnote))
-                            .foregroundStyle(theme.secondaryText)
+                        if plan.offersPrivateCopy || plan.offersPolicy {
+                            Text("Copies instructions and memory. Policies include model choices, tool access and sandbox settings. The new bot keeps a separate workspace.")
+                                .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                            if plan.includesHistory {
+                                Text("Visible messages from private direct chats will be available to the new bot.")
+                                    .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                            }
+                        } else {
+                            Text("Creates a separate profile with the source configuration and instructions. Scheduled tasks and local pins stay behind.")
+                                .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                        }
                     } header: {
                         AgentStudioCaption("What gets copied")
                     }
@@ -129,7 +137,7 @@ struct AgentDuplicateView: View {
             switch result {
             case .committed:
                 Label("Bot duplicated", systemImage: "checkmark.circle")
-                Text("Hermes confirmed the new profile. Return to Bots to view it.")
+                Text("Return to Bots to view the new profile.")
                     .foregroundStyle(theme.secondaryText)
             case .partial:
                 Label("Bot created with incomplete settings", systemImage: "exclamationmark.triangle")
@@ -137,7 +145,7 @@ struct AgentDuplicateView: View {
                     .foregroundStyle(theme.secondaryText)
             case .unconfirmed:
                 Label("Duplication not confirmed", systemImage: "questionmark.circle")
-                Text("Hermes may have created the new profile. Return to Bots and refresh before trying again; another submission could create unwanted work.")
+                Text("The computer may have created the new profile. Refresh Bots before trying again to avoid a duplicate.")
                     .foregroundStyle(theme.secondaryText)
             }
         }

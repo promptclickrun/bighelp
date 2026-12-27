@@ -98,7 +98,16 @@ struct IndependentHostScopeTests {
         let data = try Data(contentsOf: fixture.metadataFile(mode: .independent))
         let key = try #require(claw.connection.openClawDeviceKey)
         #expect(!String(decoding: data, as: UTF8.self).contains(key.base64EncodedString()))
+        let pairing = try registry.openClawPairing(for: claw.host)
+        #expect(pairing.key == key)
+        #expect(!pairing.admin)
+        #expect(throws: DirectHermesError.savedConnectionInvalid) {
+            try registry.openClawPairing(for: hermes.host)
+        }
         try registry.remove(claw.host)
+        #expect(throws: DirectHermesError.savedConnectionInvalid) {
+            try registry.openClawPairing(for: claw.host)
+        }
         registry.select(hermes.host.id)
         #expect(registry.selectedWorkspace?.savedConnection == hermes.connection)
     }

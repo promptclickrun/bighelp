@@ -218,14 +218,6 @@ struct HostSetupView: View {
             name = host.name
             pendingID = host.id
             workspace = registry.workspace(for: host)
-            if host.isOpenClaw {
-                guard let key = workspace?.savedConnection?.openClawDeviceKey else {
-                    errorMessage = "Unlock this device to use the saved OpenClaw pairing."
-                    return
-                }
-                deviceKey = key
-                openClawAdmin = workspace?.savedConnection?.openClawAdmin == true
-            }
             discover()
         }
         .onChange(of: address) { _, _ in
@@ -667,9 +659,15 @@ struct HostSetupView: View {
     }
     private func discover() {
         guard software != nil else { return }
-        if let host = hostToAuthenticate, host.isOpenClaw, workspace?.savedConnection?.openClawDeviceKey == nil {
-            errorMessage = "Unlock this device to use the saved OpenClaw pairing."
-            return
+        if let host = hostToAuthenticate, host.isOpenClaw {
+            do {
+                let pairing = try registry.openClawPairing(for: host)
+                deviceKey = pairing.key
+                openClawAdmin = pairing.admin
+            } catch {
+                errorMessage = "Unlock this device and try again. If the OpenClaw pairing was removed, add the computer again."
+                return
+            }
         }
         // Each step swaps the form's rows. A field still holding the keyboard when its
         // row goes, while the keyboard closes, trips a UICollectionView assertion.

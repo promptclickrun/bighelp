@@ -524,6 +524,17 @@ final class BighelpHostRegistry {
         return workspaces[host.id] ?? makeWorkspace(id: host.id)
     }
 
+    /// Retry Keychain access after unlocking. A cached workspace can have
+    /// been constructed while credentials were unavailable.
+    func openClawPairing(for host: BighelpConfiguredHost) throws -> (key: Data, admin: Bool) {
+        guard host.isOpenClaw, accountScope == host.accountScope,
+              hosts.contains(where: { $0.id == host.id && $0.isOpenClaw && $0.principalIdentity == host.principalIdentity }),
+              let saved = try credentialVault(for: host).load(), host.owns(saved), saved.endpoint == host.endpoint,
+              let key = saved.openClawDeviceKey else { throw DirectHermesError.savedConnectionInvalid }
+        try saved.validate()
+        return (key, saved.openClawAdmin == true)
+    }
+
     func credentialVault(for host: BighelpConfiguredHost) -> any DirectHermesCredentialVault {
         precondition(host.accountScope == accountScope)
         return vaults[host.id] ?? makeVault(id: host.id)

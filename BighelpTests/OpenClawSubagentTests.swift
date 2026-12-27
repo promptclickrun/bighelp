@@ -97,3 +97,39 @@ struct OpenClawSubagentTests {
         #expect(fixture.writes.isEmpty)
     }
 }
+
+extension OpenClawSubagentTests {
+    @Test func streamUsesCurrentParentAndDoesNotReplaySnapshotsOrCompletedRuns() async throws {
+        let context = Fixture()
+        let gateway = try context.gateway()
+        _ = try await gateway.subagent(context.parent, "subagent.list", [:])
+        var payload: Object = ["sessionKey": .string("agent:main:subagent:abc"),
+            "sessionId": .string("child"), "runId": .string("running"), "state": .string("delta"),
+            "message": .object(["content": .string("Part")])]
+        guard case .event(let first) = try gateway.activity("chat", payload).first else {
+            throw DirectHermesError.invalidResponse
+        }
+        #expect(first.type == "subagent.text")
+        #expect(first.sessionID == "parent")
+        #expect(first.payload["text"] == .string("Part"))
+        _ = try await gateway.subagent(context.parent, "subagent.list", [:])
+        #expect(try gateway.activity("chat", payload).isEmpty)
+        payload["message"] = .object(["content": .string("Part two")])
+        payload["sessionId"] = .string("other")
+        #expect(try gateway.activity("chat", payload).isEmpty)
+        payload["sessionId"] = .string("child")
+        payload["runId"] = .string("other-run")
+        #expect(try gateway.activity("chat", payload).isEmpty)
+        payload["runId"] = .string("running")
+        context.parent.attached = false
+        #expect(try gateway.activity("chat", payload).isEmpty)
+        context.parent.attached = true
+        payload["state"] = .string("final")
+        guard case .event(let last) = try gateway.activity("chat", payload).first else {
+            throw DirectHermesError.invalidResponse
+        }
+        #expect(last.type == "subagent.complete")
+        #expect(last.payload["summary"] == .string("Part two"))
+        #expect(try gateway.activity("chat", payload).isEmpty)
+    }
+}

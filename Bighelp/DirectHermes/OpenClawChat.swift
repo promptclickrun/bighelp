@@ -41,6 +41,9 @@ extension OpenClawGateway {
 
     func activity(_ name: String, _ payload: Object) throws -> [Wire] {
         guard let key = payload["sessionKey"]?.string, let run = payload["runId"]?.string else { return [] }
+        if key.contains(":subagent:") {
+            return helperActivity(name, payload, key: key, run: run)
+        }
         let state = payload["state"]?.string
         let terminal = ["final", "error", "aborted"].contains(state ?? "")
         if let task = sideTasks[key] {

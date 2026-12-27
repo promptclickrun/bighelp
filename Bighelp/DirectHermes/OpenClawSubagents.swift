@@ -47,7 +47,14 @@ extension OpenClawGateway {
             for value in page where rows.count < 256 {
                 guard let row = value.object, let helper = OpenClawSubagent(row, parent: parent),
                       children[helper.child.id] == nil, sessions[helper.child.id] == nil else { continue }
-                children[helper.child.id] = helper
+                if let old = helpers[helper.child.id], old.parent === parent, old.child.key == helper.child.key,
+                   old.run == helper.run {
+                    // Preserve accumulated stream offsets across roster refreshes.
+                    old.child.row = row
+                    children[helper.child.id] = old
+                } else {
+                    children[helper.child.id] = helper
+                }
                 var item: Object = ["subagent_id": .string(helper.id), "child_session_id": .string(helper.child.id),
                     "goal": row["label"] ?? row["displayName"] ?? row["derivedTitle"] ?? .string("Subagent task"),
                     "status": row["status"] ?? .string("running"),
@@ -132,5 +139,50 @@ extension OpenClawGateway {
         return .object(["session_id": .string(id), "profile": .string(profile), "messages": .array(slice),
                         "pagination": .object(["limit": .integer(limit), "order": .string("latest"),
                             "offset": .integer(offset), "returned": .integer(slice.count)])])
+    }
+}
+
+extension OpenClawGateway {
+    /// Mirror a known child only while the same physical parent is attached.
+    /// Helper replies, tool arguments and progress never enter the main chat.
+    func helperActivity(_ name: String, _ payload: Object, key: String, run: String) -> [Wire] {
+        guard let helper = helpers.values.first(where: { $0.child.key == key && $0.run == run }),
+              let origin = helpers[helper.child.id], origin.child === helper.child,
+              payload["sessionId"] == nil || payload["sessionId"] == .string(helper.child.id),
+              sessions[helper.parent.id] === helper.parent, helper.parent.attached else { return [] }
+        let child = helper.child
+        guard child.lastCompletedRun != run else { return [] }
+        var fields: Object = ["child_session_id": .string(child.id), "subagent_id": .string(helper.id),
+                              "status": .string("running")]
+        fields["goal"] = child.row["label"] ?? child.row["displayName"] ?? child.row["derivedTitle"]
+        fields["model"] = child.row["model"]
+        let send = { (type: String, body: Object) in [helper.parent.event(type, body)] }
+        if name == "agent" {
+            guard let data = payload["data"]?.object else { return [] }
+            if payload["stream"] == .string("lifecycle"), data["phase"] == .string("start") {
+                return send("subagent.start", fields)
+            }
+            guard payload["stream"] == .string("tool"), data["phase"] == .string("start"),
+                  let tool = data["name"]?.string, !tool.isEmpty, tool.utf8.count <= 128 else { return [] }
+            fields["tool_name"] = .string(tool)
+            return send("subagent.tool", fields)
+        }
+        guard name == "chat", let state = payload["state"]?.string else { return [] }
+        let previous = child.partial[run] ?? ""
+        let snapshot = payload["message"]?.object?["content"].map { Self.text($0) }
+        if state == "delta" {
+            let delta = payload["deltaText"]?.string ?? ""
+            let text = snapshot ?? (payload["replace"] == .boolean(true) ? delta : previous + delta)
+            guard text.utf8.count <= 65_536, text.hasPrefix(previous), text != previous else { return [] }
+            child.partial[run] = text
+            fields["text"] = .string(String(text.dropFirst(previous.count)))
+            return send("subagent.text", fields)
+        }
+        guard let status = ["final": "completed", "error": "failed", "aborted": "interrupted"][state] else { return [] }
+        child.lastCompletedRun = run
+        child.partial[run] = nil
+        fields["status"] = .string(status)
+        if state == "final" { fields["summary"] = .string(String((snapshot ?? previous).prefix(4000))) }
+        return send("subagent.complete", fields)
     }
 }

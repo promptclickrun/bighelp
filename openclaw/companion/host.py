@@ -1,0 +1,382 @@
+"""Bind the pinned companion to OpenClaw sessions, workspaces and per-agent stores.
+
+This runs only in bridge.py's isolated process. The app connection is authenticated
+by the Node parent. The ASGI transport never opens a network listener.
+"""
+from __future__ import annotations
+
+import base64
+from collections import OrderedDict, deque
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from types import ModuleType, SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+import uuid
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from loopdy_plugin import native_context as context
+
+PREFIX = "/api/plugins/loopdy"
+SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+HEADERS = frozenset({
+    "if-match", "content-type", "accept-language", "x-loopdy-request-id", "x-bighelp-features",
+    "x-loopdy-upload-id", "x-loopdy-upload-offset", "x-loopdy-chunk-sha256",
+})
+
+
+def module(name, **members):
+    """Provide only the storage contracts imported lazily by the companion."""
+    service = ModuleType(name)
+    vars(service).update(members)
+    sys.modules[name] = service
+    return service
+
+
+@dataclass
+class Chat:
+    runtime: str
+    history: deque = field(default_factory=lambda: deque(maxlen=50))
+    turn: str = ""
+
+    def append(self, role, text):
+        if role in ("assistant", "user") and isinstance(text, str) and text:
+            self.history.append({"role": role, "text": text[:16384]})
+
+
+class Host:
+    def __init__(self, root, config):
+        self.default = config["defaultProfile"]
+        self.allow_writes = config.get("allowWorkspaceWrites") is True
+        if self.default not in config["profiles"] or len(config["profiles"]) > 128:
+            raise ValueError()
+        if not root.is_absolute() or root.is_symlink() or os.name != "posix":
+            raise ValueError()
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root = root.resolve(strict=True)
+        if self.root.stat().st_uid != os.getuid() or self.root.stat().st_mode & 0o077:
+            raise ValueError()
+        self.homes = {}
+        self.workspaces = {}
+        for profile, raw in config["profiles"].items():
+            if not context.PROFILE_ID.fullmatch(profile) or not Path(raw).is_absolute():
+                raise ValueError()
+            workspace = Path(raw).resolve()
+            if (workspace.parent == workspace or workspace == Path.home()
+                    or self.root.is_relative_to(workspace) or workspace.is_relative_to(self.root)):
+                raise ValueError()
+            home = self.root / profile
+            home.mkdir(exist_ok=True, mode=0o700)
+            if home.is_symlink():
+                raise ValueError()
+            self.homes[profile] = home
+            self.workspaces[profile] = workspace
+
+        self.current = ContextVar("home", default=self.homes[self.default])
+        self.chats = OrderedDict()
+        self.registries = {}
+        self.notifiers = {}
+        self._install_services()
+        self._install_api()
+
+    def _install_services(self):
+        # Imports in the plugin ask for homes, never a caller-selected file path.
+        module("hermes_constants", get_hermes_home=self.current.get,
+               get_default_hermes_root=lambda: self.root,
+               get_process_hermes_home=lambda: self.homes[self.default],
+               set_hermes_home_override=self.current.set, reset_hermes_home_override=self.current.reset,
+               profile_name_for_home=lambda home: self.profile_of(home))
+        profiles = module("hermes_cli.profiles", profile_exists=self.homes.__contains__,
+                          get_profile_dir=self.homes.__getitem__)
+        module("hermes_cli", profiles=profiles)
+        from loopdy_plugin.store import BighelpStore
+        self.store = BighelpStore(self.root / "cards.sqlite3")
+        module("loopdy_plugin.adapter", get_service=lambda: SimpleNamespace(store=self.store),
+               data_path=lambda: self.root / "cards.sqlite3",
+               profile_display_name=lambda name: name.replace("-", " ").title())
+        # Bind the HTTP owner before loading any of the plugin's route handlers.
+        context.native_context = lambda request: self.owner
+
+        from loopdy_plugin import (agent_board, core_files, managed_notifications, native_device_tools,
+                                   native_voice, voice_brief, workspace_root)
+        from media import Media
+
+        self.device = native_device_tools
+        self.device._HUB.profile_validator = self.homes.__contains__
+        self.device._HUB.profile_session_validator = self.owns_session
+        self.device._live_sessions_snapshot = self.sessions_snapshot
+        self.device._set_registered(True, self.default)
+        workspace_root.resolve = self.workspace
+        workspace_root.available = lambda: True
+        original_secret = workspace_root.is_secret_name
+        workspace_root.is_secret_name = lambda name: name.startswith(".") or original_secret(name) or (
+            name.lower() in {"openclaw.json", "auth-profiles.json", "credentials.json", "secrets.json"})
+        self.media = Media(self)
+        core_files._locations = self.locations
+        agent_board.identity = self.identity
+        voice_brief.read_soul = lambda profile: core_files.read(profile, "soul")["text"][:4096]
+        native_voice._HUB.history = self.voice_history
+
+        for profile, home in self.homes.items():
+            token = self.current.set(home)
+            try:
+                notifier = managed_notifications.get_managed_notifications()
+                notifier.session_opener = self.open_sessions
+                notifier.producer_loaded(profile)
+                self.notifiers[profile] = notifier
+            finally:
+                self.current.reset(token)
+
+    def _install_api(self):
+        from loopdy_plugin import managed_notifications_api, native_api
+        device = self.device
+        features = [
+            "native-context-v1", "serving-profile-v1", "native-card-templates-v1",
+            "bighelp-openclaw-cards-v1", "bighelp-openclaw-notifications-v1",
+            "native-agent-board-v1", "native-agent-board-feedback-v1", "native-agent-board-answers-v1",
+            "native-goal-categories-v1", "native-agent-board-goal-categories-v1",
+            "native-agent-board-files-v1", "native-people-v1", "native-card-objects-v1",
+            "native-app-state-v1", "native-my-templates-v1", "native-html-apps-v1",
+            "native-image-drafts-v1", "native-live-alerts-v1", "native-notification-quiet-hours-v1",
+            "native-workspace-files-v1", "native-workspace-files-agents-v1", "native-workspace-recent-v1",
+            "native-agent-attachments-v1", "native-agent-media-v1",
+            device.CAPABILITY, device.LOCATION_CAPABILITY, device.APPEARANCE_CAPABILITY,
+            device.AGENTS_CAPABILITY, device.WAIT_CAPABILITY, device.PERMISSION_REQUEST_CAPABILITY,
+            *device.KIND_CAPABILITIES.values(),
+        ]
+        if self.allow_writes:
+            features.extend(("native-uploads-v1", "native-uploads-small-pieces-v1"))
+        if os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+            features.extend(("native-voice-v1", "native-voice-context-v1"))
+            if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+                features.append("native-voice-gemini-v1")
+        self.owner = context.NativeContext(None, None, None, self.default, tuple(features), context.RUNTIME_ID)
+        # Include an explicit subset of the stock plugin. Never mount host administration,
+        # process restart, sign-in, or installation routes from the Hermes dashboard.
+        app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+        @app.get(PREFIX + "/native/context")
+        async def read_context(request: Request):
+            if request.query_params or await request.body():
+                return JSONResponse({"error": {"code": "invalid_request"}}, 422)
+            return native_api._response(self.owner.payload(full=context.wants_every_feature(request.headers)),
+                                        self.owner)
+
+        # Only the explicit form endpoints use the companion's dashboard contract.
+        # Never mount that router or its other (administrative) endpoints.
+        from dashboard.plugin_api import form_status, submit_form
+        forms = PREFIX + "/generative-ui/v2/forms/{request_id}"
+        app.add_api_route(forms + "/status", form_status, methods=["GET"])
+        app.add_api_route(forms + "/submit", submit_form, methods=["POST"])
+
+        async def voice(operation: str, request: Request):
+            from loopdy_plugin import native_voice
+            if operation in ("status", "offer"):
+                request_id = native_api._precondition(request, self.owner)
+                await request.body()  # Cache for the upstream route's second validation.
+                model = native_voice._Status if operation == "status" else native_voice._Offer
+                fields = await native_api._body(request, model)
+                if fields.agentId not in self.homes:
+                    raise native_voice._reject("profile_not_found", 404)
+                if fields.provider == "codex_subscription":
+                    if operation == "offer":
+                        raise native_voice._reject("voice_provider_unavailable", 409)
+                    value = {"available": False, "enabled": False, "provider": fields.provider,
+                             "interruptSupported": False}
+                    return native_api._response(value, self.owner, request_id)
+            return await native_voice.request(operation, request)
+
+        patterns = (
+            "/native/board/", "/native/cards/templates/", "/native/people/speaking",
+            "/native/device-tools/", "/native/alerts/", "/native/notifications/quiet-hours",
+            "/native/app-state/", "/native/my-templates/", "/native/html-apps/",
+            "/native/image-actions/", "/native/image-drafts/", "/native/workspace-files/",
+            "/native/attachments/", "/native/uploads/", "/native/voice/",
+        )
+        for route in native_api.router.routes:
+            if route.path.startswith("/native/voice/") and "native-voice-v1" not in features:
+                continue
+            if route.path.startswith(patterns):
+                endpoint = voice if route.path.startswith("/native/voice/") else route.endpoint
+                app.router.add_api_route(PREFIX + route.path, endpoint, methods=route.methods,
+                                         response_model=None, route_class_override=native_api._NativeRoute)
+        app.include_router(managed_notifications_api.router, prefix=PREFIX)
+        self.app = app
+
+    def profile_of(self, home):
+        return next((p for p, path in self.homes.items() if home == path), None)
+
+    def workspace(self, profile):
+        from loopdy_plugin.workspace_root import Workspace
+        path = self.workspaces.get(profile)
+        if path is None or not path.is_dir() or path.resolve() != path:
+            raise context.NativeAPIError(409, "workspace_unavailable", "The workspace is unavailable.")
+        return Workspace(path, "config", in_hermes_folder=True)
+
+    def locations(self, profile, session=None):
+        from loopdy_plugin import core_files
+        if profile not in self.homes or (session and not self.owns_session(profile, session)):
+            raise core_files.CoreFileError("not_found")
+        root = self.workspace(profile).root
+        return {kind: (root / name, root.name if kind == "agents" else None)
+                for kind, name in core_files.NAMES.items()}
+
+    def identity(self, profile):
+        from loopdy_plugin import core_files
+        return {kind: {key: row.get(key, 0) for key in ("text", "truncated", "updatedAt")}
+                for kind in ("soul", "memory", "user") for row in [core_files.read(profile, kind)]}
+
+    def sessions_snapshot(self):
+        return {chat.runtime: {"session_key": session, "profile_home": str(self.homes[profile])}
+                for (profile, session), chat in tuple(self.chats.items())}
+
+    def owns_session(self, profile, session):
+        return (profile, session) in self.chats or any(
+            p == profile and chat.runtime == session for (p, _), chat in tuple(self.chats.items()))
+
+    def open_sessions(self, profile, callback, *, read_only):
+        if not read_only or profile not in self.homes:
+            raise LookupError()
+
+        def get_session(session):
+            if (profile, session) in self.chats:
+                return {"id": session, "profile_name": profile, "source": "bighelp"}
+            return None
+
+        return callback(SimpleNamespace(get_session=get_session))
+
+    def voice_history(self, profile, session):
+        from loopdy_plugin import voice_history
+        chat = self.chats.get((profile, session))
+        if not chat:
+            return voice_history.Snapshot()
+        return voice_history.Snapshot(voice_history.fit(reversed(tuple(chat.history))))
+
+    def registry(self, profile):
+        from registry import Registry
+        if profile not in self.registries:
+            self.registries[profile] = Registry(profile, self.store)
+        return self.registries[profile]
+
+    async def http(self, data):
+        parts = urlsplit(data["path"])
+        path = parts.path
+        if (parts.netloc or parts.scheme or parts.fragment or not path.startswith(PREFIX + "/")
+                or not re.fullmatch(r"[/A-Za-z0-9._-]+", path) or ".." in path):
+            raise ValueError()
+        query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=8)
+        profile = self.default
+        if path.startswith(PREFIX + "/notifications/") and query:
+            if set(query) != {"profile"} or len(query["profile"]) != 1:
+                raise ValueError()
+            profile = query["profile"][0]
+        if profile not in self.homes:
+            return {"status": 404, "headers": {}, "body": ""}
+        body = base64.b64decode(data.get("body", ""), validate=True)
+        if len(body) > 4 * 1024 * 1024:
+            return {"status": 413, "headers": {}, "body": ""}
+        headers = {key.lower(): value for key, value in data.get("headers", {}).items() if key.lower() in HEADERS}
+        token = self.current.set(self.homes[profile])
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                         base_url="http://bighelp.invalid") as client:
+                response = await client.request(data["method"], data["path"], headers=headers, content=body)
+            if response.status_code == 422 and not path.startswith(PREFIX + "/native/"):
+                # FastAPI's default validation error includes the submitted values.
+                return {"status": 422, "headers": {}, "body": ""}
+            return {"status": response.status_code, "headers": dict(response.headers),
+                    "body": base64.b64encode(response.content).decode("ascii")}
+        finally:
+            self.current.reset(token)
+
+    async def dispatch(self, data):
+        import asyncio
+        op = data["op"]
+        if op == "init":
+            return {"tools": list(self.registry(self.default).tools.values()),
+                    "capabilities": self.owner.payload()["features"]}
+        if op == "http":
+            return await self.http(data)
+        profile, session = data["profile"], data["sessionId"]
+        if profile not in self.homes or not SCOPE.fullmatch(session):
+            raise ValueError()
+        key = (profile, session)
+        if op == "session":
+            runtime = data.get("runtimeId") or session
+            if not SCOPE.fullmatch(runtime):
+                raise ValueError()
+            chat = self.chats.setdefault(key, Chat(runtime))
+            chat.runtime = runtime
+            self.chats.move_to_end(key)
+            if "history" in data:
+                chat.history.clear()
+                for message in data["history"][-50:]:
+                    chat.append(message.get("role"), message.get("content"))
+            if len(self.chats) > 256:
+                self.chats.popitem(last=False)
+            return True
+        chat = self.chats[key]
+        self.chats.move_to_end(key)
+        token = self.current.set(self.homes[profile])
+        try:
+            registry = self.registry(profile)
+            if op == "event":
+                return await asyncio.to_thread(self.event, data, chat, registry)
+            if op != "tool":
+                raise ValueError()
+            name, args = data["name"], data["args"]
+            turn = data.get("runId") or chat.turn or session
+            call = data.get("toolCallId") or str(data["id"])
+            if name.startswith("iphone_"):
+                try:
+                    operation, arguments = self.device._operation_for_tool(name, args)
+                    result = await self.device._HUB.execute(profile=profile, session_id=session, turn_id=turn,
+                                                            tool_call_id=call, operation=operation,
+                                                            arguments=arguments)
+                except self.device.NativeDeviceToolError as error:
+                    result = self.device._failed_result(None, error.code)
+                return json.dumps(result, separators=(",", ":"))
+            return await asyncio.to_thread(registry.invoke, name, args, session, turn, call)
+        finally:
+            self.current.reset(token)
+
+    def event(self, data, chat, registry):
+        name, session = data["name"], data["sessionId"]
+        if name == "brief":
+            return registry.brief(session)
+        profile = data["profile"]
+        text = data.get("text", "")
+        if name == "start":
+            chat.turn = data.get("runId") or str(uuid.uuid4())
+            chat.append("user", text)
+        elif name == "end":
+            chat.append("assistant", text)
+        payload = dict(platform="bighelp", profile_name=profile, session_id=session,
+                       turn_id=data.get("runId") or chat.turn, user_message=text if name == "start" else "",
+                       assistant_response=text if name == "end" else "", tool_name=data.get("tool", ""),
+                       tool_call_id=data.get("toolCallId", ""), args=data.get("args", {}),
+                       completed=name == "end", interrupted=name == "cancel", failed=name == "error")
+        hooks = {
+            "start": ("pre_llm_call",), "end": ("post_llm_call", "on_session_end"),
+            "error": ("on_session_end",), "cancel": ("on_session_end",),
+            "tool_start": ("pre_tool_call",), "tool_end": ("post_tool_call",),
+        }
+        for hook in hooks.get(name, ()):
+            for observe in registry.hooks[hook]:
+                if observe.__module__ == "loopdy_plugin.agent_board":
+                    observe(**payload)
+            self.notifiers[profile].observe(hook, profile=profile, **payload)
+        return ""
+
+    def close(self):
+        self.device._HUB.close_all()
+        self.device._set_registered(False)
+        for service in self.notifiers.values():
+            service.close()

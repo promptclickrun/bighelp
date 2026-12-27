@@ -1,0 +1,199 @@
+{
+  "id": "bighelp",
+  "name": "Bighelp",
+  "description": "Connect the Bighelp app to your OpenClaw agents.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "bighelp_render_summary",
+      "bighelp_render_metrics",
+      "bighelp_render_list",
+      "bighelp_render_timeline",
+      "bighelp_render_weather_forecast",
+      "bighelp_render_sports_game",
+      "bighelp_render_stock_quote",
+      "bighelp_render_chart",
+      "bighelp_render_dashboard",
+      "bighelp_render_form",
+      "bighelp_render_checklist",
+      "bighelp_render_selection",
+      "bighelp_render_automation",
+      "bighelp_render_card",
+      "bighelp_await_form_response",
+      "bighelp_search_card_templates",
+      "bighelp_get_card_template",
+      "bighelp_render_card_template",
+      "bighelp_save_ui_template",
+      "bighelp_board",
+      "bighelp_people",
+      "iphone_health",
+      "iphone_calendar",
+      "iphone_reminders",
+      "iphone_location",
+      "iphone_appearance",
+      "iphone_contacts",
+      "iphone_photos",
+      "iphone_geofences",
+      "iphone_alarms",
+      "iphone_music",
+      "iphone_focus",
+      "iphone_shortcuts",
+      "iphone_navigation",
+      "bighelp_show_app",
+      "bighelp_update_app_data",
+      "bighelp_draft_contact",
+      "bighelp_draft_event",
+      "bighelp_offer_photo_action",
+      "bighelp_send_notification"
+    ],
+    "conversationAccess": [
+      "read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "companionPath": {
+        "type": "string",
+        "minLength": 1
+      },
+      "python": {
+        "type": "string",
+        "minLength": 1
+      },
+      "allowWorkspaceWrites": {
+        "type": "boolean",
+        "default": false
+      },
+      "liveVoice": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "toolMetadata": {
+    "bighelp_render_summary": {
+      "optional": true
+    },
+    "bighelp_render_metrics": {
+      "optional": true
+    },
+    "bighelp_render_list": {
+      "optional": true
+    },
+    "bighelp_render_timeline": {
+      "optional": true
+    },
+    "bighelp_render_weather_forecast": {
+      "optional": true
+    },
+    "bighelp_render_sports_game": {
+      "optional": true
+    },
+    "bighelp_render_stock_quote": {
+      "optional": true
+    },
+    "bighelp_render_chart": {
+      "optional": true
+    },
+    "bighelp_render_dashboard": {
+      "optional": true
+    },
+    "bighelp_render_form": {
+      "optional": true
+    },
+    "bighelp_render_checklist": {
+      "optional": true
+    },
+    "bighelp_render_selection": {
+      "optional": true
+    },
+    "bighelp_render_automation": {
+      "optional": true
+    },
+    "bighelp_render_card": {
+      "optional": true
+    },
+    "bighelp_await_form_response": {
+      "optional": true
+    },
+    "bighelp_search_card_templates": {
+      "optional": true
+    },
+    "bighelp_get_card_template": {
+      "optional": true
+    },
+    "bighelp_render_card_template": {
+      "optional": true
+    },
+    "bighelp_save_ui_template": {
+      "optional": true
+    },
+    "bighelp_board": {
+      "optional": true
+    },
+    "bighelp_people": {
+      "optional": true
+    },
+    "iphone_health": {
+      "optional": true
+    },
+    "iphone_calendar": {
+      "optional": true
+    },
+    "iphone_reminders": {
+      "optional": true
+    },
+    "iphone_location": {
+      "optional": true
+    },
+    "iphone_appearance": {
+      "optional": true
+    },
+    "iphone_contacts": {
+      "optional": true
+    },
+    "iphone_photos": {
+      "optional": true
+    },
+    "iphone_geofences": {
+      "optional": true
+    },
+    "iphone_alarms": {
+      "optional": true
+    },
+    "iphone_music": {
+      "optional": true
+    },
+    "iphone_focus": {
+      "optional": true
+    },
+    "iphone_shortcuts": {
+      "optional": true
+    },
+    "iphone_navigation": {
+      "optional": true
+    },
+    "bighelp_show_app": {
+      "optional": true
+    },
+    "bighelp_update_app_data": {
+      "optional": true
+    },
+    "bighelp_draft_contact": {
+      "optional": true
+    },
+    "bighelp_draft_event": {
+      "optional": true
+    },
+    "bighelp_offer_photo_action": {
+      "optional": true
+    },
+    "bighelp_send_notification": {
+      "optional": true
+    }
+  }
+}

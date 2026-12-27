@@ -1,0 +1,74 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+@MainActor
+struct OpenClawTodayTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    @Test func activitiesCheckTheOwnerAndRedactHelperAndRoutineDetails() async throws {
+        let key = "agent:main:bighelp:bot-chat"
+        let child = "agent:other:subagent:task"
+        let time = 1_790_000_000_000
+        let gateway = OpenClawGateway(scope: "today") { method, fields in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list":
+                let parent: Object = ["key": .string(key), "sessionId": .string("chat"), "agentId": .string("main"),
+                    "kind": .string("direct")]
+                let helper: Object = ["key": .string(child), "sessionId": .string("worker"), "agentId": .string("other"),
+                    "status": .string("done"), "parentSessionId": .string("chat"), "spawnedBy": .string(key),
+                    "startedAt": .integer(time), "endedAt": .integer(time + 1000), "label": .string("Report")]
+                var stale = helper
+                stale["parentSessionId"] = .string("old")
+                stale["sessionId"] = .string("wrong")
+                return .object(["sessions": .array([.object(helper), .object(stale), .object(parent)])])
+            case "chat.history":
+                #expect(fields["sessionKey"] == .string(child))
+                return .object(["sessionId": .string("worker"), "sessionKey": .string(child),
+                    "messages": .array([.object(["role": .string("assistant"),
+                        "content": .string("Done /home/name/private.txt TOKEN=secretToken"),
+                        "__openclaw": .object(["seq": .integer(1)])])])])
+            case "cron.list":
+                #expect(fields["agentId"] == .string("main"))
+                return .object(["jobs": .array([
+                    .object(["id": .string("ok"), "agentId": .string("main"), "name": .string("Checks")]),
+                    .object(["id": .string("running"), "agentId": .string("main"), "name": .string("Morning"),
+                             "state": .object(["runningAtMs": .integer(time - 10_000)])])
+                ])])
+            case "cron.runs":
+                #expect(fields["scope"] == .string("all"))
+                let run: Object = ["jobId": .string("ok"), "runAtMs": .integer(time), "ts": .integer(time + 2000),
+                    "status": .string("error"), "error": .string("Failed at /secret/log")]
+                var wrong = run
+                wrong["jobId"] = .string("unrelated")
+                return .object(["entries": .array([.object(run), .object(wrong)])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "cron.list", "cron.runs"]
+        let auth: Object = ["role": .string("operator"), "scopes": .array([.string("operator.read")])]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4), "auth": .object(auth),
+                                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let list = try await gateway.today(["agentId": .string("default"), "since": .integer(time / 1000)], detail: false)
+        let items = try #require(list["items"]?.array)
+        #expect(items.compactMap { $0.object?["state"]?.string } == ["running", "failed", "done"])
+        let helper = try await gateway.today(["agentId": .string("default"),
+            "id": .string("helper:worker:\(time)")], detail: true)
+        #expect(helper["subagent"]?.object?["summary"]?.string == "Done [path] TOKEN=«redacted-secret»")
+        let schedule = try await gateway.today(["agentId": .string("default"),
+            "id": .string("cron:ok:\(time)")], detail: true)
+        #expect(schedule["scheduled"]?.object?["error"] == .string("Failed at [path]"))
+        await #expect(throws: WorkspaceClientError.self) {
+            _ = try await gateway.today(["agentId": .string("default"),
+                "id": .string("helper:wrong:\(time)")], detail: true)
+        }
+        let recent = try await gateway.today(["agentId": .string("default"),
+            "since": .integer(time / 1000 + 10)], detail: false)
+        #expect(recent["items"]?.array?.count == 1)
+        #expect(gateway.sessions.isEmpty && gateway.helpers.isEmpty)
+    }
+}

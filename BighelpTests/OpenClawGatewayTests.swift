@@ -59,7 +59,8 @@ struct OpenClawGatewayTests {
     throws -> OpenClawGateway {
         let gateway = OpenClawGateway(scope: "fixture", call: call)
         let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "chat.history",
-                       "chat.send", "chat.abort", "cron.list", "cron.add", "agents.files.set"]
+                       "chat.send", "chat.abort", "cron.list", "cron.add", "agents.files.set",
+                       "config.get", "models.authStatus"]
         let result = try gateway.receive(.object([
             "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
@@ -84,6 +85,45 @@ struct OpenClawGatewayTests {
         await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
             try await common.rpc("gateway.restart", [:])
         }
+    }
+
+    @Test func providerAndHookInventoriesNeverReturnSecretsOrEnableWrites() async throws {
+        var calls: [String] = []
+        let gateway = try gateway(scopes: ["operator.read"]) { method, params in
+            calls.append(method)
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([
+                    .object(["id": .string("main")]), .object(["id": .string("research")])])])
+            case "models.authStatus":
+                #expect(params == ["agentId": .string("research")])
+                return .object(["providers": .array([.object(["provider": .string("local-ai"),
+                    "status": .string("static"), "apiKey": .object(["source": .string("hidden")]),
+                    "profiles": .array([.string("hidden")])])])])
+            case "config.get":
+                return .object(["raw": .string("hidden"), "config": .object(["hooks": .object([
+                    "enabled": .boolean(true), "token": .string("hidden"),
+                    "mappings": .array([.object(["id": .string("issue"), "action": .string("wake"),
+                        "messageTemplate": .string("hidden"), "match": .object(["path": .string("hidden")])])])
+                ])])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let grants = gateway.manifest.operationAvailability
+        #expect(grants[.keysRead] == .available && grants[.webhooksRead] == .available)
+        #expect(grants[.keysEdit] != .available && grants[.webhooksEdit] != .available)
+        let profile = [URLQueryItem(name: "profile", value: "research")]
+        let status = try await gateway.http(.init(path: "/api/env", method: .get, query: profile))
+        #expect(status == .object(["local-ai": .string("static")]))
+        let hooks = try await gateway.http(.init(path: "/api/webhooks", method: .get))
+        #expect(hooks.object?["subscriptions"]?.array?.count == 3)
+        #expect(hooks.object?["subscriptions"]?.array?.last?.object?["secret_set"] == .boolean(true))
+        let data = try JSONEncoder().encode(hooks)
+        #expect(!String(decoding: data, as: UTF8.self).contains("hidden"))
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await gateway.http(.init(path: "/api/webhooks/issue/enabled", method: .put))
+        }
+        #expect(calls == ["agents.list", "models.authStatus", "config.get"])
     }
 
     private let key = "agent:main:bighelp:test"

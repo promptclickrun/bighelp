@@ -26,6 +26,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private let currentOwner: @MainActor () -> WorkspaceOwner?
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
+    var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }
@@ -67,6 +68,21 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             case .botChatCreate:
                 // The catalog will use the idempotent native session key.
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            case .memoryGet, .filesList, .filesRead:
+                // Hermes exposes host roots. OpenClaw scopes these reads to one
+                // agent, including every subsequent folder and file preview.
+                let profile = try OpenClawWorkspace.required(payload["profile"] ?? .string("default"))
+                let value: BighelpJSONValue
+                if operation == .memoryGet {
+                    value = try await gateway.workspace.memory(profile)
+                } else {
+                    value = try await gateway.workspace.files(operation == .filesList ? "/api/files" : "/api/files/read",
+                        profile: profile, path: payload["path"]?.string)
+                }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+                return result
             case .agentsToday, .agentsTodayDetail:
                 let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)
                 try check(expectedOwner)

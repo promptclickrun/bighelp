@@ -5,11 +5,13 @@ struct WorkspaceManagementView: View {
     @Bindable var store: WorkspaceManagementStore
     let destination: WorkspaceDestination
     var onOpenExisting: ((WorkspaceDestination) -> Void)?
-
+    var gatewayProviders: WorkspaceManagementStore?
+    var gatewayDefaults: ModelsBotDefaults?
 
     @BighelpThemeReader private var theme
 
     private var isHostWide: Bool {
+        if store.usesOpenClaw { return [.system, .logs, .webhooks, .messaging].contains(destination) }
         if [.system, .memory, .logs, .webhooks].contains(destination) { return true }
         if case .files(let listing) = store.content { return listing.rootLabel == nil }
         return false
@@ -64,6 +66,14 @@ struct WorkspaceManagementView: View {
                 } else {
                     LabeledContent("Profile", value: store.profileName)
                 }
+            }
+            if let gatewayProviders {
+                Section {
+                    NavigationLink("AI providers") {
+                        WorkspaceManagementView(store: gatewayProviders, destination: .keys)
+                    }
+                }
+                if let gatewayDefaults { ModelsDefaultModelSection(defaults: gatewayDefaults) }
             }
             WorkspaceManagementStatusSection(store: store)
             if let value = store.content {
@@ -132,8 +142,13 @@ struct WorkspaceManagementView: View {
         case .webhooks(let webhooks, let enabled):
             Section("Status") {
                 LabeledContent("Webhook platform", value: enabled ? "Enabled" : "Disabled")
-                Text("These are the serving profile's existing webhooks. Global enablement, secrets, scripts and delivery configuration remain on Hermes.")
-                    .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+                if store.usesOpenClaw {
+                    Text("These incoming hooks share the Gateway’s configuration. Check delivery and manage routes in OpenClaw.")
+                        .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+                } else {
+                    Text("These are the serving profile's existing webhooks. Global enablement, secrets, scripts and delivery configuration remain on Hermes.")
+                        .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+                }
             }
             let rows = webhooks.filter { store.matches($0.id, $0.description) }
             Section("Webhooks") {

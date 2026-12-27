@@ -183,3 +183,64 @@ extension OpenClawWorkspace {
             "by_model": .array(breakdown), "totals": .object(summary)])
     }
 }
+
+extension OpenClawWorkspace {
+    /// The sign-in status belongs to an agent, unlike secrets.store.list which
+    /// includes shared environment values. Do not fetch that store or project
+    /// account labels, key fragments, usage, or other profile metadata.
+    func providerPresence(_ profile: String) async throws -> JSON {
+        let id = try await agentID(profile)
+        let result = try await call("models.authStatus", ["agentId": .string(id)])
+        let providers = try Self.rows(result.object?["providers"])
+        guard providers.count <= 500 else { throw WorkspaceClientError.capacityExceeded }
+        var entries: Object = [:]
+        for row in providers {
+            guard let name = row["provider"]?.string, name.utf8.count <= 100,
+                  name.range(of: #"^[A-Za-z0-9][A-Za-z0-9_.-]*$"#, options: .regularExpression) != nil,
+                  let status = row["status"]?.string, ["ok", "static", "missing", "expiring", "expired"].contains(status)
+            else { continue }
+            guard entries[name] == nil else { throw WorkspaceClientError.invalidResponse }
+            entries[name] = .string(status)
+        }
+        return .object(entries)
+    }
+
+    /// Project only routing metadata. The original configuration may contain
+    /// secrets, payload templates, file locations and destination addresses.
+    func inboundHooks() async throws -> JSON {
+        let result = try await call("config.get", [:])
+        guard let config = result.object?["config"]?.object, result.object?["valid"] != .boolean(false),
+              config["hooks"] == nil || config["hooks"]?.object != nil else {
+            throw WorkspaceClientError.invalidResponse
+        }
+        let hooks = config["hooks"]?.object ?? [:]
+        let enabled = hooks["enabled"] == .boolean(true)
+        let configured = hooks["token"]?.string?.isEmpty == false
+        let mappings = try Self.rows(hooks["mappings"] ?? .array([]))
+        guard mappings.count <= 997 else { throw WorkspaceClientError.capacityExceeded }
+        var subscriptions: [JSON] = []
+        func append(_ name: String, _ action: String, _ description: String) {
+            subscriptions.append(.object(["name": .string(name), "description": .string(description),
+                "events": .array([.string(action)]), "enabled": .boolean(enabled), "secret_set": .boolean(configured)]))
+        }
+        append("agent", "POST", "Start an agent run")
+        append("wake", "POST", "Wake an agent")
+        for (index, mapping) in mappings.enumerated() {
+            let action = mapping["action"]?.string ?? "agent"
+            guard ["agent", "wake"].contains(action) else { throw WorkspaceClientError.invalidResponse }
+            let match = mapping["match"]?.object
+            var criteria: [String] = []
+            if match?["path"] != nil { criteria.append("path") }
+            if match?["source"] != nil { criteria.append("source") }
+            let label = criteria.isEmpty ? "Matches any custom hook" : "Matches by " + criteria.joined(separator: " and ")
+            var title = "Mapping \(index + 1)"
+            if let id = mapping["id"]?.string, id.utf8.count <= 80,
+               id.range(of: #"^[A-Za-z0-9_.-]+$"#, options: .regularExpression) != nil { title += " · " + id }
+            append(title, action, label)
+        }
+        if hooks["presets"]?.array?.contains(.string("gmail")) == true {
+            append("Gmail preset", "agent", "Built-in Gmail mapping")
+        }
+        return .object(["enabled": .boolean(enabled), "subscriptions": .array(subscriptions)])
+    }
+}

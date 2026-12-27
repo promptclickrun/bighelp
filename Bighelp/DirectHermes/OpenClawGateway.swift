@@ -198,6 +198,14 @@ final class OpenClawGateway {
     }
 
     func http(_ request: DirectHermesHTTPRequest) async throws -> JSON {
+        if request.path == "/api/env", request.method == .get, methods.contains("models.authStatus") {
+            guard request.query.count == 1, let item = request.query.first, item.name == "profile",
+                  let profile = item.value else { throw WorkspaceClientError.invalidRequest }
+            return try await workspace.providerPresence(profile)
+        }
+        if request.path == "/api/webhooks", request.method == .get, methods.contains("config.get") {
+            return try await workspace.inboundHooks()
+        }
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request)
@@ -221,6 +229,7 @@ final class OpenClawGateway {
         let admin = scopes.contains("operator.admin")
         var supported: Set<WorkspaceCapability> = [.profilesRead, .sessionsRead, .profilesEdit]
         let reads: [WorkspaceCapability: String] = [
+            .webhooksRead: "config.get", .keysRead: "models.authStatus",
             .logsRead: "logs.tail", .modelsRead: "models.list", .schedulesRead: "cron.list", .projectsRead: "projects.list",
             .systemStatus: "system.info", .memoryRead: "memory.status", .skillsRead: "skills.status", .usageRead: "usage.status",
             .pluginsRead: "plugins.list", .toolsetsRead: "tools.catalog", .messagingPlatformsRead: "channels.status",

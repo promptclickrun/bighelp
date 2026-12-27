@@ -18,10 +18,18 @@ enum HostUsageLoader {
             let query: [String: BighelpJSONValue] = ["profile": .string(agent.id), "days": .integer(days)]
             do {
                 let usage = try await workspace.perform(.usageSummary, payload: query, owner: owner)
-                // A host without the models route still shows its days and totals.
-                let models = try? await workspace.perform(.usageModels, payload: query, owner: owner)
-                let activity = try? await workspace.perform(
-                    .usageActivity, payload: ["agentId": .string(agent.id), "days": .integer(days)], owner: owner)
+                let models: HermesUsageReport.Object?
+                let activity: HermesUsageReport.Object?
+                if (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true {
+                    // One sessions.usage snapshot supplies all three sections.
+                    models = usage
+                    activity = usage["activity"]?.object
+                } else {
+                    // A host without the models route still shows its days and totals.
+                    models = try? await workspace.perform(.usageModels, payload: query, owner: owner)
+                    activity = try? await workspace.perform(
+                        .usageActivity, payload: ["agentId": .string(agent.id), "days": .integer(days)], owner: owner)
+                }
                 let report = try HermesUsageReport(usage: usage, models: models, activity: activity)
                 host.agents.append(AgentUsage(id: agent.id, name: agent.name, report: report))
             } catch {

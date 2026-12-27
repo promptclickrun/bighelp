@@ -159,7 +159,8 @@ extension OpenClawWorkspace {
             return row
         }
         let breakdown: [JSON] = try Self.rows(aggregates["byModel"]).compactMap { item in
-            guard let model = item["model"]?.string, let provider = item["provider"]?.string,
+            guard let model = OpenClawGateway.usageLabel(item["model"], limit: 160),
+                  let provider = OpenClawGateway.usageLabel(item["provider"], limit: 128),
                   let costs = item["totals"]?.object else { return nil }
             var row = counts(costs)
             row["model"] = .string(model)
@@ -180,7 +181,8 @@ extension OpenClawWorkspace {
         summary["total_cache_read"] = totals["cacheRead"]
         summary["total_estimated_cost"] = counts(totals)["estimated_cost"]
         return .object(["daily": .array(daily), "period_days": .integer(days), "models": .array(breakdown),
-            "by_model": .array(breakdown), "totals": .object(summary)])
+            "by_model": .array(breakdown), "totals": .object(summary),
+            "activity": .object(OpenClawGateway.usageActivityProjection(aggregates))])
     }
 }
 

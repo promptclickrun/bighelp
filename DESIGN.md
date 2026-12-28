@@ -116,6 +116,9 @@ stay lowercase: the session source `bighelp`, settings keys, IDs, the `window.bi
   covers the screen: Done, the title with "Live, updated 2:14 PM" under it for an app with data, a ••• menu with
   Reload, and the page. When the page sends an answer, a panel rises from the bottom with the exact message, Cancel
   and Send; nothing goes until Send ([Agents' HTML apps](docs/HTML_APPS.md)).
+- Browser previews: a card with the page's picture in one fixed shape, the title and the site. A running turn's says
+  Live with a green dot and opens bigger, only to watch. A saved one says Saved with a bookmark and the time, and opens
+  the page. A page without a picture says so in words ([Browser previews](docs/BROWSER_PREVIEWS.md)).
 - Attachments in a draft are one small glass tag above the message box, lined up with the field
   (`DraftAttachmentRail`): the count first, then the kinds ("4 attached · 3 photos, 1 PDF"), with photos leading a
   stack of up to three thumbnails. One photo says "1 photo"; one file shows its name and size. While photos or files

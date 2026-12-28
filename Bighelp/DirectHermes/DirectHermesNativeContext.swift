@@ -523,6 +523,10 @@ final class DirectHermesNativePluginClient {
             // Read every few seconds while a live app is open; at most 1 MiB of data.
             return Route(path: "html-apps/data", feature: HTMLAppWire.feature, isMutation: false,
                          maximumResponseBytes: 2 * 1_024 * 1_024 + 131_072, timeout: 10)
+        case .browserPreviewsLive, .browserPreviewsPicture:
+            // browser-previews.live -> browser-previews/live. One small picture, base64 in JSON.
+            return Route(path: operation.rawValue.replacingOccurrences(of: ".", with: "/"),
+                         feature: BrowserPreviewWire.feature, isMutation: false, maximumResponseBytes: 524_288, timeout: 10)
         case .spacesList:
             // Every bot's live spaces; cards the phone has are left out, and the plugin keeps the rest
             // under 3.5 MiB.

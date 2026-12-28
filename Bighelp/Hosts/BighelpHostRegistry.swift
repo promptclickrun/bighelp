@@ -432,6 +432,7 @@ final class BighelpHostRegistry {
         ImageDraftStore.shared.eraseLocalData()
         // Agents' apps: their pages kept on the phone and what each page stored for itself.
         HTMLAppCache().eraseAll()
+        Task { await BrowserPictures.shared.eraseAll() }
         Task { await HTMLAppWebView.eraseStorage() }
         // Its Spaces: the panels leave Today and the phone's copy of them is erased, with their
         // waiting changes. Other computers keep theirs.

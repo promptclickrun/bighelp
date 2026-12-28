@@ -515,6 +515,15 @@ camera and microphone are refused. An answer from the app goes to the agent
 only after the person sees the exact message and taps Send. See
 [Agents' HTML apps](HTML_APPS.md).
 
+### Browser previews
+
+While an agent browses, its chat can show a picture of the page, taken on the computer and read over the signed-in
+Hermes connection. A chat sees only the tab its own tool drove last. Live pictures stay in memory and end with the
+turn. A page the agent saves keeps its picture on the computer and in the app's Caches. The computer keeps sign-in,
+payment and account pages as text, by their address and form fields, which can't catch every personal page. Link
+previews off (Settings › Appearance › Chat layout) stops both and erases the saved pictures on the device. See
+[Browser previews](BROWSER_PREVIEWS.md).
+
 ## 8. Privacy manifest
 
 The app declares:

@@ -76,9 +76,11 @@ final class DirectHermesChatSpeakerNote: ChatSpeakerNoting {
             let drafts = pluginFeatures.contains(ImageDraftWire.feature) ? ImageDraftWire.renders : []
             let apps = pluginFeatures.contains(HTMLAppWire.feature) ? HTMLAppWire.renders : []
             let spaces = pluginFeatures.contains(SpacesWire.feature) ? SpacesWire.renders : []
+            // Plugins before browser previews take at most eight names, which the others fill.
+            let results = pluginFeatures.contains(BrowserPreviewWire.feature) ? BrowserPreviewWire.renders : []
             // Older clients reject extra app props. Opt in separately, within the eight-name limit.
             let products = !apps.isEmpty && pluginFeatures.contains("native-html-products-v1") ? ["html_app_products"] : []
-            payload["renders"] = .array((BighelpCardObjects.renders + drafts + apps + spaces + products).map(BighelpJSONValue.string))
+            payload["renders"] = .array((BighelpCardObjects.renders + drafts + apps + spaces + products + results).map(BighelpJSONValue.string))
         }
         return payload
     }

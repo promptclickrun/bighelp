@@ -180,6 +180,10 @@ struct ChatLayoutSettingsView: View {
                 .accessibilityIdentifier("chat-layout.density")
                 Toggle("Link previews", isOn: $showsLinkPreviews)
                     .accessibilityIdentifier("chat-layout.link-previews")
+                    // The browser results' pictures on this device go too, not only from view.
+                    .onChange(of: showsLinkPreviews) { _, isOn in
+                        if !isOn { Task { await BrowserPictures.shared.eraseAll() } }
+                    }
             } header: {
                 Text("Messages")
             } footer: {

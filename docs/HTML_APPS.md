@@ -20,7 +20,7 @@ docs/HTML_APPS.md.
 
 ## The card
 
-The card has one element, `html_app`, with exactly these props:
+The card has one element, `html_app`, with these props:
 
 | Prop | Value |
 |---|---|
@@ -34,6 +34,40 @@ props, and the card validator uses the same reader, so a card that validates alw
 
 `HTMLAppCardView` shows an icon, the title, the description, a "Sends answers" or "Live data" tag,
 and **Open App**. After the person sent an answer from the app, the card says "You sent an answer".
+
+### Shopping rows
+
+Older clients require exactly four props. When the plugin offers both `native-html-apps-v1`
+and `native-html-products-v1`, the chat lists `html_app_products` alongside `html_app` in
+its speaker note. This session hint can become stale. Keep the four app props unchanged
+and put optional `products` on the element alongside `props`. Older readers ignore this field
+and can still open the app, even when replaying a message after a downgrade.
+
+```json
+"products": [
+  {"title": "Canvas bag", "url": "https://shop.example/canvas", "price": "£39", "previous_price": "£45"},
+  {"title": "Folding bag", "url": "https://store.example/folding"}
+]
+```
+
+Each row needs a title (up to 160 Unicode scalars) and a public HTTPS product URL (up to 2,048,
+subject to the card URL policy). The app shows the destination host and opens the URL only on tap.
+Supply optional prices as localized display strings (up to 40 scalars each). A previous price
+appears crossed out only alongside a current price. An optional `thumbnail_jpeg` is a base64 JPEG
+(up to 8,192 encoded bytes) embedded in the message. Keep the whole card within 65,536 bytes.
+No image request or separate cache is involved. Only include thumbnails suitable for chat history.
+
+A standalone comparison uses one ordinary `text` element named `comparison`. The literal
+in `props.value.literal` lists each title and price separated by “ — ”, one per line.
+Older clients show this summary. New clients render matching `products` alongside `props`
+as links with localized current and previous price labels. With previews off, only the
+original reply remains for valid comparisons. Empty, malformed or mismatched metadata
+leaves ordinary text. No page is created. Add `-test-products-only` to the demo below.
+
+For cards with pages, disabling previews, an invalid title or URL, or too many rows leaves the original app card.
+Missing images and prices leave the product link usable. The surrounding Markdown stays visible.
+Try `-use-demo-fixtures -disable-demo-delays -test-html-apps -test-shopping-cards -start-chat` in Debug.
+
 
 ## The page
 

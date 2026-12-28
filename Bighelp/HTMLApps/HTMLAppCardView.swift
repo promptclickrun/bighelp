@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 
 /// An agent's app in the chat (DESIGN.md › Agents' apps): an icon, the title, the agent's
@@ -10,6 +11,7 @@ struct HTMLAppCardView: View {
     let cardID: String
 
     @Environment(\.chatCardInteractions) private var interactions
+    @AppStorage(LinkPreviewPreferences.enabledKey) private var showsPreviews = true
     @State private var isOpen = false
     @State private var hasAnswered = false
     @BighelpThemeReader private var theme
@@ -22,6 +24,11 @@ struct HTMLAppCardView: View {
     }
 
     var body: some View {
+        let products = app.shoppingRows(previewsEnabled: showsPreviews)
+        appCard(products)
+    }
+
+    private func appCard(_ products: [ShoppingProduct]) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: BighelpTokens.space12) {
                 Image(systemName: "apps.iphone")
@@ -49,6 +56,7 @@ struct HTMLAppCardView: View {
                     if app.isLive { tag("Live data", symbol: nil) }
                 }
             }
+            ShoppingRows(products: products, standalone: false)
             if hasAnswered {
                 Label("You sent an answer", systemImage: "checkmark")
                     .font(.bighelp(.subheadline, weight: .medium))
@@ -69,7 +77,7 @@ struct HTMLAppCardView: View {
             .accessibilityIdentifier("html-app.open")
         }
         .padding(BighelpTokens.space16)
-        .frame(maxWidth: 420, alignment: .leading)
+        .frame(maxWidth: products.isEmpty ? 420 : 560, alignment: .leading)
         .background(theme.surface, in: .rect(cornerRadius: BighelpCardDesignTokens.cornerRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: BighelpCardDesignTokens.cornerRadius, style: .continuous)
@@ -107,5 +115,95 @@ struct HTMLAppCardView: View {
         .padding(.vertical, 4)
         .background(theme.canvas, in: .capsule)
         .overlay { Capsule().stroke(theme.border, lineWidth: 0.5) }
+    }
+}
+
+struct ShoppingComparisonView: View {
+    let products: [ShoppingProduct]
+    @AppStorage(LinkPreviewPreferences.enabledKey) private var showsPreviews = true
+    @BighelpThemeReader private var theme
+
+    var body: some View {
+        if showsPreviews {
+            VStack(alignment: .leading, spacing: 14) {
+                ShoppingRows(products: products, standalone: true)
+            }
+            .padding(BighelpTokens.space16)
+            .frame(maxWidth: 560, alignment: .leading)
+            .background(theme.surface, in: .rect(cornerRadius: BighelpCardDesignTokens.cornerRadius))
+        }
+    }
+}
+
+private struct ShoppingRows: View {
+    let products: [ShoppingProduct]
+    let standalone: Bool
+
+    var body: some View {
+        ForEach(products.indices, id: \.self) { index in
+            if index > 0 || !standalone { Divider() }
+            ShoppingProductRow(product: products[index])
+                .accessibilityIdentifier("html-app.product.\(index)")
+        }
+    }
+}
+
+private struct ShoppingProductRow: View {
+    let product: ShoppingProduct
+    @BighelpThemeReader private var theme
+    #if targetEnvironment(macCatalyst)
+    private let size = CGSize(width: 120, height: 104)
+    #else
+    private let size = CGSize(width: 72, height: 80)
+    #endif
+
+    var body: some View {
+        Link(destination: product.destination) {
+            HStack(spacing: BighelpTokens.space12) {
+                if let picture {
+                    Image(uiImage: picture).resizable().scaledToFit()
+                        .frame(width: size.width, height: size.height)
+                        .clipShape(.rect(cornerRadius: 10))
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: product.title)
+                        .font(.bighelp(.subheadline, weight: .semibold))
+                    Text(verbatim: product.destination.host ?? "")
+                        .font(.bighelp(.caption))
+                        .foregroundStyle(theme.secondaryText)
+                    if let price = product.price {
+                        Text(verbatim: price).font(.bighelp(.subheadline, weight: .bold))
+                        if let previous = product.previousPrice {
+                            Text(verbatim: previous).strikethrough()
+                                .font(.bighelp(.caption))
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "arrow.up.right").font(.bighelp(.caption))
+                    .foregroundStyle(theme.secondaryText)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(theme.primaryText)
+            .frame(minHeight: BighelpTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: product.spokenLabel))
+        .accessibilityAddTraits(.isLink)
+    }
+
+    private var picture: UIImage? {
+        guard let data = product.thumbnail,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: 240,
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }

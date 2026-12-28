@@ -495,7 +495,7 @@ final class SessionsModel {
     }
 
     private func isVisible(_ record: SessionRecord) -> Bool {
-        !record.isWorkflowSession && (showsCronSessions || !record.isCronSession)
+        !record.isWorkflowSession && !record.isKanbanSession && (showsCronSessions || !record.isCronSession)
     }
 
     private var agentNamesByID: [String: String] {

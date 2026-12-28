@@ -181,6 +181,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     private let onCreationStateChange: CreationStateChange?
     private let now: @MainActor () -> Date
     private let listsScheduledRuns: @MainActor () -> Bool
+    private let listsKanbanWorkers: @MainActor () -> Bool
     private var retired = false
     private var profiles: [String: Profile] = [:]
     private var bindings: [String: Binding] = [:]
@@ -217,9 +218,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         selectedFolderPath: SelectedFolderPath? = nil,
         onCreationStateChange: CreationStateChange? = nil,
         now: @escaping @MainActor () -> Date = Date.init,
-        listsScheduledRuns: @escaping @MainActor () -> Bool = { false }
+        listsScheduledRuns: @escaping @MainActor () -> Bool = { false },
+        listsKanbanWorkers: @escaping @MainActor () -> Bool = { false }
     ) {
         self.listsScheduledRuns = listsScheduledRuns
+        self.listsKanbanWorkers = listsKanbanWorkers
         self.workspace = workspace
         self.owner = owner
         self.currentOwner = currentOwner
@@ -342,10 +345,12 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     /// each run, thousands of them, and no list shows one unless the person asks (Sessions ›
     /// Show Scheduled Runs). Hermes Desktop leaves them out of its recent chats the same way.
     /// Reading, matching and saving every one made each list read ten times the work (#996).
-    /// A run that is working now still shows: live sessions are found on their own.
+    /// A run that is working now still shows: live sessions are found on their own. Kanban workers'
+    /// chats stay out the same way, until the Bots or Chats view asks for them.
     private var catalogListOptions: DirectHermesSessionListOptions {
         var options = DirectHermesSessionListOptions()
         if !listsScheduledRuns() { options.excludedSources.append("cron") }
+        if listsKanbanWorkers() { options.excludedSources.removeAll { $0 == SessionRecord.kanbanSource } }
         return options
     }
 

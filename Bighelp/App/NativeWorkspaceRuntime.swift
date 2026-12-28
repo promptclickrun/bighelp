@@ -132,7 +132,8 @@ final class NativeWorkspaceRuntime {
         }
         let bridge = try NativeWorkspaceSessionBridge(connections: connections, authority: authority, directory: root,
                                                       protectedData: protectedData,
-                                                      listsScheduledRuns: { settings.showCronSessions })
+                                                      listsScheduledRuns: { settings.showCronSessions },
+                                                      listsKanbanWorkers: { settings.showKanbanSessions })
         self.bridge = bridge
         let resumeProgress = NativeSessionResumeProgressCoordinator()
         self.resumeProgress = resumeProgress

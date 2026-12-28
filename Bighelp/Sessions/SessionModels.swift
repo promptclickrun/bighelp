@@ -99,6 +99,7 @@ enum SessionOrigin {
         case "cli": return "CLI"
         case "acp": return "Editor"
         case "cron": return "Scheduled"
+        case SessionRecord.kanbanSource: return "Kanban"
         case "workflow": return "Workflow"
         case "webhook": return "Webhook"
         case "api_server", "api": return "API"
@@ -145,6 +146,7 @@ struct SessionSummary: Identifiable, Equatable, Sendable {
     let hostedRoomID: String?
     /// Hermes' `source` for this chat (where it started); see `SessionOrigin`.
     let origin: String?
+    var isKanbanSession: Bool { origin?.caseInsensitiveCompare(SessionRecord.kanbanSource) == .orderedSame }
 
     init(
         id: String,
@@ -397,6 +399,13 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
     var isCronSession: Bool {
         remoteSource?.caseInsensitiveCompare("cron") == .orderedSame
     }
+
+    /// A Kanban worker's chat, one for each run of a task.
+    var isKanbanSession: Bool {
+        remoteSource?.caseInsensitiveCompare(Self.kanbanSource) == .orderedSame
+    }
+
+    static let kanbanSource = "kanban"
 
     /// A workflow stage's own session. It belongs to its run, not to the chat
     /// lists: Sessions, recents and widgets leave it out.

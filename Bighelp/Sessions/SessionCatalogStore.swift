@@ -30,7 +30,7 @@ final class SessionCatalogStore {
     /// Goes up whenever `presentedRecords` may have changed, so a screen that lists chats can
     /// keep what it worked out from them until then.
     @ObservationIgnored private(set) var presentedRevision = 0
-    @ObservationIgnored private var recentSummariesCache: [Bool: (revision: Int, summaries: [SessionSummary])] = [:]
+    @ObservationIgnored private var recentSummariesCache: [[Bool]: (revision: Int, summaries: [SessionSummary])] = [:]
 
     /// UI reads a stable snapshot during historical delivery. Routing, merge,
     /// authorization and persistence always use the current canonical records.
@@ -703,19 +703,28 @@ final class SessionCatalogStore {
     /// The newest chats, kept until the records change. Many screens read this as they draw (the
     /// Bots view, the Chats view, the island, the sidebar), and each read walked and sorted every
     /// chat: with thousands of chats that was most of the main thread's work after a list refresh.
-    func recentSummaries(includeCronSessions: Bool) -> [SessionSummary] {
+    /// Kanban workers' chats are only for the lists that ask: Settings, widgets and the Watch never do.
+    func recentSummaries(includeCronSessions: Bool, includeKanbanSessions: Bool = false) -> [SessionSummary] {
         // Reading the records is what tells Observation a screen depends on them.
         let records = presentedRecords
-        if let kept = recentSummariesCache[includeCronSessions], kept.revision == presentedRevision {
+        let key = [includeCronSessions, includeKanbanSessions]
+        if let kept = recentSummariesCache[key], kept.revision == presentedRevision {
             return kept.summaries
         }
+        var room: [Bool: Int] = [:]
         let summaries = records
             .filter { !$0.isSubagentSession && !$0.isWorkflowSession && ($0.hasAcceptedMessage || $0.hasActiveWork) }
             .filter { includeCronSessions || !$0.isCronSession }
+            .filter { includeKanbanSessions || !$0.isKanbanSession }
             .sorted(by: SessionCatalogReconciliation.activitySort)
-            .prefix(Self.summaryRetentionLimit)
+            // Runs have room of their own: a computer with thousands never pushes a person's chats out.
+            .filter { record in
+                let isRun = record.isCronSession || record.isKanbanSession
+                room[isRun, default: Self.summaryRetentionLimit] -= 1
+                return room[isRun, default: 0] >= 0
+            }
             .map(\.summary)
-        recentSummariesCache[includeCronSessions] = (presentedRevision, summaries)
+        recentSummariesCache[key] = (presentedRevision, summaries)
         return summaries
     }
 

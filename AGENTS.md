@@ -205,6 +205,11 @@ change in both repos.
     Siri, Duplicate, Manage bots and Delete bot. The shell fills `SimpleBotProfileContext` in
     `RootSimpleBots.simpleBotProfileContext(for:)`; a bot on another computer is pushed only once that computer
     is in use (`openingComputer`). There is no profile sheet, no action sheet and no Agents screen.
+  - View options (#1143, `HomeListPreferences`, `HomeListOptionsMenu`) picks how the Bots and Chats views list and
+    filter, on this device. The compact Bots views are the same `SimpleBotsHomeView` (`SimpleBotsCompactList.swift`)
+    with their own order scope (`compact|…`), which `BotsAppStateSync` leaves out: the computers' state has only `list`
+    and `top`. Scheduled runs and Kanban workers (`SessionRecord.kanbanSource`) are left out of the host's catalog
+    until their filter is on, so a new list of chats must pass both filters on.
   - Sections are folders of bots and group chats (`Bighelp/SimpleBots/SimpleBotsSections.swift`): cards on the Bots
     view and a page of their own (`AppRoute.simpleBotsSection`, the home view with a `sectionID`). A bot's section
     is its profile's `AgentListPlacement` (Hermes Desktop's field, saved on its own computer through

@@ -5072,6 +5072,28 @@
         }
       }
     },
+    "Browser": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browser"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "浏览器"
+          }
+        }
+      }
+    },
     "Browser sign-in": {
       "comment": "Initial Simplified Chinese draft; fluent-speaker review pending.",
       "localizations": {
@@ -5091,6 +5113,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "浏览器登录"
+          }
+        }
+      }
+    },
+    "Browsing": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Im Browser"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browsing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在浏览"
           }
         }
       }
@@ -17168,6 +17212,28 @@
         }
       }
     },
+    "No picture of this page": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Bild dieser Seite"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No picture of this page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此页面没有图片"
+          }
+        }
+      }
+    },
     "No posts from any bot yet.": {
       "comment": "Simplified Chinese draft for the one home (#977); fluent-speaker review pending.",
       "localizations": {
@@ -20272,6 +20338,28 @@
         }
       }
     },
+    "Picture of the page": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bild der Seite"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Picture of the page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "页面图片"
+          }
+        }
+      }
+    },
     "Pictures and videos %@ sends you or makes show up here.": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {
@@ -23165,6 +23253,28 @@
         }
       }
     },
+    "Saved %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeichert: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "保存于 %@"
+          }
+        }
+      }
+    },
     "Saved as a template": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {
@@ -25045,6 +25155,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "显示每个步骤。"
+          }
+        }
+      }
+    },
+    "Shows it bigger. You can only watch.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeigt es größer. Du kannst nur zusehen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows it bigger. You can only watch."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "放大显示。你只能观看。"
           }
         }
       }

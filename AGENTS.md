@@ -282,6 +282,7 @@ change in both repos.
 | `BighelpShare/`, `Bighelp/ShareShared/`, `Bighelp/Share/` | The share sheet (#922): the extension saves what's shared into the app group (`PendingShareInbox`, Foundation only and shared with the app) and asks iOS to wake the app (`PendingShareWake`); the app sends it to the default bot in a new chat (`PendingShareSender`, #1069), and its review puts a share that didn't go in the message box of the chat the person picks (`PendingShareCenter`, `ChatModel.placeShare`) |
 | `Bighelp/Connectors/` | Settings › Apps & skills (`AppsHubView`; a bot's profile has its own Connections): Hermes' connectors as Native App Connections (the inline connect cards in chat, `connection.request`, `ConnectorCardStore`; `ConnectorAppsModel`) and Composio Apps (`Composio/`, [docs/COMPOSIO_APPS.md](docs/COMPOSIO_APPS.md)) |
 | `Bighelp/HTMLApps/` | Agents' HTML apps: the `html_app` card, the full-screen page and its `window.bighelp` bridge, the plugin's `html-apps` routes, the demo's sample apps |
+| `Bighelp/BrowserPreviews/` | What an agent's browser shows: a running turn's page (`BrowserLiveModel`) and pages saved under an answer (`BrowserResultCard`), the plugin's `browser-previews` routes, the demo's pages |
 | `Bighelp/BotScreen/` | Bot Screen: an agent's Linux screen (Hermes `display.*`) and the computer's own desktop (`ComputerScreen.swift`, the plugin's VNC bridge) in its profile's Computer tab, a native RFB client (`RFB/`, with VNC passwords) and the full-screen viewer with take control and hand back |
 | `Bighelp/Driving/` | An agent showing the person a place (`iphone_navigation`, #662): the place catalog and its playbooks (`DriveCatalog`), the navigator that plays one (`DriveNavigator`), and the overlay (island bar, chat dock) in its own window |
 | `Bighelp/Usage/` | The Usage page (Settings' first group, the sidebar's More): plans and limits (`ProviderUsageStore`), Hermes' own analytics per agent and computer (`UsageStore`, `HostUsageLoader`), charts |
@@ -758,6 +759,11 @@ change in both repos.
   can't reach, by the browser's own mark for the person's events (`HTMLAppLinkTaps`, `isTrusted`). Its only way to
   the app is `window.bighelp` (`HTMLAppBridge`): data the plugin serves (read every 5 s while a live app is open) and
   `sendAnswer`, which shows the exact message and sends only on the person's Send, as their next message.
+- **Browser previews** ([docs/BROWSER_PREVIEWS.md](docs/BROWSER_PREVIEWS.md), plugin `native-browser-previews-v1`): a live
+  preview names its chat and a tool call of the running turn, never only the agent: two chats of one agent can share a
+  browser. The app's turn IDs aren't Hermes', so the tool call ID is what both sides know. Live pictures stay in memory.
+  A saved result's facts are in its message, and its picture is on the computer and in Caches (`BrowserPictures`).
+  Settings' Link previews off stops both and erases the pictures.
 - **Spaces** ([docs/SPACES.md](docs/SPACES.md), plugin `native-spaces-v1`): a space is a live panel on Today. A bot
   drafts it in a chat as a `space_draft` card (`SpaceDraftCardView`); only the person's Add to Today makes it a space,
   and a routine on the computer then keeps it current. Each computer has one `SpacesStore`, kept by its cache scope

@@ -258,6 +258,10 @@ enum WorkspaceOperation: String, CaseIterable, Sendable {
     /// Agents' HTML apps: an app's page and its latest data (plugin `native-html-apps-v1`, docs/HTML_APPS.md).
     case htmlAppsGet = "html-apps.get"
     case htmlAppsData = "html-apps.data"
+    /// What an agent's browser shows: a running turn's page, and a saved result's picture (plugin
+    /// `native-browser-previews-v1`, docs/BROWSER_PREVIEWS.md).
+    case browserPreviewsLive = "browser-previews.live"
+    case browserPreviewsPicture = "browser-previews.picture"
     /// Spaces: live panels on Today that a bot makes and a routine on the computer updates
     /// (plugin `native-spaces-v1`, docs/SPACES.md).
     case spacesList = "spaces.list"

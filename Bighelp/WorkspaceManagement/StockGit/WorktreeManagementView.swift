@@ -29,7 +29,7 @@ struct WorktreeManagementView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
-                .disabled(!store.canAct || store.snapshot == nil)
+                .disabled(!store.canAct || store.snapshot?.canCreateWorktree != true)
                 .accessibilityLabel("Add worktree")
             }
         }
@@ -81,16 +81,19 @@ struct WorktreeManagementView: View {
                             if branch.isDefault { Text("Default").font(.bighelp(.caption)).foregroundStyle(.secondary) }
                             if branch.isCheckedOut { Text("Checked out").font(.bighelp(.caption)).foregroundStyle(.secondary) }
                         }
-                        if !branch.isCheckedOut && store.canAct {
+                        if !branch.isCheckedOut && store.canAct && snapshot.canEditIndex
+                            && (snapshot.openClawAccess == nil || !branch.isRemote) {
                             HStack {
                                 Button("Review switch") {
                                     store.review(.switchBranch(branch.name))
                                 }
                                 .buttonStyle(.bordered)
-                                Button("Review separate worktree") {
-                                    store.review(.addExistingWorktree(branch: branch.name))
+                                if snapshot.openClawAccess == nil {
+                                    Button("Review separate worktree") {
+                                        store.review(.addExistingWorktree(branch: branch.name))
+                                    }
+                                    .buttonStyle(.bordered)
                                 }
-                                .buttonStyle(.bordered)
                             }
                         }
                     }
@@ -129,7 +132,11 @@ struct WorktreeManagementView: View {
             } header: {
                 Text("Worktrees")
             } footer: {
-                Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
+                if snapshot.openClawAccess == nil {
+                    Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
+                } else {
+                    Text("Only manual, unprotected worktrees can be removed. OpenClaw checks for unsaved work.")
+                }
             }
         }
     }
@@ -141,9 +148,14 @@ struct WorktreeManagementView: View {
                     TextField("Worktree name", text: $worktreeName)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("New branch", text: $branchName)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if store.snapshot?.openClawAccess != nil {
+                        LabeledContent("Branch", value: "openclaw/" + worktreeName)
+                        Text("Use up to 64 lowercase letters, digits or hyphens. Start with a letter or digit.")
+                    } else {
+                        TextField("New branch", text: $branchName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     if let bases = store.snapshot?.baseBranches, !bases.isEmpty {
                         Picker("Base branch", selection: $baseBranch) {
                             Text("Repository default").tag(String?.none)
@@ -152,7 +164,9 @@ struct WorktreeManagementView: View {
                     }
                 }
                 Section("Location") {
-                    Text("Hermes chooses the worktree folder under the repository. This form cannot enter a host path or command.")
+                    Text(store.snapshot?.openClawAccess == nil
+                         ? "Hermes chooses the worktree folder under the repository. This form cannot enter a host path or command."
+                         : "OpenClaw chooses the folder and can run the repository’s setup script.")
                         .font(.bighelp(.footnote)).foregroundStyle(.secondary)
                 }
             }
@@ -167,14 +181,16 @@ struct WorktreeManagementView: View {
                     Button("Review") {
                         let action = StockGitAction.addWorktree(
                             name: worktreeName,
-                            branch: branchName,
+                            branch: store.snapshot?.openClawAccess == nil ? branchName : "openclaw/" + worktreeName,
                             base: baseBranch
                         )
                         showsNewWorktree = false
                         store.review(action)
                     }
                     .disabled(worktreeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        || (store.snapshot?.openClawAccess == nil
+                            ? branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            : worktreeName.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) == nil))
                 }
             }
         }

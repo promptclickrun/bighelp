@@ -4,6 +4,69 @@ import Testing
 @testable import Bighelp
 
 @MainActor struct HostManagementTests {
+    @Test(arguments: [true, false])
+    func openClawEnrollmentUsesTheRunningCompanionOnly(available: Bool) async throws {
+        let fixture = try Fixture(openClaw: true)
+        defer { fixture.cleanup() }
+        let management = Manager(saved: fixture.saved)
+        // A catalog row cannot substitute for the actual notification capability.
+        management.rows = [fixture.plugin(enabled: true)]
+        management.openClawFeatures = available ? ["bighelp-openclaw-notifications-v1"] : ["native-context-v1"]
+        let setup = Enrollment()
+        fixture.registry.notificationSetup = setup
+        let releases = try FixedPluginReleases.release("3.0.0", "c")
+        let model = HostNotificationSetupModel(host: fixture.host, registry: fixture.registry,
+            releases: releases, management: management, defaults: fixture.defaults)
+        await model.loadRelease()
+        await model.enable()
+        #expect(model.state == (available ? .enabled : .prerequisitesRequired))
+        #expect(setup.calls == (available ? 1 : 0))
+        #expect(management.checks == 1)
+        #expect(management.actions.isEmpty)
+        #expect(!model.pluginChanged)
+        #expect(releases.calls == 0)
+        #expect(fixture.registry.hosts.first?.pluginIntent == nil)
+    }
+
+    @Test func openClawRejectsAReplacedConnectionDuringEnrollment() async throws {
+        let fixture = try Fixture(openClaw: true)
+        defer { fixture.cleanup() }
+        let management = Manager(saved: fixture.saved)
+        management.openClawFeatures = ["bighelp-openclaw-notifications-v1"]
+        management.onCheck = { [weak management] in management?.savedConnection = nil }
+        let setup = Enrollment()
+        fixture.registry.notificationSetup = setup
+        let model = HostNotificationSetupModel(host: fixture.host, registry: fixture.registry,
+            management: management, defaults: fixture.defaults)
+        await model.enable()
+        #expect(model.state != .enabled)
+        #expect(management.actions.isEmpty)
+        #expect(setup.calls == 0)
+    }
+
+    @Test func openClawPluginChecksNeverOfferHermesUpdatesOrRestarts() async throws {
+        let fixture = try Fixture(openClaw: true)
+        defer { fixture.cleanup() }
+        let management = Manager(saved: fixture.saved)
+        management.openClawFeatures = ["bighelp-openclaw-notifications-v1"]
+        let releases = try FixedPluginReleases.release("3.0.0", "c")
+        let model = HostNotificationSetupModel(host: fixture.host, registry: fixture.registry,
+            releases: releases, management: management, enrollNotifications: false)
+        await model.refreshInstalledState()
+        #expect(model.state == .installed)
+        #expect(management.actions.isEmpty)
+        let update = HostPluginUpdateModel(registry: fixture.registry, hostID: fixture.host.id, releases: releases)
+        await update.checkIfNeeded()
+        await update.check()
+        await update.reload()
+        let installed = await update.update()
+        await update.restart()
+        #expect(!installed)
+        #expect(update.state == .idle)
+        #expect(!update.needsAttention)
+        #expect(releases.calls == 0)
+    }
+
     @Test(arguments: [BighelpManagedNotificationSetupError.Stage.providerBootstrap, .providerIdentity,
                       .notificationPermission, .deviceRegistration, .providerReadiness])
     func providerFailureDoesNotClaimPluginOrHostFailure(stage: BighelpManagedNotificationSetupError.Stage) async throws {
@@ -736,6 +799,14 @@ import Testing
         var isConnected = true
         var savedConnection: DirectHermesSavedConnection?
         var rows: [BighelpJSONValue] = []
+        var checks = 0
+        var openClawFeatures: Set<String> = []
+        var onCheck: (() -> Void)?
+        func openClawPluginFeatures(for host: BighelpConfiguredHost, generation: UUID) async throws -> Set<String> {
+            checks += 1
+            onCheck?()
+            return openClawFeatures
+        }
         var actions: [String] = []
         var requests: [[String: BighelpJSONValue]] = []
         var installError: DirectHermesError?
@@ -760,15 +831,25 @@ import Testing
         let root: URL
         let defaultsSuite = "bighelp.test.host-management." + UUID().uuidString
         var defaults: UserDefaults { UserDefaults(suiteName: defaultsSuite)! }
-        init() throws {
+        init(openClaw: Bool = false) throws {
             root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             registry = BighelpHostRegistry(root: root, keychainService: "app.loopdy.test.host-management." + UUID().uuidString)
             registry.bind(deviceID: "test-account", authorizationEpoch: 1)
             let scope = try #require(registry.accountScope)
             let endpoint = try DirectHermesEndpoint(address: "https://host.example")
-            saved = DirectHermesSavedConnection(endpoint: endpoint, authentication: .bearer(accessToken: UUID().uuidString, refreshToken: nil, expiresAt: nil), provider: "basic", userID: "fixture")
-            host = BighelpConfiguredHost(id: UUID(), accountScope: scope, accountID: "test-account", endpoint: endpoint, principalIdentity: saved.identity, name: "Fixture host")
+            let auth = DirectHermesStoredAuthentication.bearer(accessToken: UUID().uuidString, refreshToken: nil, expiresAt: nil)
+            if openClaw {
+                let key = OpenClawHandshake.newKey()
+                var connection = DirectHermesSavedConnection(endpoint: endpoint, authentication: auth,
+                    provider: "openclaw", userID: try OpenClawHandshake.deviceID(key))
+                connection.openClawDeviceKey = key
+                saved = connection
+            } else {
+                saved = DirectHermesSavedConnection(endpoint: endpoint, authentication: auth, provider: "basic", userID: "fixture")
+            }
+            host = BighelpConfiguredHost(id: UUID(), accountScope: scope, accountID: "test-account", endpoint: endpoint, principalIdentity: saved.identity, name: "Fixture host",
+                software: openClaw ? .openClaw : nil)
             struct Snapshot: Encodable { let version = 1; let hosts: [BighelpConfiguredHost]; let selected: UUID? }
             try JSONEncoder().encode(Snapshot(hosts: [host], selected: host.id)).write(to: root.appending(path: scope + ".json"))
             registry.bind(deviceID: "test-account", authorizationEpoch: 1, forceReload: true)

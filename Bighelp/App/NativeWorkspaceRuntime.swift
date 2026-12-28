@@ -220,6 +220,7 @@ final class NativeWorkspaceRuntime {
         )
         let rooms = BotModeRoomStore(client: unavailable, repository: roomRepository, executionEnabled: false)
         // Group chats with agents on the person's other computers reach them with their own sign-ins.
+        rooms.crossComputerRoomsDirectory = root.appendingPathComponent("computer-rooms", isDirectory: true)
         rooms.peerHosts = peerHosts ?? RegistryRoomPeerHosts(registry: connections.hosts)
         self.rooms = rooms
         let repository = SessionContentRepository(directory: root, name: "native-sessions-v2", currentSchemaVersion: 2)
@@ -463,7 +464,7 @@ final class NativeWorkspaceRuntime {
         }
         let voiceCheck: (SessionRecord, VoiceGround) -> LiveVoiceUnavailable? = { session, ground in
             LiveVoiceUnavailable.reason(
-                connected: ground.workspace != nil, features: ground.workspace?.nativeContext?.features,
+                connected: ground.workspace != nil, features: ground.workspace?.voiceFeatures,
                 plugin: ground.owner.map { pluginStates.state(for: $0) } ?? .unknown,
                 isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil
             )
@@ -612,6 +613,7 @@ final class NativeWorkspaceRuntime {
     /// then says whether it's there at all.
     private static func pluginState(after error: any Error, store: DirectHermesWorkspaceStore) async -> PluginState {
         guard case WorkspaceClientError.unavailable(.pluginRequired) = error else { return .unreachable }
+        if store.savedConnection?.isOpenClaw == true { return .notInstalled }
         guard let list = try? await store.managePlugins(["action": .string("list")]),
               let rows = try? HostInstalledPlugin.decodeList(list) else { return .unreachable }
         return rows.contains(where: \.configuredEnabled) ? .notLoaded : .notInstalled
@@ -795,7 +797,7 @@ final class NativeWorkspaceRuntime {
         refreshID = request
         isRefreshing = true
         errorMessage = nil
-        rooms.configureNativeClient(HermesHostedRoomClient(workspace: workspace, owner: owner), preservingCatalog: isReady)
+        rooms.configureDirectRooms(workspace: workspace, owner: owner, registry: connections.hosts, preservingCatalog: isReady)
         defer { if refreshID == request { isRefreshing = false } }
         do {
             let health = try await workspace.perform(.hostHealth, payload: [:], owner: owner)
@@ -810,10 +812,12 @@ final class NativeWorkspaceRuntime {
             // Hermes' own list says nothing about the plugin. Until the plugin's list is read,
             // its features are unknown rather than missing, so no screen asks for an update
             // while a reconnect is still under way.
+            var deniedRoomOperations = Set<WorkspaceCapability>()
             var pluginFeaturesKnown = false
             func publishCapabilities() throws {
                 try require(owner, request: request)
                 var availability = manifest.operationAvailability
+                for key in deniedRoomOperations { availability[key] = .unavailable(.unsupportedOperation) }
                 for capability in supported { availability[capability] = .available }
                 if !pluginFeaturesKnown {
                     for capability in Self.pluginCapabilities where availability[capability] != .available {
@@ -857,6 +861,9 @@ final class NativeWorkspaceRuntime {
                 optionalFeatureMessage = "Optional computer integrations are unavailable. Core access does not require them."
                 let state = await Self.pluginState(after: error, store: directStore)
                 try require(owner, request: request)
+                if directStore.savedConnection?.isOpenClaw == true, state == .notInstalled {
+                    optionalFeatureMessage = nil
+                }
                 pluginStates.record(state, owner: owner)
             }
             if let context = workspace.nativeContext {
@@ -868,8 +875,17 @@ final class NativeWorkspaceRuntime {
                 // plugin notification channel are core plugin capabilities, not
                 // versioned feature flags: a fetched native context means the
                 // bighelp plugin is installed and serving them.
-                supported.formUnion([.cards, .forms, .cloudNotifications])
+                if directStore.savedConnection?.isOpenClaw == true {
+                    if context.features.contains("bighelp-openclaw-cards-v1") { supported.formUnion([.cards, .forms]) }
+                    if context.features.contains("bighelp-openclaw-notifications-v1") { supported.insert(.cloudNotifications) }
+                } else {
+                    supported.formUnion([.cards, .forms, .cloudNotifications])
+                }
                 if context.features.contains("native-device-tools-v1") { supported.insert(.phoneTools) }
+                if context.features.contains("bighelp-openclaw-git-v1"),
+                   directStore.nativeClient?.openClaw?.scopes.contains("operator.admin") == true {
+                    supported.formUnion([.projectChangesRead, .projectChangesEdit])
+                }
                 if context.features.contains("native-project-git-read-v1") { supported.insert(.projectChangesRead) }
                 if context.features.contains("native-agent-board-v1") { supported.insert(.agentBoard) }
                 if context.features.contains("native-agent-board-feedback-v1") { supported.insert(.agentBoardFeedback) }
@@ -884,7 +900,11 @@ final class NativeWorkspaceRuntime {
                     supported.insert(.skillsImport)
                 }
             }
-            configureRoomActivity(workspace: workspace, owner: owner, features: workspace.nativeContext?.features ?? [])
+            var roomFeatures = workspace.nativeContext?.features ?? []
+            if directStore.savedConnection?.isOpenClaw == true, supported.contains(.groupActivity) {
+                roomFeatures.formUnion(["native-room-activity-v1", "native-room-typing-v1"])
+            }
+            configureRoomActivity(workspace: workspace, owner: owner, features: roomFeatures)
             // While "Share usage and diagnostics" is off, this computer is told to stop its own reports too.
             let telemetryHost = WorkspaceTelemetryHostEndpoint(
                 workspace: workspace, owner: owner, features: { [weak workspace] in workspace?.nativeContext?.features ?? [] })
@@ -896,9 +916,12 @@ final class NativeWorkspaceRuntime {
             try await agents.load()
             try require(owner, request: request)
             try agentRepository.save(agents.profiles)
-            supported.formUnion(DirectHermesReleaseContract.profileOperations)
+            // OpenClaw advertises reads and writes independently. A successful
+            // read can never upgrade a device's grants.
+            let usesOpenClaw = directStore.savedConnection?.isOpenClaw == true
+            if !usesOpenClaw { supported.formUnion(DirectHermesReleaseContract.profileOperations) }
             try publishCapabilities()
-            connections.cloneClient = DirectHermesAgentProfileCloneClient(
+            connections.cloneClient = usesOpenClaw && !supported.contains(.profilesClone) ? nil : DirectHermesAgentProfileCloneClient(
                 workspace: workspace, owner: owner, currentOwner: { [weak connections] in connections?.owner }
             )
             connections.openCanonicalSession = { [weak self] profile, expectedOwner in
@@ -921,7 +944,7 @@ final class NativeWorkspaceRuntime {
             // features; publishing them must not delay the first send.
             await refreshScheduledTasks(expectedOwner: owner)
             try require(owner, request: request)
-            if scheduledTasks.loadState == .loaded { supported.formUnion([.schedulesEdit, .schedulesRun]) }
+            if !usesOpenClaw, scheduledTasks.loadState == .loaded { supported.formUnion([.schedulesEdit, .schedulesRun]) }
             if let profile = agents.resolvedAgent(explicitID: nil) {
                 let projectClient = DirectHermesProjectClient(
                     workspace: workspace, owner: owner, currentOwner: { [weak connections] in connections?.owner },
@@ -930,7 +953,7 @@ final class NativeWorkspaceRuntime {
                 do {
                     _ = try await projectClient.load(agentID: profile.id)
                     try require(owner, request: request)
-                    supported.formUnion([.projectsEdit, .sessionWorkspaceEdit])
+                    if !usesOpenClaw { supported.formUnion([.projectsEdit, .sessionWorkspaceEdit]) }
                 } catch {
                     try require(owner, request: request)
                     optionalFeatureMessage = "Project actions could not be verified. Refresh this computer before changing projects."
@@ -938,7 +961,14 @@ final class NativeWorkspaceRuntime {
             }
             await roomCatalog
             try require(owner, request: request)
-            if rooms.nativeExecutionAvailable {
+            if usesOpenClaw && !rooms.nativeExecutionAvailable {
+                // An installed coordinator can still decline this principal.
+                let denied: Set<WorkspaceCapability> = [.groupsCreate, .groupsSend, .groupsRename, .groupsStop,
+                    .groupsRetry, .groupsApprove, .groupsDisband, .groupPersonContext]
+                supported.subtract(denied)
+                // Override optimistic method discovery when publishing the final snapshot.
+                deniedRoomOperations = denied
+            } else if rooms.nativeExecutionAvailable {
                 supported.formUnion([.groupsRead, .groupsCreate, .groupsSend, .groupsRename, .groupsStop,
                                      .groupsRetry, .groupsApprove, .groupsDisband])
             }

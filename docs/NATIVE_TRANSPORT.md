@@ -5,6 +5,8 @@ any language or UI framework, including Kotlin and Expo/React Native. The wire
 contract is JSON over authenticated HTTP and WebSockets; Swift types, Apple
 frameworks and the app's local `WorkspaceOperation` names are not wire formats.
 
+For the OpenClaw Gateway adapter, see the [endpoint and capability inventory](openclaw/README.md).
+
 ## Scope and status
 
 This contract describes the **native transport profile used by bighelp**, audited

@@ -105,6 +105,10 @@ final class NativeAdministrationPresentation: Identifiable {
     let messaging: MessagingOnboardingStore
     let pairing: PairingManagementStore
     let webhooks: WebhookEditorStore
+    let gatewayPage: WorkspaceManagementStore?
+    let gatewayProviders: WorkspaceManagementStore?
+    let gatewayAdministration: OpenClawAdministration?
+    let canSetGatewayDefaults: Bool
     let providerAccounts: ProviderAccountsStore
     let models: DirectHermesModelAdministrationClient
     let hostOperations: HostOperationsStore
@@ -147,6 +151,28 @@ final class NativeAdministrationPresentation: Identifiable {
         self.currentOwner = currentOwner
         self.rpc = rpc
         self.http = http
+        // Keep the stock Gateway's read surfaces available even when the
+        // Hermes administration and file-transfer APIs are absent.
+        if let direct = rpc as? DirectHermesClient, direct.savedConnection.isOpenClaw,
+           [.models, .keys, .webhooks, .messaging, .files, .memory, .system].contains(destination) {
+            let workspace = DirectHermesWorkspaceClient(rpc: rpc, http: http, owner: owner,
+                capabilities: .init(owner: owner), currentOwner: currentOwner)
+            let current: @MainActor () -> Bool = { currentOwner() == owner }
+            func page() -> WorkspaceManagementStore {
+                WorkspaceManagementStore(hostName: hostName, profileName: profileID,
+                    client: NativeWorkspaceManagementClient(owner: owner, profileID: profileID,
+                        performer: workspace, isCurrent: current), isCurrent: current)
+            }
+            gatewayPage = page()
+            gatewayProviders = destination == .models ? page() : nil
+            gatewayAdministration = direct.gatewayAdministration(profile: profileID, current: current)
+            canSetGatewayDefaults = direct.openClaw?.manifest.supportedOperations.contains(.agentDefaultsEdit) == true
+        } else {
+            gatewayPage = nil
+            gatewayProviders = nil
+            gatewayAdministration = nil
+            canSetGatewayDefaults = false
+        }
         stockGitCoordinator = stockGit?.coordinator
         ownsProjectStore = stockGit == nil
         let actionStatusClient = DirectHermesHostOperationsClient(rpc: rpc, http: http, owner: owner, currentOwner: currentOwner)
@@ -265,6 +291,8 @@ final class NativeAdministrationPresentation: Identifiable {
         messaging.retire()
         pairing.retire()
         webhooks.retire()
+        gatewayPage?.retire()
+        gatewayProviders?.retire()
         providerAccounts.retire()
         hostOperations.retire()
         files.retire()
@@ -294,7 +322,15 @@ struct NativeAdministrationDestination: View {
 
     var body: some View {
         Group {
-            if presentation.isCurrent {
+            if presentation.isCurrent, let store = presentation.gatewayPage {
+                WorkspaceManagementView(store: store, destination: presentation.destination,
+                    gatewayProviders: presentation.gatewayProviders, gatewayDefaults: botDefaults,
+                    gatewayAdministration: presentation.gatewayAdministration)
+                    .onAppear {
+                        if presentation.destination == .models && presentation.canSetGatewayDefaults { makeBotDefaults() }
+                    }
+                    .onChange(of: agents) { _, agents in botDefaults?.show(agents) }
+            } else if presentation.isCurrent {
                 switch presentation.destination {
                 case .memory:
                     MemoryManagementView(store: presentation.memory)
@@ -337,8 +373,9 @@ struct NativeAdministrationDestination: View {
         guard botDefaultsPresentation != presentation.id, let reasoningDefaults else { return }
         botDefaultsPresentation = presentation.id
         let models = presentation.models
+        let gateway = presentation.gatewayPage != nil
         botDefaults = ModelsBotDefaults(agents: agents, client: reasoningDefaults) { id in
-            AgentHelperModelsModel(agentID: id, client: models)
+            gateway ? nil : AgentHelperModelsModel(agentID: id, client: models)
         }
     }
 

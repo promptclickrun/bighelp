@@ -11,8 +11,18 @@ extension RootShellView {
         return AdvancedOptionsContext(
             store: AdvancedOptionsStore(client: configuration, profile: agentID),
             settings: settings,
+            usesOpenClaw: workspaceConnections?.hosts.selectedHost?.isOpenClaw == true,
             offers: { advancedOptionsOffers($0) },
             page: { AnyView(advancedOptionsPage($0, agentID: agentID)) })
+    }
+
+    @ViewBuilder
+    func skillsAndToolsPage(agentID: String) -> some View {
+        if workspaceConnections?.hosts.selectedHost?.isOpenClaw == true {
+            advancedHostPage(.skills, agentID: agentID, name: agents.profiles.first { $0.id == agentID }?.name ?? agentID)
+        } else {
+            SkillsAndToolsCatalogView(store: skillsAndTools, agentID: agentID)
+        }
     }
 
     /// Demo mode's made-up computer, while no real one is picked.
@@ -48,7 +58,16 @@ extension RootShellView {
         let name = agents.profiles.first { $0.id == agentID }?.name ?? agentID
         switch page {
         case .skillsAndTools:
-            SkillsAndToolsCatalogView(store: skillsAndTools, agentID: agentID)
+            skillsAndToolsPage(agentID: agentID)
+        case .rawConfiguration where workspaceConnections?.hosts.selectedHost?.isOpenClaw == true:
+            if let owner = currentWorkspaceOwner,
+               let direct = workspaceConnections?.hosts.selectedWorkspace?.nativeClient,
+               let service = direct.gatewayAdministration(profile: agentID, current: { currentWorkspaceOwner == owner }) {
+                OpenClawAdministrationView(service: service, page: .settings, host: workspaceHostName)
+                    .id(owner)
+            } else {
+                Text("Reconnect to OpenClaw to view the Gateway settings.")
+            }
         case .rawConfiguration:
             AdvancedKeptPage(title: page.title) { makeAdvancedRawConfiguration(agentID: agentID) } content: {
                 RawConfigurationView(store: $0)

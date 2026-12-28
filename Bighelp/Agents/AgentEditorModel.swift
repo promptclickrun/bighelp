@@ -104,15 +104,7 @@ final class AgentEditorModel: Identifiable {
     ) -> AgentEditorModel {
         AgentEditorModel(
             editingID: profile.id,
-            draft: AgentDraft(
-                name: profile.name,
-                role: profile.role,
-                summary: profile.summary,
-                instructions: profile.instructions,
-                avatarFileName: profile.avatarFileName,
-                avatar: profile.avatar,
-                isDefault: profile.isDefault
-            ),
+            draft: Self.profileDraft(profile),
             store: store,
             processor: processor,
             avatarDirectory: avatarDirectory ?? store.avatarDirectory,
@@ -423,6 +415,27 @@ final class AgentEditorModel: Identifiable {
         avatarError = "We couldn’t prepare that companion avatar. Choose it again or use a photo."
     }
 
+    /// Info opens a fresh editor for one field. If the directory refreshed while
+    /// it was open, carry forward the latest values of every other field.
+    func saveProfileField(_ key: WritableKeyPath<AgentDraft, String>, value: String) async throws -> AgentProfile {
+        guard !isSaving else { throw ValidationError.saveInProgress }
+        guard !hasUnconfirmedSave else { throw WorkspaceClientError.outcomeUnknown }
+        fieldErrors = [:]
+        guard isCurrent(), let latest = editedProfile else {
+            saveError = "Reopen this bot on the current computer before saving."
+            throw WorkspaceClientError.ownerChanged
+        }
+        let refreshed = Self.profileDraft(latest)
+        guard refreshed[keyPath: key] == savedDraft[keyPath: key] else {
+            saveError = "This field changed while you were editing. Reopen it to review the latest value."
+            throw WorkspaceClientError.conflict
+        }
+        savedDraft = refreshed
+        draft = refreshed
+        draft[keyPath: key] = value
+        return try await save()
+    }
+
     func save() async throws -> AgentProfile {
         guard !isSaving else { throw ValidationError.saveInProgress }
         guard !hasUnconfirmedSave else { throw WorkspaceClientError.outcomeUnknown }
@@ -438,8 +451,10 @@ final class AgentEditorModel: Identifiable {
         let changesAvatar = pendingAvatar != nil || requestedAvatarRemoval
         lastSaveChangedAvatar = false
         var storedFileName: String?
-        // Any `{{agent_name}}` still in the instructions gets the agent's name.
-        draft.instructions = AgentNamePlaceholder.fill(draft.instructions, name: draft.name)
+        // Editing a profile field must leave the agent's existing SOUL.md byte-for-byte intact.
+        if !isEditing || draft.instructions != savedDraft.instructions {
+            draft.instructions = AgentNamePlaceholder.fill(draft.instructions, name: draft.name)
+        }
         var savedDraft = draft
 
         do {
@@ -501,21 +516,22 @@ final class AgentEditorModel: Identifiable {
         }
     }
 
-    private func adopt(_ profile: AgentProfile, removesAvatar: Bool) {
-        draft = AgentDraft(
+    private static func profileDraft(_ profile: AgentProfile) -> AgentDraft {
+        AgentDraft(
             name: profile.name,
             role: profile.role,
             summary: profile.summary,
             instructions: profile.instructions,
             avatarFileName: profile.avatarFileName,
             avatar: profile.avatar,
-            removesAvatar: removesAvatar,
-            isDefault: profile.isDefault,
-            cloneSourceProfileID: nil,
-            skipBundledSkills: false
+            isDefault: profile.isDefault
         )
-        savedDraft = draft
-        savedDraft.removesAvatar = false
+    }
+
+    private func adopt(_ profile: AgentProfile, removesAvatar: Bool) {
+        savedDraft = Self.profileDraft(profile)
+        draft = savedDraft
+        draft.removesAvatar = removesAvatar
     }
 
     private func validate() -> Bool {
@@ -523,13 +539,18 @@ final class AgentEditorModel: Identifiable {
         if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             fieldErrors[.name] = "Enter a display name."
         }
-        if draft.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Imported bots can have just a name. Require all fields on creation, but
+        // don't ask a person editing one field to fill in the other missing ones.
+        if (!isEditing || draft.role != savedDraft.role),
+           draft.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             fieldErrors[.role] = "Enter a role or title."
         }
-        if draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if (!isEditing || draft.summary != savedDraft.summary),
+           draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             fieldErrors[.summary] = "Enter a vibe."
         }
-        if draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if (!isEditing || draft.instructions != savedDraft.instructions),
+           draft.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             fieldErrors[.instructions] = "Enter instructions."
         }
         if draft.cloneSourceProfileID != nil || draft.skipBundledSkills,

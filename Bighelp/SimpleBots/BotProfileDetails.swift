@@ -108,11 +108,8 @@ struct BotProfileFieldEditor: View {
 
     private var original: String { model.editedProfile.map(field.value(in:)) ?? model.draft[keyPath: field.draftKey] }
 
-    /// This field's message first; another field's (the model checks them all) or the save's after it.
     private var errorMessage: String? {
-        model.fieldErrors[field.editorField]
-            ?? BotProfileAboutField.allCases.lazy.compactMap { model.fieldErrors[$0.editorField] }.first
-            ?? model.fieldErrors[.instructions] ?? model.saveError
+        model.fieldErrors[field.editorField] ?? model.saveError
     }
 
     var body: some View {
@@ -165,11 +162,10 @@ struct BotProfileFieldEditor: View {
     private func save() {
         guard !isSaving, text != original else { return }
         isSaving = true
-        model.draft[keyPath: field.draftKey] = text
         Task { @MainActor in
             defer { isSaving = false }
             // The model keeps its own message for each failure; the sheet stays open to show it.
-            guard (try? await model.save()) != nil else { return }
+            guard (try? await model.saveProfileField(field.draftKey, value: text)) != nil else { return }
             dismiss()
         }
     }

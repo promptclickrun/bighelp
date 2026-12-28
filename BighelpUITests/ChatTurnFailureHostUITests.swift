@@ -30,7 +30,7 @@ final class ChatTurnFailureHostUITests: BighelpUITestCase {
                                "-loopdy.demo.appearance", appearance]
         app.launch()
 
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText(host)

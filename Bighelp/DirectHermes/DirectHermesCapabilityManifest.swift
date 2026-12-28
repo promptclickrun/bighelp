@@ -39,7 +39,8 @@ struct DirectHermesCapabilityManifest: Equatable, Sendable {
 
     @MainActor
     static func discover(using rpc: any DirectHermesRPC) async throws -> Self {
-        try decode(try await rpc.request("gateway.capabilities", params: [:]))
+        if let gateway = (rpc as? DirectHermesClient)?.openClaw { return gateway.manifest }
+        return try decode(try await rpc.request("gateway.capabilities", params: [:]))
     }
 
     func workspaceCapabilities(owner: WorkspaceOwner) -> WorkspaceCapabilities {

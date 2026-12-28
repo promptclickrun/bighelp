@@ -74,7 +74,7 @@ final class BotsAppStateHostUITests: BighelpUITestCase {
     }
 
     @MainActor private func addHost(_ app: XCUIApplication, address: String) throws {
-        let field = app.textFields["host-setup.address"]
+        let field = hermesHostAddress(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 15))
         field.tap()
         field.typeText(address)

@@ -5,6 +5,72 @@ import UIKit
 
 @MainActor
 struct AgentEditorModelTests {
+    @Test func infoEditsExistingBotsWithMissingProfileFieldsOneAtATime() async throws {
+        let profile = AgentProfile(id: "default", name: "main", role: "", summary: "",
+                                   instructions: "", isDefault: true)
+        let client = AgentDirectoryFixtureClient(profiles: [profile])
+        let store = AgentDirectoryStore(client: client, defaults: isolatedDefaults())
+        try await store.load()
+        let editor = AgentEditorModel.editing(profile, store: store, processor: AvatarImageProcessor())
+        let named = try await editor.saveProfileField(\.name, value: "Planner")
+        #expect(named.name == "Planner")
+        #expect(named.role.isEmpty && named.summary.isEmpty && named.instructions.isEmpty)
+        #expect(editor.fieldErrors.isEmpty)
+
+        let assigned = try await editor.saveProfileField(\.role, value: "Trip planning")
+        #expect(assigned.role == "Trip planning")
+        #expect(assigned.summary.isEmpty && assigned.instructions.isEmpty)
+
+        let saved = try await editor.saveProfileField(\.summary, value: "Builds travel plans")
+        #expect(saved.summary == "Builds travel plans")
+        #expect(saved.instructions.isEmpty)
+        #expect(saved.isDefault && saved.id == profile.id)
+        #expect(client.profiles == [saved])
+        #expect(!editor.hasUnsavedChanges)
+    }
+
+    @Test func infoValidatesTheEditedFieldAndPreservesUneditedInstructions() async throws {
+        let profile = AgentProfile(id: "writer", name: "Writer", role: "", summary: "",
+                                   instructions: "Use the literal {{agent_name}}.", isDefault: false)
+        let client = AgentDirectoryFixtureClient(profiles: [profile])
+        let store = AgentDirectoryStore(client: client, defaults: isolatedDefaults())
+        try await store.load()
+        let editor = AgentEditorModel.editing(profile, store: store, processor: AvatarImageProcessor())
+        editor.draft.name = "  "
+        await #expect(throws: AgentEditorModel.ValidationError.requiredFields) { try await editor.save() }
+        #expect(editor.fieldErrors == [.name: "Enter a display name."])
+        editor.draft.name = "Editor"
+        let saved = try await editor.save()
+        #expect(saved.instructions == profile.instructions)
+        #expect(editor.fieldErrors.isEmpty)
+        editor.draft.role = "   "
+        await #expect(throws: AgentEditorModel.ValidationError.requiredFields) { try await editor.save() }
+        #expect(editor.fieldErrors == [.role: "Enter a role or title."])
+        #expect(client.profiles == [saved])
+    }
+
+    @Test func infoKeepsOtherFieldsFromARefreshAndRejectsConcurrentRenames() async throws {
+        let profile = AgentProfile(id: "main", name: "Planner", role: "", summary: "",
+                                   instructions: "", isDefault: true)
+        let client = AgentDirectoryFixtureClient(profiles: [profile])
+        let store = AgentDirectoryStore(client: client, defaults: isolatedDefaults())
+        try await store.load()
+        let editor = AgentEditorModel.editing(profile, store: store, processor: AvatarImageProcessor())
+        var updated = profile
+        updated.instructions = "Changed on the host."
+        client.replaceAll(with: [updated])
+        try await store.load()
+        let renamed = try await editor.saveProfileField(\.name, value: "Sky")
+        #expect(renamed.instructions == updated.instructions)
+        updated.name = "Changed elsewhere"
+        client.replaceAll(with: [updated])
+        try await store.load()
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await editor.saveProfileField(\.name, value: "Another name")
+        }
+        #expect(client.profiles == [updated])
+    }
+
     @Test func unchangedDraftCanCloseAndSavedChangesBecomeTheNewBaseline() async throws {
         let store = AgentDirectoryStore(
             client: AgentDirectoryFixtureClient(profiles: [.financeFixture]),
@@ -227,6 +293,8 @@ struct AgentEditorModelTests {
 
         #expect(model.fieldErrors[.name] == "Enter a display name.")
         #expect(model.fieldErrors[.role] == "Enter a role or title.")
+        #expect(model.fieldErrors[.summary] == "Enter a vibe.")
+        #expect(model.fieldErrors[.instructions] == "Enter instructions.")
     }
 }
 

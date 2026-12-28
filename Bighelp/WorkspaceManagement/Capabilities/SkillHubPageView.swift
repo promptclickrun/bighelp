@@ -15,6 +15,8 @@ struct SkillHubPageView: View {
     @State private var isAdding = false
     @State private var confirmsAdd = false
     @State private var showsMarkdown = false
+    @State private var installedDocument: String?
+    @State private var documentUnavailable = false
 
     private var review: SkillsHubManagementModel.Review? {
         model.review?.id == item.id ? model.review : nil
@@ -51,7 +53,17 @@ struct SkillHubPageView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: item.id) {
             model.clearMessages()
-            if !item.isInstalled, review == nil { await model.inspect(item) }
+            if model.isOpenClawInventory {
+                installedDocument = nil
+                documentUnavailable = false
+                do {
+                    let preview = try await model.installedPreview(item)
+                    try Task.checkCancellation()
+                    installedDocument = preview.skillMarkdown
+                } catch {
+                    if !Task.isCancelled { documentUnavailable = true }
+                }
+            } else if !item.isInstalled, review == nil { await model.inspect(item) }
         }
         .confirmationDialog(Text("Add \(item.name)?"), isPresented: $confirmsAdd, titleVisibility: .visible) {
             Button(review?.scan.policy == .ask ? "Add anyway" : "Add") {
@@ -103,7 +115,18 @@ struct SkillHubPageView: View {
     @ViewBuilder
     private func action(_ item: SkillHubItem) -> some View {
         VStack(alignment: .leading, spacing: BighelpTokens.space8) {
-            if item.isInstalled {
+            if model.isOpenClawInventory {
+                if let installedDocument {
+                    Text("SKILL.md").font(.bighelp(BighelpTokens.labelTextStyle, weight: .semibold))
+                    Text(verbatim: installedDocument)
+                        .font(.bighelp(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                } else if documentUnavailable {
+                    note("OpenClaw couldn’t read this skill’s instructions.")
+                } else {
+                    ProgressView()
+                }
+            } else if item.isInstalled {
                 Label("On \(profileName)", systemImage: "checkmark.circle.fill")
                     .font(.bighelp(.body, weight: .semibold))
                 Button(role: .destructive) { confirmsRemoval = true } label: {

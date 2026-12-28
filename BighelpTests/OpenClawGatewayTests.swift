@@ -1,0 +1,382 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+@MainActor
+struct OpenClawGatewayTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private func connection() throws -> DirectHermesSavedConnection {
+        let raw = OpenClawHandshake.newKey()
+        var saved = DirectHermesSavedConnection(endpoint: try DirectHermesEndpoint(address: "https://gateway.example/prefix"),
+            authentication: .bearer(accessToken: "sample-gateway-token", refreshToken: nil, expiresAt: nil),
+            provider: "openclaw", userID: try OpenClawHandshake.deviceID(raw))
+        saved.openClawDeviceKey = raw
+        return saved
+    }
+
+    @Test func savedHermesConnectionsDoNotChangeTransport() throws {
+        let old = DirectHermesSavedConnection(endpoint: try DirectHermesEndpoint(address: "https://host.example"),
+            authentication: .bearer(accessToken: "sample-hermes-token", refreshToken: "refresh", expiresAt: nil),
+            provider: "openclaw", userID: "user")
+        let bytes = try JSONEncoder().encode(old)
+        #expect(!String(decoding: bytes, as: UTF8.self).contains("openClawDeviceKey"))
+        let restored = try JSONDecoder().decode(DirectHermesSavedConnection.self, from: bytes)
+        try restored.validate()
+        #expect(restored == old)
+        #expect(!restored.isOpenClaw)
+        var other = try connection()
+        let encoded = try JSONEncoder().encode(other)
+        #expect(try JSONDecoder().decode(DirectHermesSavedConnection.self, from: encoded) == other)
+        try other.validate()
+        other.openClawDeviceKey = OpenClawHandshake.newKey()
+        #expect(throws: DirectHermesError.savedConnectionInvalid) { try other.validate() }
+    }
+
+    @Test func challengeUsesThePairedDeviceAndGrantsAreExplicit() throws {
+        var saved = try connection()
+        func requests(_ saved: DirectHermesSavedConnection, nonce: String) throws -> Object {
+            let frame: JSON = .object(["type": .string("event"), "event": .string("connect.challenge"),
+                "payload": .object(["nonce": .string(nonce), "ts": .integer(1_800_000_000_000)])])
+            let raw = try OpenClawHandshake.connect(frame, saved: saved, id: "request")
+            let connect = try JSONDecoder().decode(JSON.self, from: Data(raw.utf8))
+            #expect(connect.object?["method"] == .string("connect"))
+            return try #require(connect.object?["params"]?.object)
+        }
+        let params = try requests(saved, nonce: "first")
+        let device = try #require(params["device"]?.object)
+        #expect(device["id"]?.string == saved.userID)
+        #expect(params["scopes"]?.array?.contains(.string("operator.admin")) == false)
+        #expect(try requests(saved, nonce: "second")["device"]?.object?["signature"] != device["signature"])
+        #expect(throws: DirectHermesError.invalidResponse) { try requests(saved, nonce: "bad|nonce") }
+        saved.openClawAdmin = true
+        #expect(try requests(saved, nonce: "third")["scopes"]?.array?.contains(.string("operator.admin")) == true)
+    }
+
+    private func gateway(scopes: [String] = ["operator.read", "operator.write"],
+                         call: @escaping OpenClawWorkspace.Call = { _, _ in throw DirectHermesError.invalidResponse })
+    throws -> OpenClawGateway {
+        let gateway = OpenClawGateway(scope: "fixture", call: call)
+        let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "chat.history",
+                       "chat.send", "chat.abort", "cron.list", "cron.get", "cron.add", "cron.update", "cron.remove", "agents.files.set",
+                       "config.get", "models.authStatus", "commands.list", "sessions.patch", "sessions.search",
+                       "talk.catalog", "talk.client.create", "talk.client.close"]
+        let result = try gateway.receive(.object([
+            "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        #expect(result.count == 1)
+        return gateway
+    }
+
+    @Test func readsNeverEnableWritesOrExtras() async throws {
+        let reader = try gateway(scopes: ["operator.read"])
+        let availability = reader.manifest.operationAvailability
+        #expect(availability[.schedulesRead] == .available)
+        #expect(availability[.watchCompanion] != .available)
+        #expect(availability[.dashboardRead] == .available)
+        #expect(availability[.dashboardEdit] == .available)
+        for key in [WorkspaceCapability.chatSend, .schedulesEdit, .profilesClone, .phoneTools, .agentBoard] {
+            #expect(availability[key] != .available)
+        }
+        let common = try gateway()
+        #expect(common.manifest.operationAvailability[.chatSend] == .available)
+        #expect(common.manifest.operationAvailability[.watchCompanion] == .available)
+        #expect(common.manifest.operationAvailability[.schedulesEdit] != .available)
+        let admin = try gateway(scopes: ["operator.admin"])
+        #expect(admin.manifest.operationAvailability[.schedulesEdit] == .available)
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await common.rpc("gateway.restart", [:])
+        }
+    }
+
+    @Test func providerAndHookInventoriesNeverReturnSecretsOrEnableWrites() async throws {
+        var calls: [String] = []
+        let gateway = try gateway(scopes: ["operator.read"]) { method, params in
+            calls.append(method)
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([
+                    .object(["id": .string("main")]), .object(["id": .string("research")])])])
+            case "models.authStatus":
+                #expect(params == ["agentId": .string("research")])
+                return .object(["providers": .array([.object(["provider": .string("local-ai"),
+                    "status": .string("static"), "apiKey": .object(["source": .string("hidden")]),
+                    "profiles": .array([.string("hidden")])])])])
+            case "config.get":
+                return .object(["raw": .string("hidden"), "config": .object(["hooks": .object([
+                    "enabled": .boolean(true), "token": .string("hidden"),
+                    "mappings": .array([.object(["id": .string("issue"), "action": .string("wake"),
+                        "messageTemplate": .string("hidden"), "match": .object(["path": .string("hidden")])])])
+                ])])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let grants = gateway.manifest.operationAvailability
+        #expect(grants[.keysRead] == .available && grants[.webhooksRead] == .available)
+        #expect(grants[.keysEdit] != .available && grants[.webhooksEdit] != .available)
+        let profile = [URLQueryItem(name: "profile", value: "research")]
+        let status = try await gateway.http(.init(path: "/api/env", method: .get, query: profile))
+        #expect(status == .object(["local-ai": .string("static")]))
+        let hooks = try await gateway.http(.init(path: "/api/webhooks", method: .get))
+        #expect(hooks.object?["subscriptions"]?.array?.count == 3)
+        #expect(hooks.object?["subscriptions"]?.array?.last?.object?["secret_set"] == .boolean(true))
+        let data = try JSONEncoder().encode(hooks)
+        #expect(!String(decoding: data, as: UTF8.self).contains("hidden"))
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await gateway.http(.init(path: "/api/webhooks/issue/enabled", method: .put))
+        }
+        #expect(calls == ["agents.list", "models.authStatus", "config.get"])
+    }
+
+    private let key = "agent:main:bighelp:test"
+
+    private func attach(_ gateway: OpenClawGateway) throws -> OpenClawSession {
+        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000)]
+        let session = try gateway.remember(row, profile: "default")
+        session.attached = true
+        return session
+    }
+
+    @Test func globalEpochAndReplayMatchTheChatCatalog() async throws {
+        let gateway = try gateway()
+        let session = try attach(gateway)
+        let empty = try await gateway.rpc("session.events.since", ["session_id": .string("")])
+        #expect(empty.object?["count"] == .integer(0))
+        #expect(empty.object?["truncated"] == .boolean(false))
+        #expect(empty.object?["open_requests"] == .array([]))
+        func frame(_ state: String, _ text: String, _ seq: Int) -> JSON {
+            .object(["type": .string("event"), "event": .string("chat"), "seq": .integer(seq),
+                "payload": .object(["sessionKey": .string(key), "runId": .string("run"), "state": .string(state),
+                                    "message": .object(["content": .string(text)])])])
+        }
+        _ = try gateway.receive(frame("delta", "Good", 1))
+        _ = try gateway.receive(frame("delta", "Good morning", 2))
+        _ = try gateway.receive(frame("final", "Good morning", 3))
+        let replay = try await gateway.rpc("session.events.since", ["session_id": .string("a"), "last_seen": .integer(0)])
+        let events = try #require(replay.object?["events"]?.array)
+        #expect(replay.object?["count"]?.integer == events.count)
+        #expect(replay.object?["epoch"] == empty.object?["epoch"])
+        #expect(events.compactMap { $0.object?["type"]?.string } ==
+            ["message.start", "message.delta", "message.delta", "message.complete", "session.info"])
+        #expect(events[2].object?["payload"]?.object?["text"] == .string(" morning"))
+        #expect(events.last?.object?["payload"]?.object?["profile_name"] == .string("default"))
+        #expect(!session.running)
+        #expect(throws: DirectHermesError.disconnected(outcomeUnknown: true)) {
+            try gateway.receive(frame("delta", "gap", 5))
+        }
+        for _ in 1...520 { _ = session.event("message.start") }
+        #expect(session.replay([:], epoch: "socket").object?["truncated"] == .boolean(true))
+        #expect(session.events.count == 512)
+    }
+
+    @Test func attachmentAndStopBelongToTheSameTurn() async throws {
+        let submission = UUID()
+        var writes = [String]()
+        let gateway = try gateway { method, input in
+            writes.append(method)
+            #expect(input["sessionId"] == .string("a"))
+            if method == "chat.send" {
+                #expect(input["idempotencyKey"]?.string == submission.uuidString.lowercased())
+                #expect(input["expectedSessionId"] == .string("a"))
+                #expect(input["attachments"]?.array?.first?.object?["fileName"] == .string("test.txt"))
+                #expect(input["message"] == .string("Read"))
+                return .object(["status": .string("started"), "runId": .string("run")])
+            }
+            #expect(input["runId"] == .string("run"))
+            return .object(["aborted": .boolean(true)])
+        }
+        let session = try attach(gateway)
+        let file = try await OpenClawAttachment.$currentSubmission.withValue(submission) {
+            try await session.stage("file.attach", ["name": .string("test.txt"),
+                "data_url": .string("data:text/plain;base64,SGk=")])
+        }
+        let reference = try #require(file.object?["ref_text"]?.string)
+        _ = try await gateway.rpc("prompt.submit", ["session_id": .string("a"), "text": .string("Read" + reference),
+            "submission_id": .string(submission.uuidString.lowercased())])
+        #expect(session.staged.isEmpty)
+        _ = try await gateway.rpc("session.interrupt", ["session_id": .string("a")])
+        #expect(writes == ["chat.send", "chat.abort"])
+        await #expect(throws: (any Error).self) {
+            try await gateway.rpc("session.interrupt", ["session_id": .string("a"), "profile": .string("other")])
+        }
+        #expect(writes.count == 2)
+    }
+
+    @Test func aChangedSessionCannotReceiveAnotherChatsHistory() async throws {
+        let gateway = try gateway { method, input in
+            #expect(method == "chat.history")
+            #expect(input["sessionId"] == nil)
+            return .object(["sessionKey": input["sessionKey"] ?? .null, "sessionId": .string("replacement"),
+                            "messages": .array([])])
+        }
+        let session = try attach(gateway)
+        await #expect(throws: DirectHermesError.invalidResponse) { try await gateway.history(session) }
+        _ = try gateway.remember(["key": .string(key), "sessionId": .string("replacement")], profile: "default")
+        #expect(gateway.sessions["a"] == nil)
+    }
+
+    @Test func coreFileWritesRequireTheWorkspaceAndRevisionReadByTheEditor() async throws {
+        var writes = 0
+        let gateway = try gateway(scopes: ["operator.admin"]) { method, p in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "agents.files.get":
+                return .object(["agentId": .string("main"), "workspace": .string("/bot"),
+                    "file": .object(["name": .string("USER.md"), "content": .string("old"), "hash": .string("v1"),
+                                     "missing": .boolean(false)])])
+            case "agents.files.set":
+                writes += 1
+                #expect(p["expectedWorkspace"] == .string("/bot"))
+                #expect(p["expectedHash"] == .string("v1"))
+                return .object(["ok": .boolean(true), "agentId": .string("main"),
+                                "file": .object(["name": .string("USER.md"), "hash": .string("v2")])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let input: Object = ["profile": .string("default"), "kind": .string("user"),
+                             "text": .string("new"), "expectedSha256": .string("v1")]
+        _ = try await gateway.coreFiles("read", input)
+        _ = try await gateway.coreFiles("write", input)
+        await #expect(throws: WorkspaceClientError.conflict) { try await gateway.coreFiles("write", input) }
+        #expect(writes == 1)
+    }
+}
+
+extension OpenClawGatewayTests {
+    @Test func transcriptSearchRespectsVisibilityAndSessionReset() async throws {
+        let key = "agent:main:bighelp:one"
+        let gateway = try gateway { method, fields in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list":
+                func row(_ key: String, _ id: String) -> JSON {
+                    .object(["sessionId": .string(id), "key": .string(key),
+                             "kind": .string("direct"), "agentId": .string("main")])
+                }
+                return .object(["sessions": .array([row(key, "one"), row("agent:main:bighelp:bot-chat", "two"),
+                                                    row("agent:main:bighelp-room:abc", "three")])])
+            case "sessions.search":
+                #expect(fields["sessionKeys"] == .array([.string(key)]))
+                #expect(fields["query"] == .string("older"))
+                #expect(fields["limit"] == .integer(25))
+                return .object(["results": .array([
+                    .object(["sessionKey": .string(key), "sessionId": .string("old"), "snippet": .string("wrong")]),
+                    .object(["sessionKey": .string(key), "sessionId": .string("one"), "snippet": .string("older turn")])
+                ])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let response = try await gateway.http(.init(path: "/api/sessions/search", method: .get,
+                                                   query: [.init(name: "q", value: "older")]))
+        let rows = try #require(response.object?["results"]?.array)
+        #expect(rows.count == 1)
+        #expect(rows.first?.object?["snippet"] == .string("older turn"))
+    }
+
+    @Test func archivedBotChatIsNeverReused() async throws {
+        let base = "agent:main:bighelp:bot-chat"
+        var row: Object = ["key": .string(base), "sessionId": .string("old"),
+            "agentId": .string("main"), "kind": .string("direct")]
+        let client = try gateway { method, fields in
+            switch method {
+            case "agents.list": return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.list": return .object(["sessions": .array([.object(row)])])
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "sessions.patch":
+                #expect(fields["expectedSessionId"] == .string("old"))
+                row["archived"] = fields["archived"]
+                row["category"] = fields["category"]
+                return .object(["ok": .boolean(true)])
+            case "sessions.create":
+                #expect(fields["key"] == .string(base + "-1"))
+                return .object(["ok": .boolean(true), "key": .string(base + "-1"),
+                    "sessionId": .string("new"), "entry": .object(["sessionId": .string("new")])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let input: Object = ["profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)]
+        let existing = try await client.rpc("session.create", input)
+        #expect(existing.object?["session_id"] == .string("old"))
+        _ = try await client.rpc("session.archive", ["session_id": .string("old"), "archived": .boolean(true)])
+        #expect(row["category"] == .string("bighelp-retired"))
+        let fresh = try await client.rpc("session.create", input)
+        #expect(fresh.object?["session_id"] == .string("new"))
+        #expect(client.workspace.canonicalSessions["default"] == "new")
+        #expect(client.sessions["old"]?.canonical == false)
+    }
+
+    @Test func slashCatalogUsesTextAliasesAndOmitsNativeOnlyCommands() async throws {
+        let client = try gateway { method, _ in
+            #expect(method == "commands.list")
+            return .object(["commands": .array([
+                .object(["name": .string("help"), "textAliases": .array([.string("/help"), .string("/h"), .string("/H")])]),
+                .object(["name": .string("internal"), "scope": .string("native")])])])
+        }
+        let catalog = try await client.rpc("commands.catalog", [:])
+        #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h"])
+    }
+}
+
+extension OpenClawGatewayTests {
+    @Test func talkUsesWriteGrantAndBindsTranscriptEventsToOneCall() async throws {
+        let unpaired = try gateway(scopes: ["operator.read"])
+        #expect(!unpaired.supportsTalk)
+        let key = "agent:main:bighelp:bot-chat"
+        let row: Object = ["key": .string(key), "sessionId": .string("stored"), "agentId": .string("main")]
+        var closed = 0
+        var offered = 0
+        let client = try gateway(scopes: ["operator.read", "operator.write"]) { method, params in
+            switch method {
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "talk.client.create":
+                #expect(params["model"] == .string("gpt-live-1.1-codex"))
+                #expect(params["sessionKey"] == .string(key))
+                #expect(params["capabilities"]?.array?.contains(.string("gateway-control-v1")) == true)
+                return .object(["clientControl": .object(["owner": .string("gateway")]),
+                    "transport": .string("webrtc"), "provider": .string("openai"), "model": params["model"] ?? .null,
+                    "voiceSessionId": .string("remote"), "clientSecret": .string("single-use-fixture"),
+                    "offerUrl": .string(closed > 0 ? "https://elsewhere.invalid/" : "/plugins/openai/realtime/calls")])
+            case "talk.client.close":
+                #expect(params["voiceSessionId"] == .string("remote"))
+                closed += 1
+                return .object(["ok": .boolean(true)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        client.exchangeTalkOffer = { ticket, offer in
+            offered += 1
+            #expect(ticket == "single-use-fixture")
+            #expect(offer == "audio")
+            return "answer"
+        }
+        let session = try client.remember(row, profile: "default")
+        session.attached = true
+        let fields: Object = ["agentId": .string("default"), "sessionId": .string("stored"),
+                              "voiceId": .string("local"), "voice": .string("cove"),
+                              "provider": .string("codex_subscription"), "sdp": .string("audio"), "after": .integer(0)]
+        let response = try await client.talk("native.voice.offer", fields)
+        #expect(response["sdp"] == .string("answer"))
+        #expect(response["clientSecret"] == nil)
+        for id in ["another", "remote"] {
+            let caption: JSON = .object(["type": .string("output.text.done"), "payload": .object(["text": .string(id)])])
+            _ = try client.receive(.object(["type": .string("event"), "event": .string("talk.event"),
+                "payload": .object(["voiceSessionId": .string(id), "talkEvent": caption])]))
+        }
+        let page = try await client.talk("native.voice.poll", fields)
+        #expect(page["next"] == .integer(1))
+        #expect(page["events"]?.array?.first?.object?["event"]?.object?["text"] == .string("remote"))
+        _ = try await client.talk("native.voice.close", fields)
+        #expect(closed == 1)
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            try await client.talk("native.voice.offer", fields)
+        }
+        #expect(offered == 1)
+        #expect(closed == 2)
+        #expect(client.talks.isEmpty)
+    }
+}

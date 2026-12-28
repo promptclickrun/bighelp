@@ -27,6 +27,13 @@ enum HostRenameError: LocalizedError {
     var errorDescription: String? { "Use a name up to 60 characters." }
 }
 
+enum BighelpHostSoftware: String, Codable, CaseIterable, Identifiable, Sendable {
+    case hermes = "Hermes"
+    case openClaw = "OpenClaw"
+
+    var id: String { rawValue }
+}
+
 struct BighelpConfiguredHost: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let accountScope: String
@@ -40,6 +47,10 @@ struct BighelpConfiguredHost: Codable, Equatable, Identifiable, Sendable {
     var notificationState: HostNotificationState = .notConfigured
     var pluginIntent: HostPluginIntent?
     var notificationBinding: BighelpHostNotificationBinding? = nil
+    /// Older registrations are all Hermes. Keep that metadata unchanged.
+    var software: BighelpHostSoftware? = nil
+    var isOpenClaw: Bool { software == .openClaw }
+    var softwareName: String { (software ?? .hermes).rawValue }
 
     var isIndependent: Bool { connectionMode == .independent }
     var notificationScope: String { notificationBinding?.scope ?? accountScope }
@@ -138,6 +149,10 @@ final class BighelpHostRegistry {
         self.independentRoot = independentRoot ?? root.deletingLastPathComponent()
             .appending(path: root.lastPathComponent + "-independent", directoryHint: .isDirectory)
         self.defaults = defaults
+    }
+
+    func switcherName(_ host: BighelpConfiguredHost) -> String {
+        hosts.contains(where: { $0.isOpenClaw != host.isOpenClaw }) ? "\(host.name) · \(host.softwareName)" : host.name
     }
 
     var selectedHost: BighelpConfiguredHost? { hosts.first { $0.id == selectedHostID } }
@@ -311,7 +326,9 @@ final class BighelpHostRegistry {
         }
         try persist(hosts: hosts, selected: host.id)
         generation = UUID()
-        if selectedWorkspace !== workspace { selectedWorkspace?.suspendForPresentationExit() }
+        if selectedWorkspace !== workspace, !keepsOtherHostsConnected, !isConnectionHeld(selectedHostID) {
+            selectedWorkspace?.suspendForPresentationExit()
+        }
         selectedHostID = host.id; selectedWorkspace = workspace; onboardingHostID = host.id
         return hosts.first(where: { $0.id == host.id }) ?? host
     }
@@ -343,7 +360,10 @@ final class BighelpHostRegistry {
                 throw DirectHermesError.authenticationRequired
             }
         }
-        guard !hosts.contains(where: { DirectHermesIdentity.matches($0.principalIdentity, connection.identity) }) else {
+        guard !hosts.contains(where: {
+            DirectHermesIdentity.matches($0.principalIdentity, connection.identity) ||
+                (connection.isOpenClaw && $0.isOpenClaw && $0.endpoint.identity == connection.endpoint.identity)
+        }) else {
             throw HostSetupError.alreadyConfigured
         }
         let label = name.isEmpty ? connection.endpoint.host : name
@@ -353,7 +373,8 @@ final class BighelpHostRegistry {
         }
         let host = BighelpConfiguredHost(id: id, accountScope: scope, accountID: accountID, endpoint: connection.endpoint,
             principalIdentity: connection.identity, name: label,
-            connectionMode: connectionMode == .independent ? .independent : nil)
+            connectionMode: connectionMode == .independent ? .independent : nil,
+            software: connection.isOpenClaw ? .openClaw : nil)
         // Persist before publishing; a failed write retains a retryable pending owner.
         guard let vault = vaults[id] else { throw DirectHermesError.secureStorageChanged }
         try vault.bindIdentity(connection.identity)
@@ -369,7 +390,9 @@ final class BighelpHostRegistry {
             throw error
         }
         generation = UUID()
-        selectedWorkspace?.suspendForPresentationExit()
+        if !keepsOtherHostsConnected, !isConnectionHeld(selectedHostID) {
+            selectedWorkspace?.suspendForPresentationExit()
+        }
         hosts.append(host); pendingIDs.remove(id)
         onboardingHostID = id
         selectedHostID = id; selectedWorkspace = workspace
@@ -500,6 +523,17 @@ final class BighelpHostRegistry {
     func workspace(for host: BighelpConfiguredHost) -> DirectHermesWorkspaceStore {
         precondition(host.accountScope == accountScope)
         return workspaces[host.id] ?? makeWorkspace(id: host.id)
+    }
+
+    /// Retry Keychain access after unlocking. A cached workspace can have
+    /// been constructed while credentials were unavailable.
+    func openClawPairing(for host: BighelpConfiguredHost) throws -> (key: Data, admin: Bool) {
+        guard host.isOpenClaw, accountScope == host.accountScope,
+              hosts.contains(where: { $0.id == host.id && $0.isOpenClaw && $0.principalIdentity == host.principalIdentity }),
+              let saved = try credentialVault(for: host).load(), host.owns(saved), saved.endpoint == host.endpoint,
+              let key = saved.openClawDeviceKey else { throw DirectHermesError.savedConnectionInvalid }
+        try saved.validate()
+        return (key, saved.openClawAdmin == true)
     }
 
     func credentialVault(for host: BighelpConfiguredHost) -> any DirectHermesCredentialVault {

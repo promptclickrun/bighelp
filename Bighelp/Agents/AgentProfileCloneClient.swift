@@ -5,11 +5,26 @@ struct AgentProfileClonePlan: Equatable, Sendable {
     let owner: WorkspaceOwner
     let sourceProfileID: String
     let destinationProfileID: String
-    let includesCredentials: Bool
+    var includesCredentials: Bool
     let includesMemory: Bool
-    let includesHistory: Bool
-    let includesSkills: Bool
+    var includesHistory: Bool
+    var includesSkills: Bool
     var includesAvatar = false
+    var offersPolicy = false
+    var offersPrivateCopy = false
+    var offersHistory = false
+    var includesPolicy = false
+
+    func allows(_ reviewed: Self) -> Bool {
+        var permitted = self
+        if offersPrivateCopy {
+            permitted.includesCredentials = reviewed.includesCredentials
+            permitted.includesSkills = reviewed.includesSkills
+        }
+        if offersHistory { permitted.includesHistory = reviewed.includesHistory }
+        if offersPolicy { permitted.includesPolicy = reviewed.includesPolicy }
+        return permitted == reviewed
+    }
 }
 
 struct AgentProfileMutationReceipt: Equatable, Sendable {

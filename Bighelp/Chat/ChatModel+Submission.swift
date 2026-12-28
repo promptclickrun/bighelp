@@ -660,7 +660,8 @@ extension ChatModel {
                 rollbackMidSessionHuman(human, message: message, attachments: attachments, restoresDraft: restoresDraft)
                 if let workspaceError = error as? DirectHermesWorkspaceError,
                    case .midSessionRejected = workspaceError {
-                    failureMessage = "Hermes could not steer this turn. Your message is still available to edit or queue."
+                    let host = native?.usesOpenClaw == true ? "OpenClaw" : "Hermes"
+                    failureMessage = "\(host) could not steer this turn. Your message is still available to edit or queue."
                 } else if native != nil {
                     failureMessage = DirectHermesConversationClient.safeMessage(error)
                 } else {

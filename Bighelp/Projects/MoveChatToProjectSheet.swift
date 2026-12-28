@@ -25,6 +25,7 @@ struct MoveChatToProjectSheet: View {
 
     private struct MoveRequest: Equatable {
         let projectID: String
+        var checkout: OpenClawMoveCheckout? = nil
         let attempt = UUID()
     }
 
@@ -33,6 +34,9 @@ struct MoveChatToProjectSheet: View {
     @State private var loadFailed = false
     @State private var loadAttempt = 0
     @State private var request: MoveRequest?
+    @State private var destinations: [String: [OpenClawMoveCheckout]]?
+    @State private var destination: HermesWorkspaceSummary?
+
     @State private var moveError: String?
 
     var body: some View {
@@ -49,6 +53,19 @@ struct MoveChatToProjectSheet: View {
                     }
                 }
         }
+        .confirmationDialog("Move into a new worktree?",
+            isPresented: Binding(get: { destination != nil }, set: { if !$0 { destination = nil } }),
+            titleVisibility: .visible, presenting: destination) { project in
+            Button("Use project defaults") { request = MoveRequest(projectID: project.id) }
+            ForEach(destinations?[project.id] ?? []) { checkout in
+                Button("\(checkout.path) · \(checkout.commit.prefix(8)) · \(checkout.unsavedFiles) unsaved") {
+                    request = MoveRequest(projectID: project.id, checkout: checkout)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { project in
+            Text("Move this chat to \(project.name). Choose a checkout to bring its commit and unsaved files into the new worktree.")
+        }
         .task(id: loadAttempt) { await load() }
         .task(id: request) {
             guard let request else { return }
@@ -62,9 +79,10 @@ struct MoveChatToProjectSheet: View {
     private var content: some View {
         if let projects, projects.isEmpty {
             ContentUnavailableView {
-                Label("No projects yet", systemImage: "folder")
+                Label(destinations == nil ? "No projects yet" : "No available destinations", systemImage: "folder")
             } description: {
-                Text("Make a project on the Projects screen, then move this chat into it.")
+                Text(destinations == nil ? "Make a project on the Projects screen, then move this chat into it."
+                     : "OpenClaw only moves idle, eligible conversations into projects offered by this computer.")
             }
         } else if let projects {
             List {
@@ -118,7 +136,9 @@ struct MoveChatToProjectSheet: View {
         let isCurrent = project.id == currentProjectID
         let isMoving = request?.projectID == project.id
         return Button {
-            if isCurrent { dismiss() } else { request = MoveRequest(projectID: project.id) }
+            if isCurrent { dismiss() }
+            else if destinations != nil { destination = project }
+            else { request = MoveRequest(projectID: project.id) }
         } label: {
             HStack(spacing: BighelpTokens.space12) {
                 Image(systemName: "folder")
@@ -153,7 +173,11 @@ struct MoveChatToProjectSheet: View {
     private func load() async {
         loadFailed = false
         do {
-            projects = try await move.store.projects(agentID: agentID)
+            let catalog = try await move.store.projects(agentID: agentID)
+            let options = try await move.store.moveDestinations(sessionID: sessionID, agentID: agentID)
+            try Task.checkCancellation()
+            destinations = options
+            projects = catalog.filter { options == nil || options?[$0.id] != nil }
         } catch is CancellationError {
         } catch {
             loadFailed = projects == nil
@@ -163,7 +187,7 @@ struct MoveChatToProjectSheet: View {
     private func perform(_ request: MoveRequest) async {
         moveError = nil
         do {
-            let project = try await move.store.moveSession(sessionID, agentID: agentID, to: request.projectID)
+            let project = try await move.store.moveSession(sessionID, agentID: agentID, to: request.projectID, checkout: request.checkout)
             move.onMoved(project, sessionID)
             dismiss()
         } catch is CancellationError {

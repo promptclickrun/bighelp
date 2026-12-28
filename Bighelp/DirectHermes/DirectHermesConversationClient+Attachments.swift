@@ -91,11 +91,13 @@ extension DirectHermesConversationClient {
                 didStartStaging = true
                 switch value {
                 case .attachment(let attachment):
-                    let receipt = try await uploader.upload(
-                        attachment,
-                        runtimeID: target.runtimeID,
-                        owner: target.owner
-                    )
+                    let receipt = try await OpenClawAttachment.$currentSubmission.withValue(entry.id) {
+                        try await uploader.upload(
+                            attachment,
+                            runtimeID: target.runtimeID,
+                            owner: target.owner
+                        )
+                    }
                     if let reference = receipt.referenceText { references.append(reference) }
                     _ = try replaceSubmission(
                         entry,
@@ -111,7 +113,9 @@ extension DirectHermesConversationClient {
                         method: "file.attach"
                     )
                 case .pdfPages(let selection):
-                    let receipt = try await uploader.attachPDFPages(selection)
+                    let receipt = try await OpenClawAttachment.$currentSubmission.withValue(entry.id) {
+                        try await uploader.attachPDFPages(selection)
+                    }
                     guard receipt.target == target else { throw DirectHermesError.invalidResponse }
                     pdfReceipts.append(receipt)
                     _ = try replaceSubmission(
@@ -234,7 +238,9 @@ extension DirectHermesConversationClient {
                 try Task.checkCancellation()
                 guard connected, owner == generation else { throw DirectHermesError.notConnected }
                 didStartUpload = true
-                let receipt = try await uploader.upload(attachment, runtimeID: runtimeID, owner: owner)
+                let receipt = try await OpenClawAttachment.$currentSubmission.withValue(entry.id) {
+                    try await uploader.upload(attachment, runtimeID: runtimeID, owner: owner)
+                }
                 guard connected, owner == generation else { throw DirectHermesError.disconnected(outcomeUnknown: true) }
                 if let reference = receipt.referenceText { references.append(reference) }
                 _ = try replaceSubmission(

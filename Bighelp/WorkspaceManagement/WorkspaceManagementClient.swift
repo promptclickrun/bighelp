@@ -51,6 +51,7 @@ final class NativeWorkspaceManagementClient: WorkspaceManagementClient {
         self.isCurrent = isCurrent
     }
 
+    var usesOpenClaw: Bool { (performer as? DirectHermesWorkspaceClient)?.usesOpenClaw == true }
     private var profile: [String: BighelpJSONValue] { ["profile": .string(profileID)] }
 
     var editableDestinations: Set<WorkspaceDestination> {
@@ -70,7 +71,11 @@ final class NativeWorkspaceManagementClient: WorkspaceManagementClient {
         try Task.checkCancellation()
         guard isCurrent(), performer.owner == owner else { throw WorkspaceManagementError.staleOwner }
         guard !profileID.isEmpty, profileID.utf8.count <= 128 else { throw WorkspaceManagementError.invalidInput }
-        let result = try await performer.perform(operation, payload: payload, owner: owner)
+        var scoped = payload
+        if usesOpenClaw, [.memoryGet, .filesList, .filesRead].contains(operation) {
+            scoped["profile"] = .string(profileID)
+        }
+        let result = try await performer.perform(operation, payload: scoped, owner: owner)
         try Task.checkCancellation()
         guard isCurrent(), performer.owner == owner else { throw WorkspaceManagementError.staleOwner }
         guard try JSONEncoder().encode(result).count <= 2_097_152 else {
@@ -101,14 +106,23 @@ final class NativeWorkspaceManagementClient: WorkspaceManagementClient {
                 await perform(.usageSummary, profile.merging(["days": .integer(30)]) { _, new in new })
             ))
         case .memory:
-            return try .inventory(WorkspaceInventoryDecoder.memory(await perform(.memoryGet, [:])))
+            return try .inventory(WorkspaceInventoryDecoder.memory(await perform(.memoryGet, [:]), openClaw: usesOpenClaw))
         case .webhooks:
             let payload = try await perform(.webhooksList, [:])
             return try .webhooks(WorkspaceInventoryDecoder.webhooks(payload), platformEnabled: WorkspaceInventoryDecoder.bool(payload, "enabled"))
         case .keys:
-            return try .credentials(WorkspaceInventoryDecoder.keys(await perform(.keysList, profile)))
+            let result = try await perform(.keysList, profile)
+            if usesOpenClaw {
+                let items: [WorkspaceInventoryItem] = try result.keys.sorted().map { provider in
+                    let status = try WorkspaceManagementDecoder.text(result[provider], maximum: 32)
+                    return .init(id: provider, title: provider, summary: "Manage sign-in on the OpenClaw Gateway.",
+                                 status: status, details: [])
+                }
+                return .inventory(items)
+            }
+            return try .credentials(WorkspaceInventoryDecoder.keys(result))
         case .system:
-            return try .inventory(WorkspaceInventoryDecoder.system(await perform(.systemStatus, [:])))
+            return try .inventory(WorkspaceInventoryDecoder.system(await perform(.systemStatus, [:]), openClaw: usesOpenClaw))
         case .logs:
             let payload = try await perform(.logsList, ["file": .string("agent"), "lines": .integer(100)])
             guard payload["file"]?.string == "agent" else { throw WorkspaceManagementError.invalidResponse }

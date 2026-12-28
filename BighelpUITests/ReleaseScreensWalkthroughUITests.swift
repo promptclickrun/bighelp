@@ -25,7 +25,7 @@ final class ReleaseScreensWalkthroughUITests: BighelpUITestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 20))
         start.tap()
         agreeToAIDataIfAsked(app)
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText(parts[0])

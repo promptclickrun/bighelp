@@ -62,15 +62,16 @@ enum WorkspaceInventoryDecoder {
         try D.unique(D.rows(payload["servers"]).map {
             let row = try D.object($0)
             let enabled = try bool(row, "enabled")
-            let environment = try D.rows(row["env"]).map { try D.text($0, maximum: 128) }
+            let openClaw = payload["source"] == .string("openclaw")
+            let environment = try openClaw ? nil : D.rows(row["env"]).map { try D.text($0, maximum: 128) }
             return try .init(
                 id: D.text(row["name"], maximum: 200),
                 title: D.text(row["name"], maximum: 200),
-                summary: "Connection managed by Hermes",
+                summary: openClaw ? "Connection managed by OpenClaw" : "Connection managed by Hermes",
                 status: enabled ? "Enabled in configuration" : "Disabled",
                 details: [
                     .init(label: "Transport", value: D.text(row["transport"], maximum: 32)),
-                    .init(label: "Environment variables", value: environment.count.formatted()),
+                    .init(label: "Environment variables", value: environment?.count.formatted() ?? "Not reported"),
                     .init(label: "Runtime connection", value: "Not checked by this inventory")
                 ]
             )
@@ -94,12 +95,13 @@ enum WorkspaceInventoryDecoder {
         })
     }
 
-    static func memory(_ payload: Object) throws -> [WorkspaceInventoryItem] {
+    static func memory(_ payload: Object, openClaw: Bool = false) throws -> [WorkspaceInventoryItem] {
         let active = try D.text(payload["active"], maximum: 128, empty: true)
         guard let files = payload["builtin_files"]?.object else { throw WorkspaceManagementError.invalidResponse }
         var result = [WorkspaceInventoryItem(
             id: "builtin", title: "Built-in memory",
-            summary: "Memory contents stay on Hermes. This API reports storage, not editable documents.",
+            summary: openClaw ? "Storage used by this agent’s memory and user files." :
+                "Memory contents stay on Hermes. This API reports storage, not editable documents.",
             status: active.isEmpty || active == "built-in" ? "Selected" : nil,
             details: [
                 .init(label: "Memory bytes", value: try countText(files["memory"])),
@@ -185,9 +187,9 @@ enum WorkspaceInventoryDecoder {
         })
     }
 
-    static func system(_ payload: Object) throws -> [WorkspaceInventoryItem] {
+    static func system(_ payload: Object, openClaw: Bool = false) throws -> [WorkspaceInventoryItem] {
         let fields = [
-            ("Hermes", "hermes_version"), ("Operating system", "os"),
+            (openClaw ? "Gateway" : "Hermes", "hermes_version"), ("Operating system", "os"),
             ("OS release", "os_release"), ("Architecture", "arch"), ("Python", "python_version")
         ]
         let details = try fields.map { label, key in

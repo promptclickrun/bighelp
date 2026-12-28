@@ -119,8 +119,13 @@ struct WorkspaceModelsSection: View {
                 Button("Edit agent runtime defaults", action: onOpenProfiles)
                     .frame(minHeight: BighelpTokens.hitTarget)
             }
-            Text("Individual sessions can use a different model. Provider requests and credentials remain managed by Hermes.")
-                .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+            if store.usesOpenClaw {
+                Text("Choose a model in each chat. Manage provider sign-in on the OpenClaw Gateway.")
+                    .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+            } else {
+                Text("Individual sessions can use a different model. Provider requests and credentials remain managed by Hermes.")
+                    .font(.bighelp(.footnote)).foregroundStyle(.secondary)
+            }
         }
         ForEach(catalog.providers) { provider in
             let models = provider.models.filter { store.matches($0, provider.name) }
@@ -216,7 +221,11 @@ struct WorkspaceFilesSection: View {
                     .disabled(store.isLoading)
             }
         } header: { Text("Folder") } footer: {
-            Text("Read-only browsing within the root confirmed by Hermes. Search filters loaded directory pages. Text previews are limited to 256 KB. No arbitrary path entry, file deletion or host terminal is exposed.")
+            if store.usesOpenClaw {
+                Text("Browse this agent’s workspace. Text previews are limited to 256 KB.")
+            } else {
+                Text("Read-only browsing within the root confirmed by Hermes. Search filters loaded directory pages. Text previews are limited to 256 KB. No arbitrary path entry, file deletion or host terminal is exposed.")
+            }
         }
     }
 }

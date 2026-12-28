@@ -9,10 +9,27 @@ protocol HostPluginManagementServing: AnyObject {
     var isConnected: Bool { get }
     var savedConnection: DirectHermesSavedConnection? { get }
     func reconnect() async
+    func openClawPluginFeatures(for host: BighelpConfiguredHost, generation: UUID) async throws -> Set<String>
     func managePlugins(_ params: [String: BighelpJSONValue]) async throws -> BighelpJSONValue
 }
 
-extension DirectHermesWorkspaceStore: HostPluginManagementServing {}
+extension DirectHermesWorkspaceStore: HostPluginManagementServing {
+    func openClawPluginFeatures(for host: BighelpConfiguredHost, generation: UUID) async throws -> Set<String> {
+        let connection = try verifiedConnection(for: host, generation: generation)
+        guard host.isOpenClaw, connection.saved.isOpenClaw else { throw DirectHermesError.identityChanged }
+        let owner = connection.owner
+        let plugin = DirectHermesNativePluginClient(http: connection.client, owner: owner) { [weak self] in
+            guard let self, self.isConnected, self.connectionGeneration == owner.connectionGeneration,
+                  self.savedConnection == connection.saved else { return nil }
+            return owner
+        }
+        do {
+            return try await plugin.loadContext(force: true).features
+        } catch WorkspaceClientError.unavailable(.pluginRequired) {
+            return []
+        }
+    }
+}
 
 @MainActor
 protocol HostNotificationSetupServing {
@@ -431,8 +448,15 @@ final class HostNotificationSetupModel {
     /// A push service failure: setup shows it as an error, not a warning.
     var providerFailure: BighelpManagedNotificationSetupError? { failure?.provider }
 
+    private var isOpenClaw: Bool {
+        registry.hosts.first(where: { $0.id == hostID })?.isOpenClaw == true
+    }
+
     var message: String {
         if let failure { return failure.message }
+        if isOpenClaw && (state == .prerequisitesRequired || (!enrollNotifications && state == .notConfigured)) {
+            return "Enable the Bighelp plugin on your OpenClaw Gateway, then check again."
+        }
         guard !enrollNotifications else { return state.message }
         return switch state {
         case .notConfigured:
@@ -458,6 +482,7 @@ final class HostNotificationSetupModel {
 
     var actionTitle: String? {
         guard !isWorking, offersRetry else { return nil }
+        if isOpenClaw && !enrollNotifications { return state == .installed ? nil : String(localized: "Check Again") }
         return switch state {
         case .enabled:
             nil
@@ -494,6 +519,19 @@ final class HostNotificationSetupModel {
         }
     }
 
+    // Only the authenticated companion can advertise enrollment. An installed
+    // package in the Gateway catalog can be disabled or still starting up.
+    private func openClawReady(host: BighelpConfiguredHost, connection: DirectHermesSavedConnection,
+                               generation: UUID) async throws -> Bool {
+        guard host.isOpenClaw, connection.isOpenClaw else { throw DirectHermesError.identityChanged }
+        let features = try await management.openClawPluginFeatures(for: host, generation: generation)
+        guard management.isConnected, management.savedConnection == connection else {
+            throw DirectHermesError.secureStorageChanged
+        }
+        return features.contains("bighelp-openclaw-notifications-v1")
+            || (!enrollNotifications && features.contains("bighelp-openclaw-cards-v1"))
+    }
+
     /// Opening a plugin page is a read, not consent to install or enroll.
     func refreshInstalledState() async {
         guard !enrollNotifications, !isWorking,
@@ -518,6 +556,12 @@ final class HostNotificationSetupModel {
             guard owns() else { return }
             guard management.isConnected, let saved = management.savedConnection else { throw DirectHermesError.notConnected }
             guard host.owns(saved) else { throw DirectHermesError.identityChanged }
+            if host.isOpenClaw || saved.isOpenClaw {
+                let ready = try await openClawReady(host: host, connection: saved, generation: generation)
+                guard owns() else { return }
+                state = ready ? .installed : .notConfigured
+                return
+            }
             let rows = try HostInstalledPlugin.decodeList(
                 await management.managePlugins(["action": .string("list")])
             )
@@ -625,6 +669,20 @@ final class HostNotificationSetupModel {
                 throw DirectHermesError.identityChanged
             }
             state = .checking
+            if host.isOpenClaw || saved.isOpenClaw {
+                let ready = try await openClawReady(host: host, connection: saved, generation: owner)
+                guard owns() else { return }
+                guard ready else {
+                    try finish(enrollNotifications ? .prerequisitesRequired : .notConfigured, host: &host)
+                    return
+                }
+                try finish(.installed, host: &host)
+                step = .startingSetup
+                try await enrollInstalled(host: &host, connection: saved, isCurrent: {
+                    owns() && workspace.isConnected && workspace.savedConnection == saved
+                })
+                return
+            }
             var rows = try HostInstalledPlugin.decodeList(await workspace.managePlugins(["action": .string("list")]))
             guard owns() else { return }
             var matches = rows.filter { $0.name == "loopdy" }
@@ -841,7 +899,7 @@ final class HostNotificationSetupModel {
 
     /// Shows the newest release before someone confirms an install.
     func loadRelease() async {
-        guard pin == nil else { return }
+        guard !isOpenClaw, pin == nil else { return }
         if let latest = try? await releases.latest(refresh: false) {
             release = latest
             pin = latest.pin

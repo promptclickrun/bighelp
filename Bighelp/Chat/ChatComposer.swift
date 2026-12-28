@@ -971,6 +971,7 @@ private struct ComposerPrimaryAction: View, Equatable {
             defaultMidSessionBehavior: model.isMidSessionTurnLive ? model.defaultMidSessionBehavior : nil,
             onMidSessionSend: onMidSessionSend,
             allowedMidSessionBehaviors: model.allowedMidSessionBehaviors,
+            openClawSteering: model.nativeConversationClient?.usesOpenClaw == true,
             unavailableReason: model.sendUnavailableReason,
             keyboardSendOptionsRequest: keyboardSendOptionsRequest,
             onKeyboardSendOptionsClosed: onKeyboardSendOptionsClosed

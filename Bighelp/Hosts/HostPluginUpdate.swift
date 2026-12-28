@@ -239,10 +239,12 @@ final class HostPluginUpdateModel {
     }
 
     private func currentConnection() -> Connection? {
-        guard let registry, let host = registry.hosts.first(where: { $0.id == hostID }) else { return nil }
+        guard let registry, let host = registry.hosts.first(where: { $0.id == hostID }),
+              !host.isOpenClaw else { return nil }
         let workspace = registry.workspace(for: host)
         let generation = registry.generation
-        guard let verified = try? workspace.verifiedConnection(for: host, generation: generation) else { return nil }
+        guard let verified = try? workspace.verifiedConnection(for: host, generation: generation),
+              !verified.saved.isOpenClaw else { return nil }
         let direct = verified.client, owner = verified.owner
         let connectionGeneration = owner.connectionGeneration
         let plugin = DirectHermesNativePluginClient(http: direct, owner: owner, currentOwner: { [weak registry] in
@@ -253,6 +255,12 @@ final class HostPluginUpdateModel {
     }
 
     private func refresh(askGitHub: Bool = false) async {
+        // The OpenClaw extension is installed and updated on the Gateway.
+        // Its companion version must never trigger a Hermes install or restart.
+        if registry?.hosts.first(where: { $0.id == hostID })?.isOpenClaw == true {
+            state = .idle
+            return
+        }
         // After a restart on the computer the old connection is gone; try once more.
         if currentConnection() == nil, let registry, let host = registry.hosts.first(where: { $0.id == hostID }) {
             let workspace = registry.workspace(for: host)

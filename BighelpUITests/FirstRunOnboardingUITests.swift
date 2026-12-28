@@ -20,7 +20,7 @@ final class FirstRunOnboardingUITests: BighelpUITestCase {
         XCTAssertTrue(agree.waitForExistence(timeout: 5))
         capture("AI data agreement")
         agree.tap()
-        XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hermesHostAddress(in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["onboarding.back"].isHittable)
         app.textFields["host-setup.address"].tap()
         app.textFields["host-setup.address"].typeText("localhost")
@@ -32,8 +32,50 @@ final class FirstRunOnboardingUITests: BighelpUITestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         next.tap()
         XCTAssertFalse(agree.waitForExistence(timeout: 2), "Agreed once: never asked again.")
-        XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hermesHostAddress(in: app).waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["host-setup.address"].value as? String, "localhost")
+    }
+
+    func testFirstRunCanSwitchFromOpenClawToHermesBeforeConnecting() {
+        let app = launchFresh()
+        let start = app.buttons["onboarding.get-started"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        start.tap()
+        agreeToAIDataIfAsked(app)
+        verifySoftwareSelection(in: app)
+    }
+
+    func testAddComputerCanSwitchFromOpenClawToHermesBeforeConnecting() {
+        let app = makeApp()
+        app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays"]
+        app.launch()
+        openSettings(in: app)
+        settingsRow("settings.add-computer", in: app).tap()
+        verifySoftwareSelection(in: app)
+    }
+
+    private func verifySoftwareSelection(in app: XCUIApplication) {
+        let openClaw = app.buttons["host-setup.openclaw"]
+        let hermes = app.buttons["host-setup.hermes"]
+        let address = app.textFields["host-setup.address"]
+        XCTAssertTrue(openClaw.waitForExistence(timeout: 10))
+        XCTAssertTrue(hermes.exists)
+        XCTAssertFalse(address.exists)
+        openClaw.tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        let detail = app.staticTexts["host-setup.detail"]
+        XCTAssertTrue(detail.label.contains("OpenClaw"))
+        let change = app.buttons["host-setup.change-software"]
+        XCTAssertTrue(change.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["host-setup.back"].exists)
+        change.tap()
+        XCTAssertTrue(hermes.waitForExistence(timeout: 5))
+        XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+        hermes.tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertTrue(detail.label.contains("Hermes"))
+        XCTAssertTrue(change.exists)
+        XCTAssertFalse(app.buttons["host-setup.back"].exists)
     }
 
     func testLandscapeFlowKeepsContinueAndHostControlsReachable() {
@@ -52,7 +94,7 @@ final class FirstRunOnboardingUITests: BighelpUITestCase {
         capture("Appearance landscape")
         next.tap()
         agreeToAIDataIfAsked(app)
-        XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hermesHostAddress(in: app).waitForExistence(timeout: 5))
         capture("Connection landscape")
     }
 
@@ -88,7 +130,7 @@ final class FirstRunOnboardingUITests: BighelpUITestCase {
         XCTAssertTrue(agree.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["onboarding.ai-consent.privacy"].exists, "It links the privacy policy.")
         agree.tap()
-        XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hermesHostAddress(in: app).waitForExistence(timeout: 5))
         relaunch(app)
         let back = app.buttons["onboarding.back"]
         XCTAssertTrue(back.waitForExistence(timeout: 15))
@@ -96,7 +138,7 @@ final class FirstRunOnboardingUITests: BighelpUITestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()
         XCTAssertFalse(agree.waitForExistence(timeout: 2), "Never asked again.")
-        XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hermesHostAddress(in: app).waitForExistence(timeout: 5))
     }
 
     func testConfiguredWorkspaceSkipsFirstRun() {

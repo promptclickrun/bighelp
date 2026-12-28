@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 struct HermesLogsDestinationView: View {
     @State private var store: HermesLogsStore
+    private let gateway: OpenClawAdministration?
 
     init(
         hostName: String,
@@ -11,6 +12,7 @@ struct HermesLogsDestinationView: View {
         workspace: any WorkspaceOperationPerforming,
         currentOwner: @escaping @MainActor () -> WorkspaceOwner?
     ) {
+        gateway = (http as? DirectHermesClient)?.gatewayAdministration(profile: "default") { currentOwner() == owner }
         let client = DirectHermesLogsClient(
             http: http,
             workspace: workspace,
@@ -21,7 +23,11 @@ struct HermesLogsDestinationView: View {
     }
 
     var body: some View {
-        HermesLogsView(store: store)
+        if let gateway {
+            OpenClawLogsView(service: gateway, host: store.hostName).id(gateway.gateway.connectID)
+        } else {
+            HermesLogsView(store: store)
+        }
     }
 }
 

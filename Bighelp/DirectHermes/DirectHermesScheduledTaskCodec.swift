@@ -25,13 +25,14 @@ enum DirectHermesScheduledTaskCodec {
         let skills = try row["skills"].map { try D.rows($0, maximum: 100) } ?? []
         if let noAgent = row["no_agent"], noAgent.boolean == nil { throw WorkspaceClientError.invalidResponse }
         let execution = hostExecution(script: script, skills: skills, noAgent: row["no_agent"]?.boolean == true)
-        return try ScheduledTask(
+        let openClawZone = row["openclaw_timezone"]?.string.flatMap { TimeZone(identifier: $0)?.identifier }
+        var task = try ScheduledTask(
             id: DirectHermesCoreRequestScope.identifier(D.text(row["id"], maximum: 160)),
             agentID: profile,
             name: D.text(row["name"], maximum: 240),
             instructions: D.text(row["prompt"], maximum: 256_000, empty: true),
             schedule: .hermes(request: request, display: ScheduleRequestBuilder.display(forHermesRequest: display),
-                timeZoneID: TimeZone.current.identifier),
+                timeZoneID: openClawZone ?? TimeZone.current.identifier),
             deliveryTarget: D.text(row["deliver"], maximum: 512),
             scheduleDescription: ScheduleRequestBuilder.display(forHermesRequest: display),
             nextRun: date(row["next_run_at"]),
@@ -40,6 +41,18 @@ enum DirectHermesScheduledTaskCodec {
             repeatLimit: repeatLimit,
             hostExecution: execution
         )
+        if let tools = row["openclaw_tools"]?.boolean {
+            task.openClawTools = tools
+            task.openClawKind = row["openclaw_kind"]?.string
+            task.openClawDestination = row["openclaw_destination"]?.string
+            task.openClawShared = row["openclaw_shared"] == .boolean(true)
+            task.openClawRevision = row["openclaw_revision"]?.string
+            task.openClawManaged = row["openclaw_managed"]?.boolean
+            task.openClawTimeZone = openClawZone
+            task.model = row["model"]?.string
+            task.provider = row["provider"]?.string
+        }
+        return task
     }
 
     /// Reads Hermes' `repeat` field (`{"times": N, "completed": M}` or a positive integer).

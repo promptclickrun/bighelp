@@ -30,6 +30,7 @@ final class WorkspaceManagementStore {
         self.isCurrent = isCurrent
     }
 
+    var usesOpenClaw: Bool { (client as? NativeWorkspaceManagementClient)?.usesOpenClaw == true }
     var ownsScope: Bool { !isRetired && isCurrent() }
 
     var canEdit: Bool {

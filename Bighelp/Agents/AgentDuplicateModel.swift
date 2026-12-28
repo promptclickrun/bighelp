@@ -66,7 +66,7 @@ final class AgentDuplicateModel: Identifiable {
             guard generation == request, isCurrent(), !Task.isCancelled else { return }
             guard reviewed.owner == owner, reviewed.sourceProfileID == source.id,
                   reviewed.destinationProfileID == destination else {
-                errorMessage = "Hermes returned a different duplication plan. Nothing has been submitted."
+                errorMessage = "The computer returned a different duplication plan. Nothing has been submitted."
                 return
             }
             destinationProfileID = destination
@@ -78,6 +78,15 @@ final class AgentDuplicateModel: Identifiable {
             errorMessage = (error as? WorkspaceClientError)?.localizedDescription
                 ?? "The duplication plan could not be verified. Check the connection and profile identifier, then try again."
         }
+    }
+
+    func select(_ field: WritableKeyPath<AgentProfileClonePlan, Bool>, _ value: Bool) {
+        guard !isSubmitting, let plan else { return }
+        var updated = plan
+        updated[keyPath: field] = value
+        guard plan.allows(updated) else { return }
+        acknowledgesSensitiveCopy = false
+        self.plan = updated
     }
 
     func revise() {

@@ -12,7 +12,7 @@ struct VerifiedHostConnection {
 extension BighelpConfiguredHost {
     /// The one check that a sign-in is for this host: the same computer, as the same person.
     func owns(_ connection: DirectHermesSavedConnection) -> Bool {
-        DirectHermesIdentity.matches(connection.identity, principalIdentity)
+        isOpenClaw == connection.isOpenClaw && DirectHermesIdentity.matches(connection.identity, principalIdentity)
     }
 }
 

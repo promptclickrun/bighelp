@@ -467,7 +467,8 @@ final class AgentDirectoryStore {
                 avatarFileName: response.avatarFileName,
                 avatar: response.avatar,
                 isDefault: response.isDefault,
-                look: response.look
+                look: response.look,
+                placement: response.placement
             ))
             guard profiles.contains(where: { $0.id == id }) else {
                 throw CocoaError(.fileNoSuchFile)

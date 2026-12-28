@@ -5,6 +5,12 @@ struct AgentDuplicateView: View {
     let onDone: () -> Void
 
 
+    private func option(_ label: String, _ field: WritableKeyPath<AgentProfileClonePlan, Bool>) -> some View {
+        Toggle(label, isOn: Binding(get: { model.plan?[keyPath: field] ?? false },
+                                    set: { model.select(field, $0) }))
+            .disabled(model.isSubmitting)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -14,14 +20,29 @@ struct AgentDuplicateView: View {
                     Section {
                         LabeledContent("Source", value: model.source.name)
                         LabeledContent("New profile", value: plan.destinationProfileID)
-                        copyScope("Credentials", included: plan.includesCredentials)
+                        if plan.offersPrivateCopy {
+                            option("Agent credentials", \.includesCredentials)
+                            option("Workspace skills", \.includesSkills)
+                        } else {
+                            copyScope("Credentials", included: plan.includesCredentials)
+                            copyScope("Installed skills", included: plan.includesSkills)
+                        }
+                        if plan.offersPolicy { option("Model and tool policies", \.includesPolicy) }
                         copyScope("Memory", included: plan.includesMemory)
-                        copyScope("Installed skills", included: plan.includesSkills)
                         copyScope("Avatar", included: plan.includesAvatar)
-                        copyScope("Chat history", included: plan.includesHistory)
-                        Text("Creates a separate profile with the source configuration and instructions. Scheduled tasks and local pins stay behind.")
-                            .font(.bighelp(.footnote))
-                            .foregroundStyle(theme.secondaryText)
+                        if plan.offersHistory { option("Direct chat history", \.includesHistory) }
+                        else { copyScope("Chat history", included: plan.includesHistory) }
+                        if plan.offersPrivateCopy || plan.offersPolicy {
+                            Text("Copies instructions and memory. Policies include model choices, tool access and sandbox settings. The new bot keeps a separate workspace.")
+                                .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                            if plan.includesHistory {
+                                Text("Visible messages from private direct chats will be available to the new bot.")
+                                    .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                            }
+                        } else {
+                            Text("Creates a separate profile with the source configuration and instructions. Scheduled tasks and local pins stay behind.")
+                                .font(.bighelp(.footnote)).foregroundStyle(theme.secondaryText)
+                        }
                     } header: {
                         AgentStudioCaption("What gets copied")
                     }
@@ -116,7 +137,7 @@ struct AgentDuplicateView: View {
             switch result {
             case .committed:
                 Label("Bot duplicated", systemImage: "checkmark.circle")
-                Text("Hermes confirmed the new profile. Return to Bots to view it.")
+                Text("Return to Bots to view the new profile.")
                     .foregroundStyle(theme.secondaryText)
             case .partial:
                 Label("Bot created with incomplete settings", systemImage: "exclamationmark.triangle")
@@ -124,7 +145,7 @@ struct AgentDuplicateView: View {
                     .foregroundStyle(theme.secondaryText)
             case .unconfirmed:
                 Label("Duplication not confirmed", systemImage: "questionmark.circle")
-                Text("Hermes may have created the new profile. Return to Bots and refresh before trying again; another submission could create unwanted work.")
+                Text("The computer may have created the new profile. Refresh Bots before trying again to avoid a duplicate.")
                     .foregroundStyle(theme.secondaryText)
             }
         }

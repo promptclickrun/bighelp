@@ -66,7 +66,7 @@ final class BigFileHostUITests: BighelpUITestCase {
         app.launchArguments = ["-use-demo-fixtures", "-disable-demo-delays", "-test-no-configured-hosts",
                                "-test-draft-attachments", "big-file-import", "-test-big-file-path", video]
         app.launch()
-        let address = app.textFields["host-setup.address"]
+        let address = hermesHostAddress(in: app)
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText(try XCTUnwrap(probe["address"]))

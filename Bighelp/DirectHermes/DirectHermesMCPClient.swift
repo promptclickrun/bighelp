@@ -45,6 +45,13 @@ final class DirectHermesMCPClient: MCPManagementClient, MCPRuntimeManagementClie
     private let currentOwner: @MainActor () -> WorkspaceOwner?
 
     var isCurrentActionOwner: Bool { currentOwner() == owner }
+    var gatewayAdministration: OpenClawAdministration? {
+        // SwiftUI rebuilds the destination with a temporary client. Keep the
+        // ownership check alive independently of that client's lifetime.
+        (http as? DirectHermesClient)?.gatewayAdministration(profile: profileID) { [currentOwner, owner] in
+            currentOwner() == owner
+        }
+    }
 
     init(
         http: any DirectHermesAuthenticatedHTTP,

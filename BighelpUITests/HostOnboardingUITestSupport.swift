@@ -13,19 +13,37 @@ extension BighelpUITestCase {
         _ = agree.waitForNonExistence(timeout: 5)
     }
 
-    @MainActor func onboardOpenHost(_ app: XCUIApplication, address: String) throws {
-        let start = app.buttons["onboarding.get-started"]
-        let field = app.textFields["host-setup.address"]
-        // The welcome is remembered past one test's run, so a later test can open on the address step.
-        if !field.waitForExistence(timeout: 5) {
-            XCTAssertTrue(start.waitForExistence(timeout: 20))
-            start.tap()
-            agreeToAIDataIfAsked(app)
+    /// Setup may resume with a saved software choice. Wait for either form
+    /// before deciding whether this host still needs the Hermes button.
+    @MainActor func hermesHostAddress(in app: XCUIApplication) -> XCUIElement {
+        let agreement = app.buttons["onboarding.ai-consent.agree"]
+        if agreement.exists { XCTAssertTrue(agreement.waitForNonExistence(timeout: 5)) }
+        let address = app.textFields["host-setup.address"]
+        let form = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", ["host-setup.hermes", "host-setup.address"])).firstMatch
+        if form.waitForExistence(timeout: 15), !address.exists {
+            let hermes = app.buttons["host-setup.hermes"]
+            if hermes.exists { hermes.tap() }
         }
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
-        // A run that opens on the address step (the welcome was done in an earlier run) can still be
-        // asked to agree, over the step: the field takes no typing until that sheet is answered.
+        return address
+    }
+
+    /// Some host probes launch directly in setup. Others show the welcome
+    /// first or resume it with the AI agreement over the connection form.
+    @MainActor func startHostSetupIfNeeded(_ app: XCUIApplication) {
+        let step = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", ["onboarding.get-started", "onboarding.ai-consent.agree",
+                                        "host-setup.hermes", "host-setup.address"])).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 20))
+        let start = app.buttons["onboarding.get-started"]
+        if start.exists && start.isHittable { start.tap() }
         agreeToAIDataIfAsked(app)
+    }
+
+    @MainActor func onboardOpenHost(_ app: XCUIApplication, address: String) throws {
+        startHostSetupIfNeeded(app)
+        let field = hermesHostAddress(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         field.typeText(address)
         // During onboarding the button reports the screen's identifier.
@@ -48,7 +66,7 @@ extension BighelpUITestCase {
         sleep(3)
         openSettings(in: app)
         settingsRow("settings.add-computer", in: app).tap()
-        let field = app.textFields["host-setup.address"]
+        let field = hermesHostAddress(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 15), "Add a computer asks for its address")
         field.tap()
         field.typeText(address)

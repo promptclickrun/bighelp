@@ -291,6 +291,32 @@ struct ScheduledTask: Identifiable, Equatable, Sendable {
     var lastError: String? = nil
     var model: String? = nil
     var provider: String? = nil
+    var openClawTools: Bool? = nil
+    var openClawManaged: Bool? = nil
+    var openClawTimeZone: String? = nil
+
+    var openClawKind: String?
+    var openClawDestination: String?
+    var openClawRevision: String?
+    var openClawShared = false
+
+    var openClawAdvanced: Bool {
+        openClawKind != nil && (openClawKind != "agentTurn" || openClawShared || deliveryTarget != "local")
+    }
+
+    var openClawPolicy: String {
+        var effects: [String] = []
+        if openClawShared { effects.append("Uses a shared conversation and its context.") }
+        if openClawKind == "command" {
+            effects.append("Runs the saved command on this computer outside agent approval prompts.")
+        } else {
+            if openClawKind == "script" { effects.append("Runs the saved JavaScript.") }
+            effects.append(openClawTools == false ? "Runs without tools."
+                : "Can use the bot’s configured tools, including any allowed commands and messaging.")
+        }
+        if deliveryTarget != "local" { effects.append("Sends results to \(openClawDestination ?? "the saved destination").") }
+        return effects.joined(separator: " ")
+    }
 
     var isPaused: Bool { status == .paused }
     var identity: ScheduledTaskIdentity { .init(profileID: agentID, jobID: id) }
@@ -308,24 +334,29 @@ struct ScheduledTaskHostExecution: Equatable, Sendable {
 }
 
 struct ScheduledTaskDraft: Equatable, Sendable {
+    var allowOpenClawTools = false
     let agentID: String
     var name: String
     var instructions: String
     var schedule: ScheduleInput
     var deliveryTarget: String
+    var openClawModel: String?
+    var openClawSchedule: [String: BighelpJSONValue]?
 
     init(
         agentID: String,
         name: String,
         instructions: String,
         schedule: ScheduleInput,
-        deliveryTarget: String = "loopdy"
+        deliveryTarget: String = "loopdy",
+        openClawModel: String? = nil
     ) {
         self.agentID = agentID
         self.name = name
         self.instructions = instructions
         self.schedule = schedule
         self.deliveryTarget = deliveryTarget
+        self.openClawModel = openClawModel
     }
 }
 
@@ -334,17 +365,21 @@ struct ScheduledTaskChanges: Equatable, Sendable {
     var instructions: String
     var schedule: ScheduleInput
     var deliveryTarget: String
+    var openClawModel: String?
+    var openClawSchedule: [String: BighelpJSONValue]?
 
     init(
         name: String,
         instructions: String,
         schedule: ScheduleInput,
-        deliveryTarget: String = "loopdy"
+        deliveryTarget: String = "loopdy",
+        openClawModel: String? = nil
     ) {
         self.name = name
         self.instructions = instructions
         self.schedule = schedule
         self.deliveryTarget = deliveryTarget
+        self.openClawModel = openClawModel
     }
 }
 
@@ -546,10 +581,16 @@ struct ScheduledTaskPresentation: Sendable {
     }
 
     func action(_ action: ScheduledTaskAction) -> ScheduledTaskActionAvailability {
+        if task.openClawManaged == false {
+            return .init(isVisible: true, isEnabled: false, reason: "Manage this task in OpenClaw.")
+        }
+        if task.openClawTools == true || task.openClawAdvanced, action == .duplicate {
+            return .init(isVisible: true, isEnabled: false, reason: "Create a new task to choose its tool permissions.")
+        }
         if task.status == .completed, [.edit, .pauseOrResume, .runNow].contains(action) {
             return .init(isVisible: true, isEnabled: false, reason: "This task has completed. Create a new schedule for more work.")
         }
-        if task.status == .failed, [.pauseOrResume, .runNow].contains(action) {
+        if task.openClawManaged == nil, task.status == .failed, [.pauseOrResume, .runNow].contains(action) {
             return .init(isVisible: true, isEnabled: false, reason: "Review the failed schedule on Hermes before running it again.")
         }
         // A copy is made from the editor's fields alone, so it would lose the script and skills.

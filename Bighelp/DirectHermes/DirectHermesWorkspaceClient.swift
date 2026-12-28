@@ -26,6 +26,39 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private let currentOwner: @MainActor () -> WorkspaceOwner?
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
+    var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    var openClawMethods: Set<String> { (rpc as? DirectHermesClient)?.openClaw?.methods ?? [] }
+    func moveDestinations(stored: String, profile: String) async throws -> [String: [OpenClawMoveCheckout]] {
+        try check(capturedOwner)
+        guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw else {
+            throw WorkspaceClientError.transportUnavailable
+        }
+        let targets = try await gateway.moveDestinations(stored: stored, profile: profile)
+        try check(capturedOwner)
+        guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+        return targets
+    }
+
+    func scheduleModels(profile: String) async throws -> [String] {
+        try check(capturedOwner)
+        guard let client = rpc as? DirectHermesClient, let gateway = client.openClaw,
+              gateway.methods.contains("models.list") else { return [] }
+        let models = try await gateway.workspace.scheduleModels(profile)
+        try check(capturedOwner)
+        guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+        return models
+    }
+
+    func gatewayAdministration(profile: String) -> OpenClawAdministration? {
+        (rpc as? DirectHermesClient)?.gatewayAdministration(profile: profile, current: { [weak self] in
+            guard let self else { return false }
+            return self.owner == self.capturedOwner
+        })
+    }
+    var voiceFeatures: Set<String>? {
+        guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
+        return (nativeContext?.features ?? []).union(["native-voice-v1"])
+    }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }
@@ -34,6 +67,18 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     /// client still references the original Direct connection.
     func makeNativeVoiceCloseCleanup(agentID: String, sessionID: String,
                                      voiceID: String) -> (@MainActor () async -> Void)? {
+        if let gateway = (rpc as? DirectHermesClient)?.openClaw, gateway.supportsTalk {
+            let other = nativePlugin?.makeNativeVoiceCloseCleanup(
+                agentID: agentID, sessionID: sessionID, voiceID: voiceID)
+            return { [weak gateway] in
+                if let gateway, let voice = gateway.talks[voiceID], voice.session.id == sessionID,
+                   voice.session.profile == agentID {
+                    await gateway.closeTalk(voice)
+                } else if let other {
+                    await other.close()
+                }
+            }
+        }
         guard let nativePlugin,
               let cleanup = nativePlugin.makeNativeVoiceCloseCleanup(
                 agentID: agentID, sessionID: sessionID, voiceID: voiceID
@@ -61,6 +106,76 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     func perform(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue],
                  owner expectedOwner: WorkspaceOwner) async throws -> [String: BighelpJSONValue] {
         try check(expectedOwner)
+        if let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw {
+            guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
+            switch operation {
+            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose:
+                if try await gateway.handlesTalk(operation.rawValue, payload, hasCompanion: nativeContext?.features.contains("native-voice-v1") == true) {
+                    let result = try await gateway.talk(operation.rawValue, payload)
+                    try check(expectedOwner)
+                    guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                    return result
+                }
+            case .botChatCreate:
+                // The catalog will use the idempotent native session key.
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            case .personalitiesList:
+                let result = try await gateway.workspace.personalities(payload,
+                    canEdit: gateway.manifest.supportedOperations.contains(.personalitiesEdit))
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .groupActivityOpen, .groupActivityPoll, .groupActivityClose:
+                let value = try await gateway.roomRPC(operation.rawValue, payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+                return result
+            case .attachmentsResolve, .attachmentsFetch, .attachmentsRecent:
+                if let result = try await gateway.artifactRPC(operation.rawValue, payload) {
+                    try check(expectedOwner)
+                    guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                    return result
+                }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                break
+            case .memoryGet, .filesList, .filesRead:
+                // Hermes exposes host roots. OpenClaw scopes these reads to one
+                // agent, including every subsequent folder and file preview.
+                let profile = try OpenClawWorkspace.required(payload["profile"] ?? .string("default"))
+                let value: BighelpJSONValue
+                if operation == .memoryGet {
+                    value = try await gateway.workspace.memory(profile)
+                } else {
+                    value = try await gateway.workspace.files(operation == .filesList ? "/api/files" : "/api/files/read",
+                        profile: profile, path: payload["path"]?.string)
+                }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+                return result
+            case .usageList, .usageActivity:
+                let result: [String: BighelpJSONValue]
+                if operation == .usageList { result = try await gateway.providerUsage(payload) }
+                else { result = try await gateway.usageActivity(payload) }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .agentsToday, .agentsTodayDetail:
+                let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .coreFilesList, .coreFilesRead, .coreFilesWrite:
+                let action = operation == .coreFilesList ? "list" : operation == .coreFilesRead ? "read" : "write"
+                let result = try await gateway.coreFiles(action, payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            default: break
+            }
+        }
         if DirectHermesNativePluginClient.supports(operation) {
             guard let transport = http as? any DirectHermesNativeHTTP else {
                 throw WorkspaceClientError.unavailable(.pluginRequired)
@@ -73,7 +188,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             try check(expectedOwner)
             return result
         }
-        let route = try Self.route(operation, payload: payload)
+        let route = try Self.route(operation, payload: payload, openClaw: usesOpenClaw)
         let result: BighelpJSONValue
         do {
             switch route {
@@ -206,7 +321,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case http(DirectHermesHTTPRequest)
     }
 
-    static func route(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue]) throws -> Route {
+    static func route(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue], openClaw: Bool = false) throws -> Route {
         try DirectHermesWire.validateValueSize(.object(payload),
                                               limit: operation == .profilesSetAsset ? 2_800_000 : 1_048_576)
         switch operation {
@@ -307,8 +422,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .displayLeaseAcquire, .displayLeaseRelease:
             return try rpc(operation, payload, allowed: ["profile", "viewer_id"], required: ["profile", "viewer_id"])
         case .profilesCreate, .profilesClone:
-            try fields(payload, allowed: ["name", "clone_from", "clone_all", "no_alias", "mirror_credentials", "description", "no_skills"],
-                       required: ["name"])
+            var allowed: Set<String> = ["name", "clone_from", "clone_all", "no_alias", "mirror_credentials", "description", "no_skills"]
+            if openClaw { allowed.formUnion(["copy_history", "copy_policy", "copy_skills"]) }
+            try fields(payload, allowed: allowed, required: ["name"])
             return .rpc("profiles.create", payload)
         case .sessionCreate:
             return try rpc(operation, payload,
@@ -456,7 +572,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .projectsSetActive:
             return try rpc(operation, payload, allowed: ["profile", "id"], required: ["id"])
         case .sessionWorkspaceMove:
-            return try rpc(operation, payload, allowed: ["profile", "session_key", "cwd"], required: ["session_key", "cwd"])
+            var allowed: Set<String> = ["profile", "session_key", "cwd"]
+            if openClaw { allowed.insert("openclaw_checkout") }
+            return try rpc(operation, payload, allowed: allowed, required: ["session_key", "cwd"])
         case .subagentsList:
             return try rpc(operation, payload, allowed: ["session_id"], required: ["session_id"])
         case .subagentTail, .subagentInterrupt:
@@ -627,9 +745,10 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         case .scheduledTaskDeliveryTargets:
             return try get("/api/cron/delivery-targets", payload, allowed: [])
         case .scheduledTaskCreate:
-            try fields(payload, allowed: ["profile", "schedule", "prompt", "name", "paused", "paused_reason",
-                                          "deliver", "skills", "model", "provider", "context_from", "workdir"],
-                       required: ["profile", "schedule"])
+            var allowed: Set<String> = ["profile", "schedule", "prompt", "name", "paused", "paused_reason",
+                                        "deliver", "skills", "model", "provider", "context_from", "workdir"]
+            if openClaw { allowed.formUnion(["timezone", "allow_bot_tools", "openclaw_schedule"]) }
+            try fields(payload, allowed: allowed, required: ["profile", "schedule"])
             return .http(.init(path: "/api/cron/jobs", method: .post,
                                query: try queryItems(["profile": payload["profile"] ?? .null]),
                                body: removing("profile", from: payload)))
@@ -642,7 +761,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                                body: removing("profile", from: removing("id", from: payload))))
         case .scheduledTaskPause, .scheduledTaskResume, .scheduledTaskRun, .scheduledTaskDelete:
             let id = try pathIdentifier(payload["id"])
-            try fields(payload, allowed: ["id", "profile"], required: ["id", "profile"])
+            let allowed: Set<String> = openClaw ? ["id", "profile", "expected_revision"] : ["id", "profile"]
+            try fields(payload, allowed: allowed, required: ["id", "profile"])
             let action = operation == .scheduledTaskPause ? "pause" : operation == .scheduledTaskResume ? "resume" : "trigger"
             let path = operation == .scheduledTaskDelete ? "/api/cron/jobs/\(id)" : "/api/cron/jobs/\(id)/\(action)"
             return .http(.init(path: path, method: operation == .scheduledTaskDelete ? .delete : .post,

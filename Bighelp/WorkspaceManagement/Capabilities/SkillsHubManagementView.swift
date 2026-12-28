@@ -15,6 +15,15 @@ struct SkillsHubManagementView: View {
     private var isSearching: Bool { ManagementSearch.isActive(model.query) }
 
     var body: some View {
+        if model.isOpenClawInventory {
+            SkillsInstalledView(model: model, profileName: profileName, host: hostName)
+                .task { await model.loadIfNeeded() }
+        } else {
+            hub
+        }
+    }
+
+    private var hub: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: CatalogMetrics.sectionSpacing) {
@@ -396,6 +405,7 @@ private struct SkillsOfficialView: View {
 private struct SkillsInstalledView: View {
     @Bindable var model: SkillsHubManagementModel
     let profileName: String
+    var host: String = ""
     @State private var search = ""
     @State private var filter: HermesToolFilter = .all
     /// The skill whose switch is changing, so only its row shows the new value.
@@ -403,6 +413,16 @@ private struct SkillsInstalledView: View {
 
     var body: some View {
         List {
+            if model.isOpenClawInventory, let service = model.gatewayAdministration,
+               service.capabilities.contains(.skillsEdit) || service.capabilities.contains(.skillsImport) {
+                Section {
+                    NavigationLink("Manage skills") {
+                        OpenClawAdministrationView(service: service, page: .skills, host: host,
+                            onSaved: { await model.load() })
+                            .id(service.gateway.connectID + service.profile)
+                    }.accessibilityIdentifier("openclaw.manage-skills")
+                }
+            }
             HermesToolSearchSection(search: $search, prompt: String(localized: "Search \(profileName)'s skills"),
                                     searchIdentifier: "skills.installed.search", filters: filters,
                                     filter: $filter, filtersIdentifier: "skills.installed.filters")
@@ -441,11 +461,19 @@ private struct SkillsInstalledView: View {
         }
         section(String(localized: "On"), skills.filter(\.isEnabled))
         section(String(localized: "Off"), skills.filter { !$0.isEnabled })
+        if model.isOpenClawInventory {
+            Section { Text("Skills can also require software, credentials or permissions on the Gateway.") }
+        } else {
+            updateSection
+        }
+    }
+
+    private var updateSection: some View {
         Section {
             Button("Check Hub skills for updates", systemImage: "arrow.triangle.2.circlepath") {
                 Task { await model.updateInstalled() }
             }
-            .disabled(model.isBusy || snapshot.installedIdentifiers.isEmpty)
+            .disabled(model.isBusy || model.snapshot?.installedIdentifiers.isEmpty != false)
             .frame(minHeight: BighelpTokens.hitTarget)
         } footer: {
             Text("A skill you turn off stays here, so you can turn it back on. Updates stay pending until a later refresh reports the result.")
@@ -461,7 +489,24 @@ private struct SkillsInstalledView: View {
         }
     }
 
+    @ViewBuilder
     private func row(_ skill: InstalledSkill) -> some View {
+        if model.isOpenClawInventory {
+            NavigationLink {
+                SkillHubPageView(model: model, profileName: profileName, item: SkillHubItem(
+                    id: skill.name, name: skill.name, summary: skill.summary, source: "openclaw-installed",
+                    trustLevel: "", repository: nil, tags: [], category: skill.category, isInstalled: true
+                ))
+            } label: {
+                HermesToolRow(art: .topic(CatalogCategory(skill.category)), name: skill.name, detail: skill.summary) {}
+            }
+            .accessibilityIdentifier("skills.installed.skill.\(skill.name)")
+        } else {
+            editableRow(skill)
+        }
+    }
+
+    private func editableRow(_ skill: InstalledSkill) -> some View {
         let topic = CatalogCategory(skill.category)
         return HermesToolRow(
             art: .topic(topic), name: skill.name,

@@ -50,7 +50,7 @@ struct DirectHermesNativeContext: Equatable, Sendable {
     /// (`DirectHermesHTTP.featureListHeader`); this one asks for all of them.
     static let maximumFeatures = 256
 
-    init(response: DirectHermesHTTP.Response, owner: WorkspaceOwner) throws {
+    init(response: DirectHermesHTTP.Response, owner: WorkspaceOwner, openClaw: Bool = false) throws {
         guard response.http.statusCode == 200, response.body.count <= 16_384,
               owner.authority.kind == .direct,
               let etag = DirectHermesNativeRequestGuard.contextTag(response.http.value(forHTTPHeaderField: "ETag")),
@@ -67,7 +67,12 @@ struct DirectHermesNativeContext: Equatable, Sendable {
         let principal: [String: BighelpJSONValue]
         let provider: String?
         let user: String?
-        if owner.authority.providerID == nil {
+        if openClaw {
+            guard owner.authority.providerID == "openclaw", value["principal"] == .null else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            principal = [:]; provider = nil; user = nil
+        } else if owner.authority.providerID == nil {
             guard owner.authority.principalID == "dashboard-session", value["principal"] == .null else {
                 throw WorkspaceClientError.invalidResponse
             }
@@ -200,7 +205,8 @@ final class DirectHermesNativePluginClient {
             context = nil
             throw responseError(response, mutation: false)
         }
-        let value = try DirectHermesNativeContext(response: response, owner: owner)
+        let value = try DirectHermesNativeContext(response: response, owner: owner,
+            openClaw: (http as? DirectHermesClient)?.savedConnection.isOpenClaw == true)
         context = value
         return value
     }

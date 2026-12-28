@@ -203,6 +203,7 @@ enum DirectHermesAuthInput: Sendable {
     /// Use the same bootstrap as the host dashboard when no sign-in is configured.
     case dashboard
     case token(String)
+    case openClaw(token: String, deviceKey: Data, admin: Bool)
     case password(username: String, password: String)
     /// Explicit selection is additive; the original password case still requires
     /// exactly one password-capable provider rather than guessing among providers.
@@ -247,6 +248,10 @@ struct DirectHermesSavedConnection: Codable, Equatable, Sendable {
     var userID: String?
     let credentialEndpointIdentity: String
     let schemaVersion: Int
+    /// Present only for an explicitly selected OpenClaw Gateway. Keychain-only.
+    var openClawDeviceKey: Data?
+    var openClawAdmin: Bool?
+    var isOpenClaw: Bool { openClawDeviceKey != nil }
 
     init(endpoint: DirectHermesEndpoint, authentication: DirectHermesStoredAuthentication,
          provider: String? = nil, userID: String? = nil) {
@@ -279,6 +284,12 @@ struct DirectHermesSavedConnection: Codable, Equatable, Sendable {
         guard schemaVersion == 1, endpoint.identity == credentialEndpointIdentity else {
             throw DirectHermesError.savedConnectionInvalid
         }
+        if openClawAdmin != nil || openClawDeviceKey != nil {
+            guard let key = openClawDeviceKey, case .bearer(_, nil, nil) = authentication, provider == "openclaw",
+                  let fingerprint = try? OpenClawHandshake.deviceID(key), userID == fingerprint else {
+                throw DirectHermesError.savedConnectionInvalid
+            }
+        }
         switch authentication {
         case .dashboardSession(let token, _):
             guard provider == nil, userID == nil else { throw DirectHermesError.savedConnectionInvalid }
@@ -300,16 +311,19 @@ struct DirectHermesSavedConnection: Codable, Equatable, Sendable {
     }
 }
 
-/// Hermes' own words for why it refused (an RPC or plugin `error.message`), so people see
+/// The host's words for why it refused (an RPC or plugin `error.message`), so people see
 /// the real reason, like a full disk. Kept to one short line of plain text and always shown
-/// as Hermes' words. Equality ignores it: two refusals with the same code are the same.
+/// with the host's name. Equality ignores it: two refusals with the same code are the same.
 struct HermesRefusalMessage: Equatable, Sendable {
     static let none = HermesRefusalMessage(nil)
     static let maximumCharacters = 280
 
     let text: String?
 
-    init(_ raw: String?) {
+    private let openClaw: Bool
+
+    init(_ raw: String?, openClaw: Bool = false) {
+        self.openClaw = openClaw
         // Line breaks, control and invisible format characters (bidi overrides) become spaces.
         let words = (raw ?? "").split { character in
             character.isWhitespace || character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
@@ -322,8 +336,7 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     static func == (_: Self, _: Self) -> Bool { true }
 
-    /// "Hermes said: …", or nil when Hermes gave no words.
-    var sentence: String? { text.map { "Hermes said: \($0)" } }
+    var sentence: String? { text.map { (openClaw ? "OpenClaw said: " : "Hermes said: ") + $0 } }
 
     /// The refusal from either layer. Nil for any other failure.
     static func refusal(in error: any Error) -> HermesRefusalMessage? {

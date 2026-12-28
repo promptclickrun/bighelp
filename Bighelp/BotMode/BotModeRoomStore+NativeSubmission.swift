@@ -25,7 +25,7 @@ extension BotModeRoomStore {
 
         let pendingText = room.nativePendingText
         if let state = room.nativeState, !state.members.isEmpty,
-           !HermesBotModeRoomSummary(room: state, capabilities: nativeCapabilities).canExecute {
+           !HermesBotModeRoomSummary(room: state, capabilities: capabilities(for: state)).canExecute {
             throw BotModeRoomError.executionUnavailable
         }
         if let pendingText, pendingText != text {

@@ -23,6 +23,8 @@ final class VisionFirstRunConsentUITests: XCTestCase {
         save("2-consent", app)
         agree.tap()
 
+        let hermes = app.buttons["host-setup.hermes"]
+        if hermes.waitForExistence(timeout: 5) { hermes.tap() }
         XCTAssertTrue(app.textFields["host-setup.address"].waitForExistence(timeout: 10), "Then Connect")
         save("3-connect", app)
     }

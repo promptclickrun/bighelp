@@ -14,6 +14,8 @@ struct SimpleBotVoiceSettings {
     let connection: @MainActor () -> String?
     /// A store on the connection of the moment; nil while it can't change the bot's speech provider.
     let makeStore: @MainActor () -> VoiceSettingsStore?
+    var gateway: (@MainActor () -> OpenClawAdministration?)?
+    var gatewayHost = ""
 }
 
 /// A bot's Default Voice: its store follows the connection the way Settings › Voice does, so Save,
@@ -128,7 +130,16 @@ struct SimpleBotDefaultVoiceSheet: View {
                 modeSection
                 if preference.mode == .codexLive { gptLiveSections }
                 if showsSpeechProvider {
-                    if let store {
+                    if let gateway = model.voice.gateway?() {
+                        Section("OpenClaw") {
+                            if gateway.gateway.methods.contains("talk.speak"), gateway.gateway.canSend {
+                                NavigationLink("Read replies aloud") {
+                                    OpenClawSpeechView(service: gateway, host: model.voice.gatewayHost)
+                                        .id(gateway.gateway.connectID)
+                                }
+                            } else { Text("Read aloud uses this Gateway’s default speech provider.") }
+                        }
+                    } else if let store {
                         VoiceSettingsEditor(store: store, focusedField: $focusedField, page: $page)
                     } else {
                         Section("The voice") {
@@ -210,7 +221,13 @@ struct SimpleBotDefaultVoiceSheet: View {
         } header: {
             Text(VoiceConversationMode.codexLive.title)
         }
-        if hostRegistry?.selectedHost != nil {
+        if model.voice.gateway != nil {
+            Section {
+                Text(preference.liveProvider == .gemini
+                    ? "Gemini Live uses the Bighelp plugin to issue a single-use Gemini token for this bot."
+                    : "Bighelp uses OpenClaw Talk when the Gateway supports this model. Otherwise a configured Bighelp voice plugin can handle the call.")
+            }
+        } else if hostRegistry?.selectedHost != nil {
             HostPluginFeatureSection(feature: .liveVoice)
         }
     }
@@ -221,7 +238,7 @@ struct SimpleBotDefaultVoiceSheet: View {
             Button(String(localized: "Done")) { finish() }
                 .accessibilityIdentifier("simple-bots.default-voice.done")
         }
-        if showsSpeechProvider {
+        if showsSpeechProvider, model.voice.gateway == nil {
             ToolbarItem(placement: .topBarTrailing) {
                 VoiceSettingsSaveButton(store: store, identifier: "simple-bots.default-voice.save") {
                     focusedField = nil

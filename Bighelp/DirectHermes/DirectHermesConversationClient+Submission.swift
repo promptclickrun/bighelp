@@ -456,6 +456,8 @@ extension DirectHermesConversationClient {
         let owner = generation
         var params = behavior == .steer ? turnControlParams : sessionParams
         params["text"] = .string(message)
+        let openClaw = usesOpenClaw
+        if openClaw { params["submission_id"] = .string(entry.id.uuidString.lowercased()) }
         if behavior != .steer { params["queued"] = .boolean(true) }
         var didDispatchPrompt = false
         do {
@@ -492,7 +494,11 @@ extension DirectHermesConversationClient {
             // our receipt never resends text or claims the steer was consumed.
             admitShares(of: entry.id)
             retireSubmission(entry.id)
-            status = behavior == .steer ? "Steer accepted by Hermes" : "Queued on Hermes"
+            if openClaw {
+                status = behavior == .steer ? "Sent to OpenClaw for steering" : "Queued on OpenClaw"
+            } else {
+                status = behavior == .steer ? "Steer accepted by Hermes" : "Queued on Hermes"
+            }
             return .accepted
         } catch {
             if owner == generation {

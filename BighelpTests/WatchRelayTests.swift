@@ -7,6 +7,15 @@ import Testing
 struct WatchRelayTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @Test func anAnswerCannotCrossComputerSelections() throws {
+        let bound = WatchComputerRequest(hostKey: "first", request: .answer(needID: "same-id", text: "OK"))
+        let encoded = try WatchWire.encode(bound, key: WatchWire.computerRequestKey)
+        let received = try WatchWire.decode(WatchComputerRequest.self, key: WatchWire.computerRequestKey, from: encoded)
+        #expect(received.matches("first"))
+        #expect(!received.matches("second"))
+        #expect(!WatchComputerRequest(hostKey: "", request: bound.request).isWellFormed)
+    }
+
     @Test func requestsAndRepliesCrossIntact() throws {
         let request = WatchRequest.send(WatchOutgoing(id: UUID(), sessionID: "s1", agentID: nil, text: "Book the table"))
         let encoded = try WatchWire.encode(request, key: WatchWire.requestKey)

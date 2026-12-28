@@ -14,6 +14,12 @@ final class DirectHermesSkillsHubClient: SkillsHubManagementClient {
 
     var isCurrentActionOwner: Bool { currentOwner() == owner }
 
+    var gatewayAdministration: OpenClawAdministration? {
+        (http as? DirectHermesClient)?.gatewayAdministration(profile: profileID) { [weak self] in
+            self?.isCurrentActionOwner == true
+        }
+    }
+
     init(
         http: any DirectHermesAuthenticatedHTTP,
         owner: WorkspaceOwner,

@@ -70,7 +70,9 @@ final class WatchStore {
         case .home(let fresh):
             if let home, home.hostKey != fresh.hostKey {
                 // Another computer: nothing from the old one stays.
+                stopSpeaking()
                 chats = [:]; pending = [:]; awaitingReply = [:]; boards = [:]; chosenAgentID = nil
+                visibleChatID = nil; boardAgentID = nil; chatProblems = [:]; boardProblems = [:]
             }
             home = fresh
             homeProblem = switch fresh.status {

@@ -72,6 +72,31 @@ struct DirectHermesAgentAdapterTests {
         #expect(meta?["groups"] == .array([.string("desktop-section")]))
     }
 
+    @Test func infoEditsSparseAgentWithoutWritingOtherFieldsOrCreatingSoul() async throws {
+        let workspace = try AgentNativeWorkspace()
+        workspace.rows["studio"]?["description"] = .string("  ")
+        workspace.rows["studio"]?["ui_meta"] = .object(["hermes-bots": .object(["sectionId": .string("work")])])
+        workspace.souls["studio"] = nil
+        let client = directory(workspace)
+        let store = AgentDirectoryStore(client: client, defaults: isolatedDefaults())
+        try await store.load()
+        let profile = try #require(store.profiles.first)
+        let editor = AgentEditorModel.editing(profile, store: store, processor: AvatarImageProcessor())
+        editor.draft.name = "Planner"
+        let named = try await editor.save()
+        #expect(named.name == "Planner")
+        #expect(named.placement?.sectionID == "work")
+        #expect(named.role == "  " && named.summary == "  ")
+        let rename = try #require(workspace.calls.first { $0.operation == .profilesConfigure })
+        #expect(rename.payload["description"] == nil)
+        editor.draft.role = "Travel"
+        let assigned = try await editor.save()
+        #expect(assigned.role == "Travel" && assigned.summary == "  ")
+        #expect(assigned.instructions.isEmpty)
+        #expect(try await client.list().first == assigned)
+        #expect(!workspace.calls.contains { $0.operation == .profilesSoulSet })
+    }
+
     /// Sections and hidden agents use Hermes Desktop's keys in the agent's
     /// `hermes-bots` display settings, written whole with its revision.
     @Test func listPlacementWritesDesktopKeysAndKeepsOtherSettings() async throws {

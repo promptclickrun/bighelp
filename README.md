@@ -1,7 +1,7 @@
 # bighelp
 
 bighelp is an app for your personal AI agents that run on
-[Hermes](https://github.com/NousResearch/hermes-agent). It runs on iPhone, iPad, Mac and Apple Vision Pro, and it
+[Hermes](https://github.com/NousResearch/hermes-agent) or [OpenClaw](docs/openclaw/SETUP.md). It runs on iPhone, iPad, Mac and Apple Vision Pro, and it
 makes work with your agents feel like texting a friend.
 
 ## Get it
@@ -47,7 +47,12 @@ makes work with your agents feel like texting a friend.
 
 ## How it works
 
-- The app connects directly to the Hermes host that you run, over your home network, Tailscale or HTTPS. Use one
+- This branch adds **OpenClaw** to Add a computer. You can keep Hermes and OpenClaw computers in the same
+  list and switch between them. Core OpenClaw chat connects directly to the Gateway. See the
+  [setup guide](docs/openclaw/SETUP.md), [optional extras](openclaw/README.md) and
+  [coverage and remaining gaps](docs/openclaw/COVERAGE.md).
+
+- For Hermes, the app connects directly to the host that you run, over your home network, Tailscale or HTTPS. Use one
   address that your devices can reach from all places, for example your Tailscale name or an HTTPS domain. The app
   signs in with Hermes' own login.
 - There is no bighelp account. Your chats go only between your devices and your host, and to the AI providers that

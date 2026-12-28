@@ -6,6 +6,7 @@ struct AdvancedOptionsContext {
     let store: AdvancedOptionsStore
     /// The app's own settings: Send while it works is Settings › Chat's choice, shown here too.
     let settings: SettingsStore
+    var usesOpenClaw = false
     /// Whether a Nerd Mode page can open for this bot now. Read as the page draws, so a row
     /// shows up once the computer can open it.
     let offers: @MainActor (AdvancedPage) -> Bool
@@ -61,7 +62,7 @@ struct AdvancedOptionsPage: View {
         .navigationTitle(String(localized: "Advanced Options"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: AdvancedPage.self) { context.page($0) }
-        .task { await store.refresh() }
+        .task { if !context.usesOpenClaw { await store.refresh() } }
         .bighelpSheet(item: $editing) { option in
             AdvancedTextEditor(option: option, store: store)
                 .bighelpSheetSize(.standard)
@@ -84,6 +85,19 @@ struct AdvancedOptionsPage: View {
 
     @ViewBuilder
     private var content: some View {
+        if context.usesOpenClaw {
+            AdvancedGroupCard(group: AdvancedGroup(id: "openclaw.bot", title: String(localized: "This bot"),
+                rows: [.sendWhileWorking, .page(.skillsAndTools), .page(.memory)]),
+                context: context, editing: $editing)
+            AdvancedGroupCard(group: AdvancedGroup(id: "openclaw.gateway", title: String(localized: "OpenClaw Gateway"),
+                rows: [.page(.rawConfiguration), .page(.toolServers), .page(.messaging), .page(.webhooks), .page(.logs)]),
+                context: context, editing: $editing)
+        } else {
+            hermesOptions
+        }
+    }
+
+    @ViewBuilder private var hermesOptions: some View {
         switch store.load {
         case .idle, .loading:
             ProgressView()
@@ -176,7 +190,9 @@ private struct AdvancedGroupCard: View {
             AdvancedSendWhileWorkingRow(settings: context.settings)
         case .page(let page):
             NavigationLink(value: page) {
-                SimpleBotsRow(title: page.title, value: page.isWholeComputer ? String(localized: "All bots") : nil)
+                let gateway = context.usesOpenClaw && page == .rawConfiguration
+                SimpleBotsRow(title: gateway ? String(localized: "Gateway settings") : page.title,
+                    value: page.isWholeComputer || gateway ? String(localized: "All bots") : nil)
             }
             .bighelpPlainButtonStyle()
             .accessibilityIdentifier("advanced.page.\(page.rawValue)")

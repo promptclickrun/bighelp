@@ -11,6 +11,7 @@ extension BotModeRoomStore {
         nativeObservations.values.forEach { $0.cancel() }
         nativeObservations.removeAll()
         nativeObservationTokens.removeAll()
+        if nativeClient !== client { (nativeClient as? HermesHostedRoomClient)?.computerRooms?.retire() }
         nativeClient = client
         invalidateNativeExecutionBoundary()
         // Each connection asks Hermes again; until it answers, a reconnect to the same computer keeps
@@ -95,9 +96,13 @@ extension BotModeRoomStore {
         nativeDriverWorkingByRoom[roomID] == true || room(id: roomID)?.isRunning == true
     }
 
-    /// Creates a room on this computer. `peers` are agents on other saved
-    /// computers: each joins through its own computer's RoomLink, linked
-    /// right after Hermes creates the room.
+    func capabilities(for state: HermesBotModeRoomState) -> HermesBotModeCapabilities? {
+        guard nativeCapabilities != nil else { return nil }
+        return (nativeClient as? HermesHostedRoomClient)?.computerRooms?.capabilities(for: state) ?? nativeCapabilities
+    }
+
+    /// Hermes peers join via RoomLink. When a group includes an OpenClaw
+    /// computer, Bighelp coordinates it using each computer's own sign-in.
     @discardableResult
     func createNativeRoom(roomID: String, name: String, profiles: [AgentProfile],
                           peers: [HermesBotModePeerCandidate] = []) async throws -> BotModeRoom {
@@ -130,7 +135,9 @@ extension BotModeRoomStore {
                 )
             }
             var links: [HermesBotModePeerLink] = []
-            if !peers.isEmpty {
+            if let seats = try (nativeClient as? HermesHostedRoomClient)?.computerRooms?.memberSeats(peers, beside: members) {
+                members.append(contentsOf: seats)
+            } else if !peers.isEmpty {
                 guard let peerHosts, nativeClient is any HermesBotModePeerRegistering else {
                     throw BotModeRoomError.executionUnavailable
                 }
@@ -177,7 +184,7 @@ extension BotModeRoomStore {
             throw WorkspaceClientError.ownerChanged
         }
         try validateNativeState(state, previous: latest)
-        guard state.authorityGatewayID == nativeCapabilities?.authorityGatewayID else {
+        guard state.authorityGatewayID == capabilities(for: state)?.authorityGatewayID else {
             throw BotModeRoomError.nativeAuthorityMismatch
         }
         guard state.members == intent.members else { throw WorkspaceClientError.invalidResponse }
@@ -326,7 +333,7 @@ extension BotModeRoomStore {
                 }
                 offset = next
             } while true
-            let updated = rooms.map { HermesBotModeRoomSummary(room: $0, capabilities: capabilities) }
+            let updated = rooms.map { HermesBotModeRoomSummary(room: $0, capabilities: self.capabilities(for: $0)) }
             if catalogRooms != updated { catalogRooms = updated }
             catalogState = .loaded
             isCatalogStale = false

@@ -109,6 +109,16 @@ struct StockGitProjectFacts: Equatable, Sendable {
 }
 
 struct StockGitSnapshot: Equatable, Sendable {
+    enum OpenClawAccess: Equatable, Sendable { case read, index }
+    var openClawAccess: OpenClawAccess? = nil
+    var openClawPush: String?
+    var openClawPublisher: String?
+    var openClawPreviousPR: URL?
+    var publicationPending = false
+    var hasReview = true
+    var canCreateWorktree = true
+    var canPush: Bool { openClawAccess == nil || openClawPush != nil }
+    var canEditIndex: Bool { openClawAccess != .read }
     let target: StockGitProjectTarget
     let status: StockGitStatus
     let review: StockGitReview
@@ -258,6 +268,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
         scope: StockGitReviewScope = .uncommitted
     ) async throws -> StockGitSnapshot {
         let target = try validated(rawTarget)
+        if let client = clawClient { return try await clawSnapshot(client, target: target, scope: scope) }
         let statusValue = try await get(.status, target: target)
         guard statusValue != .null else {
             throw BighelpLinkWorkspaceClientError.remote(
@@ -366,6 +377,23 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
     func prepare(_ action: StockGitAction, target rawTarget: StockGitProjectTarget) throws -> StockGitPreparedAction {
         let target = try validated(rawTarget)
         guard let snapshot = snapshots[targetKey(target)] else { throw WorkspaceClientError.conflict }
+        if let client = clawClient {
+            guard let checkout = checkouts[targetKey(target)], checkout.generation == client.openClaw?.connectID else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+            switch action {
+            case .stage, .unstage, .revert, .commit, .switchBranch:
+                guard snapshot.canEditIndex else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+            case .push where snapshot.openClawPush != nil: break
+            case .createPullRequest where snapshot.openClawPublisher != nil && !snapshot.publicationPending: break
+            case .addWorktree(let name, let branch, _) where snapshot.canCreateWorktree:
+                guard name.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil, branch == "openclaw/" + name else {
+                    throw WorkspaceClientError.invalidRequest
+                }
+            case .removeWorktree(let path, false) where checkout.snapshot.removable[path] != nil: break
+            default: throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+        }
         if case .stage = action, snapshot.review.scope != .uncommitted { throw WorkspaceClientError.conflict }
         if case .unstage = action, snapshot.review.scope != .uncommitted { throw WorkspaceClientError.conflict }
         if case .revert = action, snapshot.review.scope != .uncommitted { throw WorkspaceClientError.conflict }
@@ -403,7 +431,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
             pullRequestURL = try await perform(prepared.action, target: target)
         } catch {
             try check(target)
-            if reconcilableAfterError(prepared.action, before: before),
+            if before.openClawAccess == nil, reconcilableAfterError(prepared.action, before: before),
                let reconciled = try? await snapshot(for: target, scope: before.review.scope),
                confirms(prepared.action, before: before, after: reconciled, pullRequestURL: nil) {
                 return .init(action: prepared.action, snapshot: reconciled, pullRequestURL: nil)
@@ -422,6 +450,16 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
     func capabilities(agentID: String, sessionID: String, workspaceID: String) async throws -> ProjectGitCapabilities {
         let target = try resolvedTarget(agentID: agentID, sessionID: sessionID, workspaceID: workspaceID)
         let current = try await snapshot(for: target, scope: .uncommitted)
+        if current.openClawAccess != nil {
+            guard current.hasReview else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+            let edit = current.canEditIndex
+            return .init(schemaVersion: 1, capabilities: .init(status: true, stage: edit, commit: edit, push: current.canPush,
+                fetch: false, pull: false, arbitraryCommand: false),
+                workspaces: [.init(workspaceID: workspaceID, label: target.projectName, visibility: "private",
+                    operations: current.canPush ? [.status, .stage, .commit, .push] : (edit ? [.status, .stage, .commit] : [.status]),
+                    remotes: current.canPush ? ["origin"] : [],
+                    branches: current.branches.map(\.name), mutationsEnabled: edit)])
+        }
         return .init(
             schemaVersion: 1,
             capabilities: .init(status: true, stage: true, commit: true, push: true, fetch: false, pull: false, arbitraryCommand: false),
@@ -527,6 +565,180 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
 
     // MARK: Fixed routes
 
+    // MARK: OpenClaw
+
+    private var clawClient: DirectHermesClient? {
+        guard let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw else { return nil }
+        return client
+    }
+
+    private struct Checkout {
+        let generation: String
+        let etag: String?
+        let snapshot: OpenClawProjectGit
+    }
+
+    private var checkouts: [String: Checkout] = [:]
+
+    private func clawSnapshot(_ client: DirectHermesClient, target: StockGitProjectTarget,
+                              scope: StockGitReviewScope) async throws -> StockGitSnapshot {
+        guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
+        var etag: String?
+        let git = try await gateway.projectGit(profile: target.profileID, id: target.projectID,
+                                                root: target.cwd, branch: scope == .branch) { [self] _ in
+            // Only the optional index service exposes staged state. A plain
+            // Gateway, or a path outside the allowlist, stays read-only.
+            guard gateway.scopes.contains("operator.admin") else { return nil }
+            let plugin = DirectHermesNativePluginClient(http: client, owner: owner, currentOwner: currentOwner)
+            guard let context = try? await plugin.loadContext(),
+                  context.features.contains("bighelp-openclaw-git-v1") else { return nil }
+            etag = context.etag
+            return try await clawIndex(client, target: target, generation: gateway.connectID, etag: context.etag,
+                                       body: ["action": .string("snapshot")])
+        }
+        try check(target)
+        guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+        let branches = try decodeBranches(git.branches)
+        let trees = try decodeWorktrees(git.worktrees)
+        let status = try decodeStatus(git.status, indexToken: git.token)
+        var result = StockGitSnapshot(target: target, status: status, review: try decodeReview(git.review, scope: scope),
+            branches: branches, baseBranches: branches, worktrees: trees,
+            githubAuthentication: .init(isAvailable: false, isAuthenticated: false),
+            ship: .init(isGitHubCLIReady: git.publisher != nil && !git.pending, currentPullRequest: nil), pullRequests: [],
+            commitContext: .init(diff: "", recentSubjects: []), verification: nil, facts: nil)
+        result.openClawAccess = git.token == nil ? .read : .index
+        if let push = git.push, let repository = push["repository"]?.string,
+           let branch = push["branch"]?.string, let head = push["head"]?.string {
+            result.openClawPush = "\(head.prefix(12)) to github.com/\(repository) on branch \(branch)"
+        }
+        result.openClawPublisher = git.publisher?.login
+        result.openClawPreviousPR = git.previous
+        result.publicationPending = git.pending
+        result.canCreateWorktree = git.canCreate
+        result.hasReview = git.hasReview
+        let key = targetKey(target)
+        // A new checkout or publisher invalidates even a matching status token.
+        if checkouts[key]?.snapshot != git || checkouts[key]?.generation != gateway.connectID {
+            preparedActions = preparedActions.filter { $0.value.target != target }
+        }
+        checkouts[key] = .init(generation: gateway.connectID, etag: etag, snapshot: git)
+        snapshots[key] = result
+        if validateTarget(target) {
+            projectWorktrees[projectKey(target)] = (target, Set(trees.filter { !$0.isMain }.map(\.path)))
+        }
+        return result
+    }
+
+    private func clawIndex(_ client: DirectHermesClient, target: StockGitProjectTarget, generation: String,
+                           etag: String, body: [String: BighelpJSONValue]) async throws -> [String: BighelpJSONValue]? {
+        try check(target)
+        guard client.openClaw?.connectID == generation,
+              client.openClaw?.scopes.contains("operator.admin") == true else { throw WorkspaceClientError.ownerChanged }
+        let requestGuard = try DirectHermesNativeRequestGuard(etag: etag)
+        var payload = body
+        payload["root"] = .string(target.cwd)
+        let mutation = body["action"] != .string("snapshot") && body["action"] != .string("diff")
+        let response: DirectHermesHTTP.Response
+        do {
+            response = try await client.nativeResponse(.init(path: "/api/plugins/loopdy/native/openclaw/git",
+                method: .post, body: payload, maximumResponseBytes: 2_097_152), requestGuard: requestGuard)
+        } catch {
+            try check(target)
+            if mutation { throw WorkspaceClientError.outcomeUnknown }
+            throw error
+        }
+        try check(target)
+        guard client.openClaw?.connectID == generation else { throw WorkspaceClientError.ownerChanged }
+        if response.http.statusCode == 404, body["action"] == .string("snapshot") { return nil }
+        if [409, 412].contains(response.http.statusCode) { throw WorkspaceClientError.conflict }
+        guard response.http.statusCode == 200,
+              response.http.value(forHTTPHeaderField: "X-Loopdy-Request-ID") == requestGuard.requestIDHeader,
+              DirectHermesNativeRequestGuard.contextTag(response.http.value(forHTTPHeaderField: "ETag")) == etag,
+              let result = try? response.object() else {
+            throw mutation ? WorkspaceClientError.outcomeUnknown : WorkspaceClientError.invalidResponse
+        }
+        return result
+    }
+
+    private func clawRead(_ client: DirectHermesClient, route: Route, target: StockGitProjectTarget,
+                          query: [URLQueryItem]) async throws -> BighelpJSONValue {
+        let key = targetKey(target)
+        guard let checkout = checkouts[key], client.openClaw?.connectID == checkout.generation,
+              let scope = snapshots[key]?.review.scope else { throw WorkspaceClientError.conflict }
+        func param(_ name: String) -> String? { query.first { $0.name == name }?.value }
+        if route == .revParse, let ref = param("ref") {
+            return .object(["sha": checkout.snapshot.status.object?["revisions"]?.object?[ref] ?? .null])
+        }
+        guard let file = param("file"), route == .fileDiff || route == .reviewDiff,
+              route == .fileDiff || param("scope") == scope.rawValue else { throw WorkspaceClientError.invalidRequest }
+        if (route == .fileDiff || scope == .uncommitted), let token = checkout.snapshot.token, let etag = checkout.etag {
+            let side = route == .fileDiff ? "head" : (param("staged") == "true" ? "staged" : "unstaged")
+            guard let result = try await clawIndex(client, target: target, generation: checkout.generation, etag: etag,
+                body: ["action": .string("diff"), "token": .string(token), "paths": .array([.string(file)]),
+                       "side": .string(side)]) else { throw WorkspaceClientError.conflict }
+            return .object(result)
+        }
+        guard param("staged") != "true", route != .fileDiff || scope == .uncommitted,
+              let patch = checkout.snapshot.patches[file] else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        return .object(["diff": .string(patch)])
+    }
+
+    private func clawPerform(_ action: StockGitAction, client: DirectHermesClient,
+                             target: StockGitProjectTarget) async throws -> URL? {
+        let key = targetKey(target)
+        guard let checkout = checkouts[key], let gateway = client.openClaw,
+              gateway.connectID == checkout.generation, let scope = snapshots[key]?.review.scope else {
+            throw WorkspaceClientError.conflict
+        }
+        switch action {
+        case .createPullRequest, .addWorktree, .removeWorktree, .push:
+            _ = try await clawSnapshot(client, target: target, scope: scope)
+            guard checkout.snapshot == checkouts[key]?.snapshot, gateway === client.openClaw else {
+                throw WorkspaceClientError.conflict
+            }
+            switch action {
+            case .createPullRequest:
+                return try await gateway.publishDraft(checkout.snapshot, root: target.cwd, profile: target.profileID)
+            case .addWorktree, .removeWorktree:
+                try await gateway.changeWorktree(action, git: checkout.snapshot)
+                return nil
+            default: break
+            }
+        default: break
+        }
+        guard let token = checkout.snapshot.token, let etag = checkout.etag else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        var body: [String: BighelpJSONValue] = ["token": .string(token)]
+        switch action {
+        case .push:
+            guard let push = checkout.snapshot.push else { throw WorkspaceClientError.conflict }
+            body["action"] = .string("push")
+            body["target"] = .object(push)
+        case .stage: body["action"] = .string("stage")
+        case .unstage: body["action"] = .string("unstage")
+        case .revert: body["action"] = .string("revert")
+        case .commit(let message):
+            body["action"] = .string("commit")
+            body["message"] = .string(message)
+        case .switchBranch(let branch):
+            body["action"] = .string("switch")
+            body["branch"] = .string(branch)
+        default: throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        if !action.paths.isEmpty { body["paths"] = .array(action.paths.map(BighelpJSONValue.string)) }
+        let result = try await clawIndex(client, target: target, generation: checkout.generation, etag: etag, body: body)
+        guard result?["ok"] == .boolean(true), let after = result?["token"]?.string else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        if action == .push {
+            guard result?["pushed"] == checkout.snapshot.push?["head"] else { throw WorkspaceClientError.outcomeUnknown }
+        } else if after == token { throw WorkspaceClientError.outcomeUnknown }
+        return nil
+    }
+
     private func get(
         _ route: Route,
         target: StockGitProjectTarget,
@@ -535,6 +747,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
         maximumResponseBytes: Int = DirectHermesWire.maximumMessageBytes
     ) async throws -> BighelpJSONValue {
         try check(target)
+        if let client = clawClient { return try await clawRead(client, route: route, target: target, query: query) }
         let value = try await http.request(.init(
             path: route.rawValue,
             method: .get,
@@ -559,6 +772,9 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
     }
 
     private func perform(_ action: StockGitAction, target: StockGitProjectTarget) async throws -> URL? {
+        if let client = clawClient {
+            return try await clawPerform(action, client: client, target: target)
+        }
         switch action {
         case .stage(let paths):
             for path in paths { try requireOK(try await post(.stage, target: target, body: ["file": .string(path)])) }
@@ -687,6 +903,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
             snapshots.removeAll()
             preparedActions.removeAll()
             projectWorktrees.removeAll()
+            checkouts.removeAll()
             throw WorkspaceClientError.ownerChanged
         }
     }
@@ -781,9 +998,9 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
         case .unstage(let paths): return paths.allSatisfy { path in after.review.files.first(where: { $0.path == path })?.isStaged != true }
         case .revert(let paths): return paths.allSatisfy { path in !after.review.files.contains(where: { $0.path == path }) }
         case .commit: return before.status.token != after.status.token && after.status.files.filter(\.isStaged).isEmpty
-        case .push: return after.status.ahead == 0 || after.status.token != before.status.token
+        case .push: return before.openClawPush != nil || after.status.ahead == 0 || after.status.token != before.status.token
         case .createPullRequest:
-            return pullRequestURL != nil && (after.ship.currentPullRequest != nil || after.pullRequests.contains { $0.url == pullRequestURL })
+            return pullRequestURL != nil && (before.openClawPublisher != nil || after.ship.currentPullRequest != nil || after.pullRequests.contains { $0.url == pullRequestURL })
         case .switchBranch(let branch): return after.status.branch == branch
         case .addWorktree(_, let branch, _), .addExistingWorktree(let branch):
             return after.worktrees.contains { $0.branch == branch }
@@ -803,7 +1020,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
 
     // MARK: Decoding
 
-    private func decodeStatus(_ value: BighelpJSONValue) throws -> StockGitStatus {
+    private func decodeStatus(_ value: BighelpJSONValue, indexToken: String? = nil) throws -> StockGitStatus {
         guard let row = value.object,
               let detached = row["detached"]?.boolean,
               let ahead = count(row["ahead"]), let behind = count(row["behind"]),
@@ -824,7 +1041,7 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
             + files.flatMap { [$0.path, String($0.isStaged), String($0.isUnstaged), String($0.isUntracked), String($0.isConflicted)] })
             .joined(separator: "\u{0}")
         let token = "sha256:" + SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
-        return .init(branch: branch, defaultBranch: try optionalText(row["defaultBranch"], maximum: 300), isDetached: detached, ahead: ahead, behind: behind, changed: changed, added: added, removed: removed, files: files, token: token)
+        return .init(branch: branch, defaultBranch: try optionalText(row["defaultBranch"], maximum: 300), isDetached: detached, ahead: ahead, behind: behind, changed: changed, added: added, removed: removed, files: files, token: indexToken ?? token)
     }
 
     private func decodeReview(_ value: BighelpJSONValue, scope: StockGitReviewScope) throws -> StockGitReview {
@@ -1002,7 +1219,22 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
     }
 
     private func summary(_ action: StockGitAction, snapshot: StockGitSnapshot) -> String {
-        switch action {
+        if snapshot.openClawAccess != nil {
+            switch action {
+            case .push:
+                if let remote = snapshot.openClawPush { return "Push commit \(remote). This makes its history visible to the repository." }
+            case .createPullRequest:
+                if let login = snapshot.openClawPublisher {
+                    return "Publish \(snapshot.target.cwd) (\(snapshot.status.branch ?? "current branch")) as @\(login) on GitHub? OpenClaw can push a branch including uncommitted changes and open or update a draft pull request."
+                }
+            case .addWorktree(_, let branch, let base):
+                return "Create \(branch) from \(base ?? "the default branch") in \(snapshot.target.cwd)? OpenClaw can run this repository’s worktree setup script on the computer."
+            case .removeWorktree(let path, _):
+                return "Remove \(path) from \(snapshot.target.projectName)? OpenClaw will refuse removal if work could be lost."
+            default: break
+            }
+        }
+        return switch action {
         case .stage(let paths): "Stage \(paths.count) selected file\(paths.count == 1 ? "" : "s") in \(snapshot.target.projectName)."
         case .unstage(let paths): "Unstage \(paths.count) selected file\(paths.count == 1 ? "" : "s") without discarding their contents."
         case .revert(let paths): "Permanently discard the selected changes in \(paths.count) file\(paths.count == 1 ? "" : "s")."

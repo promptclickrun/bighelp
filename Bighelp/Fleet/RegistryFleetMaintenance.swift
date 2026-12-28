@@ -10,11 +10,11 @@ final class RegistryFleetMaintenance: FleetMaintenanceConnecting {
     init(registry: BighelpHostRegistry) { self.registry = registry }
 
     var hosts: [FleetHost] {
-        registry.hosts.map { FleetHost(id: $0.id, name: $0.name, isSelected: $0.id == registry.selectedHostID) }
+        registry.hosts.filter { !$0.isOpenClaw }.map { FleetHost(id: $0.id, name: $0.name, isSelected: $0.id == registry.selectedHostID) }
     }
 
     func connect(_ hostID: UUID) async -> FleetMaintenanceReach {
-        guard registry.isWorkspaceReady, let host = registry.hosts.first(where: { $0.id == hostID }) else {
+        guard registry.isWorkspaceReady, let host = registry.hosts.first(where: { $0.id == hostID && !$0.isOpenClaw }) else {
             return .offline("Couldn't reach this computer.")
         }
         let workspace = registry.workspace(for: host)

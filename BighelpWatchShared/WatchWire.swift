@@ -67,6 +67,7 @@ struct WatchHome: Codable, Equatable, Sendable {
     var status: Status
     /// Changes with the host, so the Watch forgets another host's chats.
     var hostKey: String
+    var bindsComputer: Bool? = nil
     var agents: [WatchAgent]
     var homeAgentID: String?
     var needs: [WatchNeed]
@@ -199,9 +200,19 @@ enum WatchWireError: Error, Equatable {
     case tooLarge
 }
 
+/// The opaque selection comes from the last successful home reply. It is
+/// carried on the paired link, never a credential or the computer address.
+struct WatchComputerRequest: Codable, Sendable, WatchChecked {
+    let hostKey: String
+    let request: WatchRequest
+    var isWellFormed: Bool { hostKey.fits(128, allowEmpty: false) && request.isWellFormed && request != .home }
+    func matches(_ selected: String) -> Bool { isWellFormed && hostKey == selected }
+}
+
 /// Property-list envelopes over WatchConnectivity (the system encrypts the
 /// link between paired devices). One key per direction, bounded size.
 enum WatchWire {
+    static let computerRequestKey = "bighelp.watch.v4.computer"
     static let requestKey = "bighelp.watch.v3.request"
     static let replyKey = "bighelp.watch.v3.reply"
     static let pushKey = "bighelp.watch.v3.push"

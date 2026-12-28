@@ -45,7 +45,26 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
         return try catalog(payload, sessionProjectID: associatedID)
     }
 
+    func moveDestinations(sessionID: String, agentID: String) async throws -> [String: [OpenClawMoveCheckout]]? {
+        guard let workspace = scope.workspace as? DirectHermesWorkspaceClient, workspace.usesOpenClaw else { return nil }
+        let profile = try DirectHermesCoreRequestScope.profile(agentID)
+        let session = try coordinate(sessionID, profile: profile)
+        guard let stored = session.storedSessionID else { return [:] }
+        try scope.require(.sessionWorkspaceEdit, profile: profile)
+        let result = try await workspace.moveDestinations(stored: stored, profile: profile)
+        guard resolveSession(sessionID) == session else { throw WorkspaceClientError.ownerChanged }
+        return result
+    }
+
     func select(id: String, agentID: String, sessionID: String?) async throws -> HermesWorkspaceCatalog {
+        try await select(id: id, agentID: agentID, sessionID: sessionID, checkout: nil)
+    }
+
+    func select(id: String, agentID: String, sessionID: String?,
+                checkout: OpenClawMoveCheckout?) async throws -> HermesWorkspaceCatalog {
+        if checkout != nil, (scope.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw != true {
+            throw WorkspaceClientError.conflict
+        }
         let profile = try DirectHermesCoreRequestScope.profile(agentID)
         let id = try DirectHermesCoreRequestScope.identifier(id)
         let project = try await get(id: id, profile: profile)
@@ -55,12 +74,17 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
             let path = try primaryPath(project)
             guard let stored = coordinate.storedSessionID else { throw WorkspaceClientError.invalidRequest }
             try scope.require(.sessionWorkspaceEdit, profile: profile)
-            let moved = try await scope.perform(.sessionWorkspaceMove, [
-                "profile": .string(profile), "session_key": .string(stored),
-                "cwd": .string(path)
-            ])
+            var move: [String: BighelpJSONValue] = [
+                "profile": .string(profile), "session_key": .string(stored), "cwd": .string(path)
+            ]
+            move["openclaw_checkout"] = checkout?.fields
+            let moved = try await scope.perform(.sessionWorkspaceMove, move)
+            // OpenClaw moves a general chat into an isolated worktree.
+            // Verify the project ID here and the folder association below.
+            let worktree = (scope.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
+                && moved["project_root"] == .string(path) && moved["project_id"]?.string != nil
             guard let movedCWD = moved["cwd"]?.string,
-                  movedCWD == path,
+                  movedCWD == path || worktree,
                   (try? WorkspaceManagementDecoder.hostFolder(.string(movedCWD))) != nil,
                   resolveSession(sessionID) == coordinate else {
                 throw WorkspaceClientError.outcomeUnknown
@@ -72,7 +96,7 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
                   resolveSession(sessionID) == coordinate,
                   let associationProject = association["project"]?.object,
                   let associatedID = try? WorkspaceManagementDecoder.project(associationProject).id,
-                  associatedID == id else {
+                  associatedID == (worktree ? moved["project_id"]?.string : id) else {
                 throw WorkspaceClientError.outcomeUnknown
             }
             let refreshed = try await scope.perform(.projectsList, ["profile": .string(profile)])

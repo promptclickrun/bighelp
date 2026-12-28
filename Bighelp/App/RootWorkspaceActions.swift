@@ -14,7 +14,7 @@ extension RootShellView {
                     profileName: workspaceProfileName, dependencies: presentation.dependencies)
                     .id(presentation.id)
                     .toolbar {
-                        if kind == .skills {
+                        if kind == .skills && workspaceConnections?.hosts.selectedHost?.isOpenClaw != true {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("Edit Skills") { appState.open(.skillsAndTools) }
                             }

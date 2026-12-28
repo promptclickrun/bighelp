@@ -22,11 +22,18 @@ enum BighelpLinkHermesBotModeClientError: Error, Equatable {
 @MainActor
 final class BighelpLinkHermesBotModeClient: HermesBotModeCatalogClient, HermesBotModePeerRegistering {
     private let workspace: HermesBotModeOperationTransport
+    private(set) var computerRooms: CrossComputerRooms?
     private let validateOwner: @MainActor () throws -> Void
 
-    init(workspace: any WorkspaceOperationPerforming, owner: WorkspaceOwner) {
+    init(workspace: any WorkspaceOperationPerforming, owner: WorkspaceOwner, computerRooms: CrossComputerRooms? = nil) {
+        self.computerRooms = computerRooms
         self.workspace = HermesBotModeOperationTransport { operation, payload in
-            try await workspace.perform(operation, payload: payload, owner: owner)
+            if let computerRooms {
+                return try await computerRooms.perform(operation, payload) { operation, payload in
+                    try await workspace.perform(operation, payload: payload, owner: owner)
+                }
+            }
+            return try await workspace.perform(operation, payload: payload, owner: owner)
         }
         validateOwner = {
             guard workspace.owner == owner else { throw WorkspaceClientError.ownerChanged }

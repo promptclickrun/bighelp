@@ -299,7 +299,9 @@ final class FleetStore {
     /// A group member on another computer, named by its `peer_id` (that
     /// computer's name as an identifier) and profile.
     func peerAgent(peerID: String, profile: String) -> HermesBotModePeerAgent? {
-        let candidates = hosts.filter { HermesBotModePeerMembers.slug($0.name) == peerID }
+        let candidates = hosts.filter {
+            HermesBotModePeerMembers.slug($0.name) == peerID || CrossComputerRoom.peerPrefix + $0.id.uuidString == peerID
+        }
         guard let agent = candidates.lazy.compactMap({ self.agent(hostID: $0.id, profileID: profile) }).first else {
             return nil
         }

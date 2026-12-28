@@ -73,6 +73,45 @@ struct IndependentHostScopeTests {
         #expect(!DirectHermesIdentity.matches(independent.host.principalIdentity, saved.host.principalIdentity))
     }
 
+    @Test func switchingBetweenHermesAndOpenClawRestoresOnlyTheSelectedCredential() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let registry = fixture.registry
+        registry.restoreConnectionSelection(deviceID: nil, authorizationEpoch: nil)
+        let hermes = try fixture.seedHost(userID: "Studio", mode: .independent)
+        let claw = try fixture.seedHost(userID: "Studio", mode: .independent, openClaw: true)
+        #expect(registry.hosts.count == 2)
+        #expect(registry.switcherName(hermes.host) == "Studio · Hermes")
+        #expect(registry.switcherName(claw.host) == "Studio · OpenClaw")
+        #expect(!hermes.host.owns(claw.connection))
+        #expect(!claw.host.owns(hermes.connection))
+        #expect(registry.selectedWorkspace?.savedConnection == claw.connection)
+        let first = registry.generation
+        registry.select(hermes.host.id)
+        #expect(registry.generation != first)
+        #expect(registry.selectedWorkspace?.savedConnection == hermes.connection)
+        #expect(registry.selectedHost?.isOpenClaw == false)
+        registry.select(claw.host.id)
+        registry.retryLoading()
+        #expect(registry.selectedHost?.isOpenClaw == true)
+        #expect(registry.selectedWorkspace?.savedConnection == claw.connection)
+        let data = try Data(contentsOf: fixture.metadataFile(mode: .independent))
+        let key = try #require(claw.connection.openClawDeviceKey)
+        #expect(!String(decoding: data, as: UTF8.self).contains(key.base64EncodedString()))
+        let pairing = try registry.openClawPairing(for: claw.host)
+        #expect(pairing.key == key)
+        #expect(!pairing.admin)
+        #expect(throws: DirectHermesError.savedConnectionInvalid) {
+            try registry.openClawPairing(for: hermes.host)
+        }
+        try registry.remove(claw.host)
+        #expect(throws: DirectHermesError.savedConnectionInvalid) {
+            try registry.openClawPairing(for: claw.host)
+        }
+        registry.select(hermes.host.id)
+        #expect(registry.selectedWorkspace?.savedConnection == hermes.connection)
+    }
+
     @Test func explicitHostRemovalDoesNotSelectAnotherAuthority() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -147,20 +186,26 @@ struct IndependentHostScopeTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
 
-        func seedHost(userID: String, mode: BighelpHostConnectionMode) throws
+        func seedHost(userID: String, mode: BighelpHostConnectionMode, openClaw: Bool = false) throws
             -> (host: BighelpConfiguredHost, connection: DirectHermesSavedConnection) {
             let scope = try #require(registry.accountScope)
             scopes[mode] = scope
-            let endpoint = try DirectHermesEndpoint(address: "https://host.example")
-            let connection = DirectHermesSavedConnection(
+            let endpoint = try DirectHermesEndpoint(address: openClaw ? "https://gateway.example" : "https://host.example")
+            var connection = DirectHermesSavedConnection(
                 endpoint: endpoint,
                 authentication: .bearer(accessToken: UUID().uuidString, refreshToken: nil, expiresAt: nil),
                 provider: "basic", userID: userID
             )
+            if openClaw {
+                let key = OpenClawHandshake.newKey()
+                connection.openClawDeviceKey = key
+                connection.provider = "openclaw"
+                connection.userID = try OpenClawHandshake.deviceID(key)
+            }
             let host = BighelpConfiguredHost(
                 id: UUID(), accountScope: scope, accountID: registry.accountID,
                 endpoint: endpoint, principalIdentity: connection.identity, name: userID,
-                connectionMode: mode == .independent ? .independent : nil
+                connectionMode: mode == .independent ? .independent : nil, software: openClaw ? .openClaw : nil
             )
             let vault = registry.credentialVault(for: host)
             try vault.save(connection)

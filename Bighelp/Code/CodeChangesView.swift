@@ -113,6 +113,9 @@ final class CodeChangesModel {
             let client = try git()
             if session.folder != main.cwd { _ = try await client.snapshot(for: main, scope: .uncommitted) }
             var current = try await client.snapshot(for: target, scope: .uncommitted)
+            guard current.canEditIndex, current.openClawAccess == nil || (!push && !openPullRequest) else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
             let paths = Self.work(current.status.files.map(\.path))
             if !paths.isEmpty {
                 shipStep = "Committing…"
@@ -378,7 +381,7 @@ struct CodeShipSheet: View {
                     }
                     .listRowBackground(theme.surface)
                 }
-                if model.hasUncommittedChanges {
+                if model.hasUncommittedChanges, model.snapshot?.canEditIndex == true {
                     Section("Commit message") {
                         TextField("What changed", text: $message, axis: .vertical)
                             .lineLimit(2...6)
@@ -386,16 +389,18 @@ struct CodeShipSheet: View {
                     }
                     .listRowBackground(theme.surface)
                 }
-                Section {
-                    Toggle("Push to GitHub", isOn: $push)
-                        .accessibilityIdentifier("code.ship.push")
-                    Toggle("Open a pull request", isOn: $openPullRequest)
-                        .disabled(model.snapshot?.ship.currentPullRequest != nil)
-                        .accessibilityIdentifier("code.ship.pull-request")
-                } footer: {
-                    Text(footer)
+                if model.snapshot?.openClawAccess == nil {
+                    Section {
+                        Toggle("Push to GitHub", isOn: $push)
+                            .accessibilityIdentifier("code.ship.push")
+                        Toggle("Open a pull request", isOn: $openPullRequest)
+                            .disabled(model.snapshot?.ship.currentPullRequest != nil)
+                            .accessibilityIdentifier("code.ship.pull-request")
+                    } footer: {
+                        Text(footer)
+                    }
+                    .listRowBackground(theme.surface)
                 }
-                .listRowBackground(theme.surface)
                 Section {
                     Button { Task { if await model.ship(message: commitMessage, push: push,
                                                          openPullRequest: openPullRequest) { dismiss() } } } label: {
@@ -406,7 +411,8 @@ struct CodeShipSheet: View {
                         }
                         .font(.bighelp(.headline))
                     }
-                    .disabled(model.isShipping || (!model.hasUncommittedChanges && !push && !openPullRequest))
+                    .disabled(model.isShipping || model.snapshot?.canEditIndex != true
+                        || (!model.hasUncommittedChanges && !push && !openPullRequest))
                     .accessibilityIdentifier("code.ship.go")
                     Button {
                         Task { if await model.askAgentToShip() { dismiss() } }
@@ -425,7 +431,13 @@ struct CodeShipSheet: View {
             .navigationTitle("Ship")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .onAppear { if message.isEmpty { message = commitSubject } }
+            .onAppear {
+                if message.isEmpty { message = commitSubject }
+                if model.snapshot?.openClawAccess != nil {
+                    push = false
+                    openPullRequest = false
+                }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("code.ship")

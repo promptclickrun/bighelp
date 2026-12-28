@@ -296,9 +296,11 @@ extension RootShellView {
         let canDelete = botModeRooms.nativeCapabilities?.supports("groups.disband") == true
         let groups = key.groups.filter(\.canOpen).map { room in
             FleetGroup(hostID: key.hostID, roomID: room.roomID, name: room.name,
-                       memberNames: room.members.map { names[$0.profile] ?? $0.handle },
+                       memberNames: room.members.map {
+                           $0.target["kind"] == .string("peer") ? ($0.displayName ?? $0.handle) : (names[$0.profile] ?? $0.handle)
+                       },
                        updatedAt: room.updatedAt, isWorking: botModeRooms.room(id: room.roomID)?.isNativeWorking == true,
-                       canRename: room.canRename, canDelete: canDelete, memberIDs: room.members.map(\.profile))
+                       canRename: room.canRename, canDelete: canDelete, memberIDs: room.members.map(\.memberID))
         }
         fleet.selectedHostPlacementWriter = { [agents] placement, profileID in
             try await agents.setPlacement(placement, profileID: profileID)

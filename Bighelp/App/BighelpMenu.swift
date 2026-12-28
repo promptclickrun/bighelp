@@ -31,7 +31,7 @@ struct BighelpMenuHosts {
         if let registry, !registry.hosts.isEmpty {
             return BighelpMenuHosts(
                 hosts: registry.hosts.map {
-                    Host(id: $0.id.uuidString, name: $0.name, isSelected: $0.id == registry.selectedHostID)
+                    Host(id: $0.id.uuidString, name: registry.switcherName($0), isSelected: $0.id == registry.selectedHostID)
                 },
                 select: { id in registry.select(UUID(uuidString: id)) },
                 add: add

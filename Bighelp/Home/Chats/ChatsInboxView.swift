@@ -25,6 +25,8 @@ struct ChatsInboxContext {
     var unsentDraft: ((String) -> Bool?)? = nil
     /// The computer in use answers; while it doesn't, its last chats show under a note.
     var isConnected = true
+    /// Scheduled runs and Kanban workers in the list; nil where this computer can't list them.
+    var runs: HomeRunFilters? = nil
     /// `HomeHeaderBar`, drawn on top.
     let header: AnyView
     let onOpen: (ChatsInboxTarget) -> Void
@@ -37,6 +39,47 @@ struct ChatsInboxContext {
     var onOpenArchived: (() -> Void)? = nil
     /// The computer in use's own Sessions page: projects, imports from other apps.
     var onOpenThisComputer: (() -> Void)? = nil
+
+    var shownFleet: FleetStore? { showsEveryComputer ? fleet : nil }
+
+    /// Every chat of every computer shown, merged and in order, from the cache while nothing changed. The
+    /// Chats view lists them, and the Bots view puts them under their bots.
+    func rows(_ cache: ChatsInboxCache) -> [ChatsInboxRow] {
+        // Read every time, also on a cache hit: this is what draws the list again when chats change.
+        let records = catalog.presentedRecords
+        let hosts = shownFleet?.hosts ?? []
+        let selectedHostID = shownFleet?.selectedHostID
+        let computers: [ChatsInboxComputer] = hosts.compactMap { host in
+            guard host.id != selectedHostID, let snapshot = shownFleet?.snapshots[host.id] else { return nil }
+            return ChatsInboxComputer(id: host.id, name: host.name, chats: snapshot.chats, groups: snapshot.groups ?? [])
+        }
+        // Read on every draw: the catalog's revision doesn't move for what only an open chat's
+        // message box holds (files are never saved), so the Draft mark went stale. Two lookups a chat.
+        var unsentDrafts: [String: Bool] = [:]
+        if let unsentDraft {
+            for record in records {
+                if let unsent = unsentDraft(record.id) { unsentDrafts[record.id] = unsent }
+            }
+        }
+        let showsScheduled = runs?.scheduled.wrappedValue ?? false
+        let showsKanban = runs?.kanban.wrappedValue ?? false
+        let key = ChatsInboxCache.Key(
+            catalog: ObjectIdentifier(catalog), revision: catalog.presentedRevision, rooms: rooms,
+            codeSessionIDs: codeSessionIDs, selectedHostID: selectedHostID, computers: computers,
+            showsComputerTags: hosts.count > 1, unsentDrafts: unsentDrafts,
+            showsScheduled: showsScheduled, showsKanban: showsKanban)
+        return cache.rows(for: key) {
+            let summaries = catalog.recentSummaries(includeCronSessions: showsScheduled, includeKanbanSessions: showsKanban)
+                .map { summary in
+                    var summary = summary
+                    if let unsent = unsentDrafts[summary.id] { summary.hasDraft = unsent }
+                    return summary
+                }
+            return ChatsInboxProjection.rows(ChatsInboxInput(
+                sessions: summaries, rooms: rooms, codeSessionIDs: codeSessionIDs,
+                selectedHostID: selectedHostID, computers: computers, showsComputerTags: hosts.count > 1))
+        }
+    }
 }
 
 /// The first tab's Chats view: every chat on every computer in one list, Pinned on top, then the
@@ -73,6 +116,7 @@ struct ChatsInboxView: View {
     /// The chat whose Move to Project… sheet is open, with the mover it was opened with.
     @State private var projectMoveTarget: ChatsProjectMoveTarget?
     @State private var cache = ChatsInboxCache()
+    private let preferences = HomeListPreferences.shared
     /// Settings › Chat › Project names, the switch the Sessions list reads too.
     @AppStorage(ChatLayoutPreferences.showsChatProjectKey)
     private var showsProject = ChatLayoutPreferences.showsChatProjectByDefault
@@ -83,10 +127,13 @@ struct ChatsInboxView: View {
     var body: some View {
         let list = listState
         List {
-            BighelpSearchField(text: $search, prompt: String(localized: "Search chats"),
-                               accessibilityLabel: String(localized: "Search chats"),
-                               accessibilityIdentifier: "chats.search")
-                .bighelpListSearchRow(top: HomeHeaderBackground.fade)
+            HStack(spacing: BighelpTokens.space8) {
+                BighelpSearchField(text: $search, prompt: String(localized: "Search chats"),
+                                   accessibilityLabel: String(localized: "Search chats"),
+                                   accessibilityIdentifier: "chats.search")
+                HomeListOptionsMenu(place: .chats, runs: context.runs)
+            }
+            .bighelpListSearchRow(top: HomeHeaderBackground.fade)
             ChatsInboxChips(computers: list.chipComputers, statuses: context.fleet?.statuses ?? [:],
                             selection: $filter)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: BighelpTokens.space4, trailing: 0))
@@ -138,7 +185,7 @@ struct ChatsInboxView: View {
 
     // MARK: State
 
-    private var shownFleet: FleetStore? { context.showsEveryComputer ? context.fleet : nil }
+    private var shownFleet: FleetStore? { context.shownFleet }
 
     /// What one drawing shows, worked out from the cache.
     private struct ListState {
@@ -152,51 +199,22 @@ struct ChatsInboxView: View {
     }
 
     private var listState: ListState {
-        // Read every time, also on a cache hit: this is what draws the list again when chats change.
-        _ = context.catalog.presentedRecords
         let fleet = shownFleet
         let hosts = fleet?.hosts ?? []
         let showsComputers = hosts.count > 1
-        let selectedHostID = fleet?.selectedHostID
-        let computers: [ChatsInboxComputer] = hosts.compactMap { host in
-            guard host.id != selectedHostID, let snapshot = fleet?.snapshots[host.id] else { return nil }
-            return ChatsInboxComputer(id: host.id, name: host.name, chats: snapshot.chats, groups: snapshot.groups ?? [])
-        }
-        // Read on every draw: the catalog's revision doesn't move for what only an open chat's
-        // message box holds (files are never saved), so the Draft mark went stale. Two lookups a chat.
-        var unsentDrafts: [String: Bool] = [:]
-        if let unsentDraft = context.unsentDraft {
-            for record in context.catalog.presentedRecords {
-                if let unsent = unsentDraft(record.id) { unsentDrafts[record.id] = unsent }
-            }
-        }
-        let key = ChatsInboxCache.Key(
-            catalog: ObjectIdentifier(context.catalog),
-            revision: context.catalog.presentedRevision, rooms: context.rooms, codeSessionIDs: context.codeSessionIDs,
-            selectedHostID: selectedHostID, computers: computers, showsComputerTags: showsComputers,
-            unsentDrafts: unsentDrafts
-        )
-        let all = cache.rows(for: key) { [context] in
-            let summaries = context.catalog.recentSummaries(includeCronSessions: false).map { summary in
-                var summary = summary
-                if let unsent = unsentDrafts[summary.id] { summary.hasDraft = unsent }
-                return summary
-            }
-            return ChatsInboxProjection.rows(ChatsInboxInput(
-                sessions: summaries, rooms: context.rooms, codeSessionIDs: context.codeSessionIDs,
-                selectedHostID: selectedHostID, computers: computers, showsComputerTags: showsComputers))
-        }
+        let all = context.rows(cache)
         // A computer chip whose computer went (or that no longer shows) falls back to All.
         let effective: ChatsInboxFilter = switch filter {
         case .computer(let id) where !showsComputers || !hosts.contains(where: { $0.id == id }): .all
         default: filter
         }
-        let sections = cache.sections(effective, query: search, now: .now)
+        let sections = cache.sections(effective, query: search, grouping: preferences.chatsGrouping,
+                                      showsGroups: preferences.showsGroups, now: .now)
         var offline: [String] = []
         if let fleet {
             for host in hosts {
                 if case .computer(let id) = effective, id != host.id { continue }
-                if host.id == selectedHostID ? !context.isConnected : fleet.statuses[host.id].isUnreachable {
+                if host.id == fleet.selectedHostID ? !context.isConnected : fleet.statuses[host.id].isUnreachable {
                     offline.append(host.name)
                 }
             }
@@ -225,9 +243,11 @@ struct ChatsInboxView: View {
             let faces = ChatsInboxFaces(agents: context.agents, fleet: context.fleet)
             ForEach(list.sections) { section in
                 Section {
-                    ForEach(section.rows) { row in rowButton(row, faces: faces) }
+                    if isOpen(section) {
+                        ForEach(section.rows) { row in rowButton(row, faces: faces) }
+                    }
                 } header: {
-                    sectionHeader(section.kind)
+                    sectionHeader(section)
                 }
             }
         }
@@ -236,7 +256,8 @@ struct ChatsInboxView: View {
     private func rowButton(_ row: ChatsInboxRow, faces: ChatsInboxFaces) -> some View {
         Button { context.onOpen(row.target) } label: {
             ChatsInboxRowLabel(row: row, face: faces.face(for: row, activity: context.activity),
-                               activity: context.activity, showsProject: showsProject)
+                               activity: context.activity,
+                               showsProject: showsProject && preferences.chatsGrouping != .project)
         }
         .buttonStyle(.plain)
         // One menu for each row of the list, so a hold always acts on the row held. Right-click on the Mac.
@@ -297,15 +318,58 @@ struct ChatsInboxView: View {
         }
     }
 
-    private func sectionHeader(_ kind: ChatsInboxSection.Kind) -> some View {
-        let title: LocalizedStringKey = switch kind {
-        case .pinned: "Pinned"
-        case .today: "Today"
-        case .yesterday: "Yesterday"
-        case .earlier: "Earlier"
+    /// Only projects close, and a search looks in closed ones too.
+    private func isOpen(_ section: ChatsInboxSection) -> Bool {
+        switch section.kind {
+        case .project, .noProject:
+            !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !preferences.closedProjects.contains(section.id)
+        case .pinned, .today, .yesterday, .earlier: true
         }
-        return FleetSectionCaption(title: title)
-            .accessibilityIdentifier("chats.section.\(kind.rawValue)")
+    }
+
+    @ViewBuilder
+    private func sectionHeader(_ section: ChatsInboxSection) -> some View {
+        switch section.kind {
+        case .pinned: dayHeader("Pinned", section)
+        case .today: dayHeader("Today", section)
+        case .yesterday: dayHeader("Yesterday", section)
+        case .earlier: dayHeader("Earlier", section)
+        case .project(_, let name): projectHeader(Text(verbatim: name), systemImage: "folder", section)
+        case .noProject: projectHeader(Text("No project"), systemImage: "tray", section)
+        }
+    }
+
+    private func dayHeader(_ title: LocalizedStringKey, _ section: ChatsInboxSection) -> some View {
+        FleetSectionCaption(title: title)
+            .accessibilityIdentifier("chats.section.\(section.id)")
+    }
+
+    private func projectHeader(_ title: Text, systemImage: String, _ section: ChatsInboxSection) -> some View {
+        let open = isOpen(section)
+        return Button {
+            withAnimation(.snappy) { preferences.toggleProject(section.id) }
+        } label: {
+            HStack(spacing: BighelpTokens.space8) {
+                Image(systemName: systemImage).accessibilityHidden(true)
+                title.lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(section.rows.count, format: .number).foregroundStyle(theme.tertiaryText)
+                if !open, section.rows.contains(where: \.isUnread) {
+                    Circle().fill(theme.information).frame(width: 9, height: 9).accessibilityLabel("Unread")
+                }
+                Spacer(minLength: 0)
+                HomeDisclosureChevron(isOpen: open)
+            }
+            .font(.bighelp(.subheadline, weight: .semibold))
+            .foregroundStyle(theme.secondaryText)
+            .textCase(nil)
+            .frame(minHeight: BighelpTokens.hitTarget)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("chats.section.\(section.id)")
     }
 
     // MARK: Empty and more
@@ -412,12 +476,16 @@ final class ChatsInboxCache {
         /// The Draft marks that aren't the catalog's own: what open chats' message boxes hold, by
         /// chat. The revision doesn't move for these.
         var unsentDrafts: [String: Bool] = [:]
+        var showsScheduled = false
+        var showsKanban = false
     }
 
     private struct SectionsKey: Equatable {
         let generation: Int
         let filter: ChatsInboxFilter
         let query: String
+        let grouping: ChatsGrouping
+        let showsGroups: Bool
         let day: Date
     }
 
@@ -436,12 +504,16 @@ final class ChatsInboxCache {
     }
 
     /// The last `rows(for:build:)` result, filtered and put under its headers.
-    func sections(_ filter: ChatsInboxFilter, query: String, now: Date,
-                  calendar: Calendar = .current) -> [ChatsInboxSection] {
-        let key = SectionsKey(generation: generation, filter: filter, query: query, day: calendar.startOfDay(for: now))
+    func sections(_ filter: ChatsInboxFilter, query: String, grouping: ChatsGrouping = .date, showsGroups: Bool = true,
+                  now: Date, calendar: Calendar = .current) -> [ChatsInboxSection] {
+        let key = SectionsKey(generation: generation, filter: filter, query: query, grouping: grouping,
+                              showsGroups: showsGroups, day: calendar.startOfDay(for: now))
         if key == sectionsKey { return sections }
-        sections = ChatsInboxProjection.sections(ChatsInboxProjection.filter(rows, by: filter, matching: query),
-                                                 now: now, calendar: calendar)
+        let shown = ChatsInboxProjection.filter(rows, by: filter, matching: query, showsGroups: showsGroups)
+        sections = switch grouping {
+        case .date: ChatsInboxProjection.sections(shown, now: now, calendar: calendar)
+        case .project: ChatsInboxProjection.projectSections(shown)
+        }
         sectionsKey = key
         return sections
     }

@@ -156,6 +156,15 @@ final class DemoSessionCatalogClient: SessionCatalogClient {
             // A reply nobody has read yet, as Hermes lists one.
             isUnread: true,
             hasAcceptedMessage: true
+        ),
+        // A scheduled run and a Kanban worker, which only show when asked for.
+        SessionRecord(
+            id: "demo-scheduled-run", kind: .direct, agentIDs: ["travel"], title: "Morning fare check",
+            remoteSource: "cron", items: [], hasAcceptedMessage: true
+        ),
+        SessionRecord(
+            id: "demo-kanban-worker", kind: .direct, agentIDs: ["travel"], title: "Compare rail passes",
+            remoteSource: SessionRecord.kanbanSource, items: [], hasAcceptedMessage: true
         )
     ] + (1...48).map { index in
         let agentIDs: [String] = switch index % 6 {

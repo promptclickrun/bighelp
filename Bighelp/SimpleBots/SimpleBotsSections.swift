@@ -287,11 +287,14 @@ struct SimpleBotsSectionEditor {
 enum SimpleBotsMenuAction: Hashable {
     case newChat, pin, unpin, rearrange, moveToSection, markRead, markUnread, botProfile, groupSettings
     /// A divider comes before these.
-    case hide, deleteGroupChat
+    case hide, showOnHome, deleteGroupChat
 
     /// New Chat, Pin (Unpin when pinned), Rearrange, Move to Section, Mark Read or Unread, Bot
     /// Profile, then Hide. The primary bot has no Pin or Hide.
-    static func bot(isPrimary: Bool, isPinned: Bool, canPin: Bool, canFile: Bool, isUnread: Bool) -> [Self] {
+    static func bot(isPrimary: Bool, isPinned: Bool, canPin: Bool, canFile: Bool, isUnread: Bool,
+                    isHidden: Bool = false) -> [Self] {
+        // One the Hidden bots filter shows: it has no place on the home to change.
+        if isHidden { return [.newChat, .botProfile, .showOnHome] }
         var actions: [Self] = [.newChat]
         if isPinned, !isPrimary { actions.append(.unpin) } else if !isPrimary, canPin { actions.append(.pin) }
         actions.append(.rearrange)
@@ -304,7 +307,8 @@ enum SimpleBotsMenuAction: Hashable {
     /// Like a bot's: Pin (Unpin when pinned), Rearrange, Move to Section, Mark Read or Unread, Group
     /// Settings, then Hide and Delete Group Chat. Each only where it can work.
     static func group(isPinned: Bool, canPin: Bool, canFile: Bool, isUnread: Bool, hasSettings: Bool,
-                      canHide: Bool, canDelete: Bool) -> [Self] {
+                      canHide: Bool, canDelete: Bool, isHidden: Bool = false) -> [Self] {
+        if isHidden { return (hasSettings ? [.groupSettings] : []) + [.showOnHome] }
         var actions: [Self] = []
         if isPinned { actions.append(.unpin) } else if canPin { actions.append(.pin) }
         actions.append(.rearrange)
@@ -316,7 +320,7 @@ enum SimpleBotsMenuAction: Hashable {
         return actions
     }
 
-    var startsGroup: Bool { self == .hide || self == .deleteGroupChat }
+    var startsGroup: Bool { [.hide, .showOnHome, .deleteGroupChat].contains(self) }
 }
 
 #if DEBUG

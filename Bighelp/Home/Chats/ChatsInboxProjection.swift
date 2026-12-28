@@ -30,16 +30,27 @@ enum ChatsInboxFilter: Hashable {
     case unread
 }
 
-/// A run of rows under one header: Pinned, then by day.
+/// A run of rows under one header: Pinned, then by day, or one project's chats.
 struct ChatsInboxSection: Identifiable, Equatable {
-    enum Kind: String, Equatable {
+    enum Kind: Hashable {
         case pinned, today, yesterday, earlier
+        case project(id: String, name: String)
+        case noProject
     }
 
     let kind: Kind
     let rows: [ChatsInboxRow]
 
-    var id: Kind { kind }
+    var id: String {
+        switch kind {
+        case .pinned: "pinned"
+        case .today: "today"
+        case .yesterday: "yesterday"
+        case .earlier: "earlier"
+        case .project(let id, _): "project.\(id)"
+        case .noProject: "no-project"
+        }
+    }
 }
 
 /// The Chats list as a pure function of what the stores hold: merged, the computer in use's copies
@@ -77,9 +88,11 @@ enum ChatsInboxProjection {
     }
 
     /// The chip and the search text on top of the merged rows. Search looks at titles and previews.
-    static func filter(_ rows: [ChatsInboxRow], by filter: ChatsInboxFilter, matching query: String) -> [ChatsInboxRow] {
+    static func filter(_ rows: [ChatsInboxRow], by filter: ChatsInboxFilter, matching query: String,
+                       showsGroups: Bool = true) -> [ChatsInboxRow] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return rows.filter { row in
+            guard showsGroups || !row.isGroup else { return false }
             switch filter {
             case .all: break
             case .computer(let id): guard row.hostID == id else { return false }
@@ -112,5 +125,34 @@ enum ChatsInboxProjection {
         return [ChatsInboxSection.Kind.pinned, .today, .yesterday, .earlier].compactMap { kind in
             byKind[kind].map { ChatsInboxSection(kind: kind, rows: $0) }
         }
+    }
+
+    /// One section for each project, the one with the newest chat first, then the chats in none. A pinned
+    /// chat leads its own project. Another computer's copy names no project, so its chats are in none.
+    static func projectSections(_ rows: [ChatsInboxRow]) -> [ChatsInboxSection] {
+        var byID: [String: (name: String, rows: [ChatsInboxRow])] = [:]
+        var loose: [ChatsInboxRow] = []
+        for row in rows {
+            guard let name = row.projectName else { loose.append(row); continue }
+            byID[row.projectID ?? name, default: (name, [])].rows.append(row)
+        }
+        let projects = byID.map { id, group in
+            (newest: group.rows.map(\.updatedAt).max() ?? .distantPast,
+             section: ChatsInboxSection(kind: .project(id: id, name: group.name), rows: group.rows))
+        }
+        .sorted { ($0.newest, $1.section.id) > ($1.newest, $0.section.id) }
+        .map(\.section)
+        return projects + (loose.isEmpty ? [] : [ChatsInboxSection(kind: .noProject, rows: loose)])
+    }
+
+    /// Each bot's own chats, in the rows' order, by the Bots view's bot ID: the profile with one computer,
+    /// the computer and profile (`FleetID`) with every computer shown.
+    static func byBot(_ rows: [ChatsInboxRow], namesComputers: Bool) -> [String: [ChatsInboxRow]] {
+        var chats: [String: [ChatsInboxRow]] = [:]
+        for row in rows where !row.isGroup && row.memberIDs.count == 1 {
+            guard namesComputers else { chats[row.memberIDs[0], default: []].append(row); continue }
+            if let hostID = row.hostID { chats[FleetID.make(hostID, row.memberIDs[0]), default: []].append(row) }
+        }
+        return chats
     }
 }

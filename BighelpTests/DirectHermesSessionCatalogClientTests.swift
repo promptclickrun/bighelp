@@ -685,6 +685,25 @@ struct DirectHermesSessionCatalogClientTests {
                 "The app's own list still finds the sessions that are working now.")
     }
 
+    /// Kanban workers' chats stay out the same way, until the Bots or Chats view asks for them (#1143).
+    @Test(arguments: [(false, false), (false, true), (true, true)])
+    func kanbanWorkersStayOutOfTheListUntilAskedFor(scheduled: Bool, kanban: Bool) async throws {
+        let workspace = try SessionWorkspaceStub()
+        workspace.handler = { operation, _ in
+            if operation == .profilesList { return Self.profiles() }
+            return ["sessions": .array([Self.session(id: "s-0")]), "total": .integer(1), "offset": .integer(0),
+                    "limit": .integer(100)]
+        }
+        let client = DirectHermesSessionCatalogClient(
+            workspace: workspace, owner: workspace.owner!, currentOwner: { workspace.owner },
+            listsScheduledRuns: { scheduled }, listsKanbanWorkers: { kanban })
+        #expect(try await client.list().count == 1)
+        let excluded = workspace.calls.first { $0.operation == .sessionsList }?.payload["exclude_sources"]?.string
+        #expect(excluded?.split(separator: ",").contains("kanban") == !kanban)
+        #expect(excluded?.split(separator: ",").contains("cron") == !scheduled)
+        #expect(workspace.calls.contains { $0.operation == .nativeSessionActiveList })
+    }
+
     /// Hermes 0.21.x `/api/sessions` (#215): no `has_more`, and pinned sessions back-filled onto
     /// every page past the limit, so a pinned row repeats. More than 100 sessions must still list.
     @Test func pinnedRowsRepeatOnEveryStockHermesPage() async throws {

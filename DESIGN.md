@@ -151,7 +151,18 @@ preview, never beside it, so the preview stays whole at large text; a list group
 row's menu shows the chat's project beside Move to Project…, and the move sheet lists that project first, then the
 rest by name. The Chats view follows the same switch: a chat on the computer in use shows its project on a line of
 its own under the preview, and its hold menu has the same Move to Project…. Another computer's chat shows no
-project, because its copy on the phone carries none. Projects sorts by Recently used or Name, saved on the device. Where the computer keeps read state, the
+project, because its copy on the phone carries none.
+
+**View options** is the round list button beside the search in both views. It picks the view and what the view shows, and the
+device keeps each pick. Bots: Faces on top (the first view), Bots only (one compact row for every bot and group chat, all
+the same size, the primary bot too) or Bots and chats (each bot's row opens to its own chats and stays open). Chats: By
+date or By project, where a project's heading closes and stays closed. Show has Group chats, Hidden bots (Bots view),
+and Scheduled runs and Kanban workers, both off at first. Those two add the computer in use's runs only, and another
+computer's chats sit under No project, because its copy on the phone carries neither. No view changes the primary bot:
+New chat still starts with it. The compact rows keep an order of their own on the device; the computer keeps the order
+of Faces on top.
+
+Projects sorts by Recently used or Name, saved on the device. Where the computer keeps read state, the
 row's menu and leading swipe have Mark Read and Mark Unread.
 
 **Today** is a grid of panels under the header: Needs you on top while something waits (a card with the count and the

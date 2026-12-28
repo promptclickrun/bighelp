@@ -4821,6 +4821,28 @@
         }
       }
     },
+    "Bots and chats": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots und Chats"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots and chats"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "机器人和聊天"
+          }
+        }
+      }
+    },
     "Bots ask each other for help": {
       "comment": "Simplified Chinese draft for one Settings (#976); fluent-speaker review pending.",
       "localizations": {
@@ -4909,6 +4931,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "机器人之间的消息"
+          }
+        }
+      }
+    },
+    "Bots only": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur Bots"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "仅机器人"
           }
         }
       }
@@ -5185,6 +5229,50 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "按钮包括消息框和头像。⌘+ 和 ⌘− 也可以更改文字大小。"
+          }
+        }
+      }
+    },
+    "By date": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nach Datum"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By date"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "按日期"
+          }
+        }
+      }
+    },
+    "By project": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nach Projekt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "按项目"
           }
         }
       }
@@ -6055,6 +6143,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "聊天持续保留"
+          }
+        }
+      }
+    },
+    "Chats with %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats mit %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chats with %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "与 %@ 的聊天"
           }
         }
       }
@@ -7112,6 +7222,50 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "编程会话只能以文字开头"
+          }
+        }
+      }
+    },
+    "Collapsed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eingeklappt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapsed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已折叠"
+          }
+        }
+      }
+    },
+    "Collapsed, %lld": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eingeklappt, %lld"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapsed, %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已折叠，%lld"
           }
         }
       }
@@ -9685,6 +9839,28 @@
         }
       }
     },
+    "Drag your bots and group chats into the order you want, then tap Save. This list’s order stays on this device.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ziehe deine Bots und Gruppenchats in die gewünschte Reihenfolge und tippe dann auf Sichern. Die Reihenfolge dieser Liste bleibt auf diesem Gerät."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drag your bots and group chats into the order you want, then tap Save. This list’s order stays on this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "将机器人和群聊拖到你想要的顺序，然后轻点“保存”。此列表的顺序仅保存在这台设备上。"
+          }
+        }
+      }
+    },
     "Drag your bots and group chats into the order you want, then tap Save. To keep this order on your other devices too, update the Bighelp plugin on this computer.": {
       "comment": "Rearrange in Bots mode when this computer's plugin can't keep the order (#857); fluent-speaker review pending.",
       "localizations": {
@@ -10398,6 +10574,50 @@
         }
       }
     },
+    "Expanded": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausgeklappt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已展开"
+          }
+        }
+      }
+    },
+    "Expanded, %lld": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausgeklappt, %lld"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded, %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已展开，%lld"
+          }
+        }
+      }
+    },
     "Experience": {
       "comment": "Initial Simplified Chinese draft; fluent-speaker review pending.",
       "localizations": {
@@ -10440,6 +10660,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "眼睛、形状和动作"
+          }
+        }
+      }
+    },
+    "Faces on top": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gesichter oben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Faces on top"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "头像置顶"
           }
         }
       }
@@ -12330,6 +12572,28 @@
         }
       }
     },
+    "Hidden bots": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausgeblendete Bots"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden bots"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "隐藏的机器人"
+          }
+        }
+      }
+    },
     "Hide": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {
@@ -13499,6 +13763,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "无法使用看板"
+          }
+        }
+      }
+    },
+    "Kanban workers": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kanban-Worker"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kanban workers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "看板工作者"
           }
         }
       }
@@ -24557,6 +24843,28 @@
         }
       }
     },
+    "Show more": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mehr anzeigen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "显示更多"
+          }
+        }
+      }
+    },
     "Show on Home": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {
@@ -31021,6 +31329,28 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "视图"
+          }
+        }
+      }
+    },
+    "View options": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ansichtsoptionen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "视图选项"
           }
         }
       }

@@ -76,7 +76,17 @@ extension RootShellView {
         }
     }
 
-    private var chatsInboxContext: ChatsInboxContext {
+    /// The computer leaves these chats out until they're asked for, so a change reads the list again.
+    private var homeRunFilters: HomeRunFilters {
+        let settings = settings
+        let catalog = sessionCatalog
+        func reload() { Task { @MainActor in try? await catalog.load(requireAuthoritativeRefresh: true) } }
+        return HomeRunFilters(
+            scheduled: Binding(get: { settings.showCronSessions }, set: { settings.showCronSessions = $0; reload() }),
+            kanban: Binding(get: { settings.showKanbanSessions }, set: { settings.showKanbanSessions = $0; reload() }))
+    }
+
+    var chatsInboxContext: ChatsInboxContext {
         var header = homeHeaderContext(.chats)
         header.viewSwitch = homeViewSwitch
         if let newGroupChatAction {
@@ -94,6 +104,7 @@ extension RootShellView {
             unsentDraft: { features.unsentDraft($0) },
             // Nothing says so while the keeper's quiet tries run.
             isConnected: nativeWorkspaceStore == nil || connectionKeeper.state != .disconnected,
+            runs: homeRunFilters,
             header: AnyView(HomeHeaderBar(context: header)),
             onOpen: { openInboxChat($0) },
             onChange: { changeInboxChat($0, $1) },

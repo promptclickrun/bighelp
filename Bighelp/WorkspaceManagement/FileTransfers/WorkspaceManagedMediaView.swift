@@ -62,7 +62,7 @@ struct WorkspaceManagedMediaView: View {
     @ViewBuilder
     private var mediaSurface: some View {
         if playback.isReady {
-            VideoPlayer(player: playback.player)
+            SoundingVideoPlayer(player: playback.player, audio: playback.audio)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .background(.black)
                 .accessibilityLabel(playback.isVideo ? "Video preview" : "Audio player")

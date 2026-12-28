@@ -82,6 +82,7 @@ final class ChatAttachmentPlayback: NSObject, AVAudioPlayerDelegate {
     private func resume() throws {
         guard !isPlaying, !failed, let player else { return }
         guard LiveVoiceCurrentCall.shared.call == nil else { throw VoiceAudioSessionError.heldByLiveCall }
+        VideoPlaybackAudio.pauseAll()
         claim = try sessionCoordinator.acquire(for: .attachmentPlayback)
         observeAudioSession()
         if player.currentTime >= player.duration { player.currentTime = 0 }
@@ -91,6 +92,12 @@ final class ChatAttachmentPlayback: NSObject, AVAudioPlayerDelegate {
         }
         isPlaying = true
         publishNowPlaying()
+    }
+
+    /// Every sound and video a chat plays, for a call, a voice chat or a change of computer.
+    static func stopAll() {
+        shared.stop()
+        VideoPlaybackAudio.pauseAll()
     }
 
     func pause() {
@@ -412,7 +419,7 @@ struct ChatAttachmentPreviewView: View {
                             .accessibilityIdentifier("chat.attachment.markdown.mode")
                         }
                 } else if saveDestination == .photosVideo, let previewURL {
-                    VideoPlayer(player: AVPlayer(url: previewURL))
+                    ChatVideoPlayer(url: previewURL)
                         .background(.black)
                 } else if case .unavailable(let error)? = saveDestination {
                     ContentUnavailableView(

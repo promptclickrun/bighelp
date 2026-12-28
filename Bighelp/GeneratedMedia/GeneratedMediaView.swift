@@ -219,12 +219,13 @@ private struct GeneratedMediaVideoView: View {
     @State private var temporaryDirectory: URL?
     @State private var isUnavailable = false
     @State private var isPlaying = false
+    @State private var audio = VideoPlaybackAudio()
     @BighelpThemeReader private var theme
 
     var body: some View {
         Group {
             if let player {
-                VideoPlayer(player: player)
+                SoundingVideoPlayer(player: player, audio: audio)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .background(.black)
                     .clipShape(.rect(cornerRadius: BighelpTokens.radius12))
@@ -235,13 +236,13 @@ private struct GeneratedMediaVideoView: View {
                     .overlay(alignment: .bottomLeading) {
                         Button {
                             if player.timeControlStatus == .playing {
-                                player.pause()
+                                audio.pause()
                             } else {
                                 if let item = player.currentItem,
                                    player.currentTime() >= item.duration {
                                     player.seek(to: .zero)
                                 }
-                                player.play()
+                                audio.play()
                             }
                         } label: {
                             Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
@@ -277,17 +278,17 @@ private struct GeneratedMediaVideoView: View {
             await prepare()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { player?.pause() }
+            if phase != .active { audio.pause() }
         }
         .onDisappear {
-            player?.pause()
+            audio.detach()
             player = nil
             removeTemporaryFile()
         }
     }
 
     private func prepare() async {
-        player?.pause()
+        audio.detach()
         player = nil
         isUnavailable = false
         removeTemporaryFile()
@@ -309,6 +310,7 @@ private struct GeneratedMediaVideoView: View {
             guard isPlayable else { throw CocoaError(.fileReadCorruptFile) }
             let preparedPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             preparedPlayer.actionAtItemEnd = .pause
+            audio.attach(preparedPlayer)
             player = preparedPlayer
         } catch is CancellationError {
             removeTemporaryFile()

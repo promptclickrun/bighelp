@@ -806,7 +806,10 @@ Code mode.
   scope, `setYOLO`) before the first message. A refused YOLO sends nothing and says so (`CodeStartError.yoloRefused`).
 - A first message that starts with `/` takes the chat's own send path, which runs it as a command (`/plan` expands
   to its planning prompt there); `submitWithoutWaiting` (`prompt.submit`) would send it as plain text. The `/` list
-  loads before the session exists: `commands.catalog` with `profile` and `cwd`, no `session_id`.
+  loads before the session exists: `commands.catalog` with `profile` and `cwd`, no `session_id`. Hermes v1 refuses
+  `cwd`, and a `session_id` it doesn't hold: the app's own chat ID never works there, so the catalog asks with the
+  attached `runtimeID` and, when a scope is refused, with the profile alone (#1144). v1 also has no
+  `session.compress` and runs no `/compress`: every way to compact goes through `DirectHermesCompaction`.
 - Markdown files open in `MarkdownFileSheet` through Hermes' `/api/fs/read-text` and `/api/fs/write-text`
   (`HostTextFileAccess`; demo: `DemoHostTextFiles`). Save re-reads first and never overwrites a file that changed
   without asking. IDE chats link Markdown paths (`HostFileLink`, `opensHostFiles`) against the session's folder.

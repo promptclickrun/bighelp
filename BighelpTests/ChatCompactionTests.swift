@@ -124,6 +124,101 @@ struct ChatCompactionTests {
         try await fixture.client.compact(conversationID: fixture.client.conversationID)
         #expect(fixture.model.compaction == nil)
     }
+
+    // MARK: Hermes v1 (#1144), with the answers a 1.0.3 gateway gives
+
+    @Test(arguments: [false, true])
+    func compactWorksOnHermesV1(namesItsTurns: Bool) async throws {
+        let fixture = try CompactionFixture()
+        defer { fixture.close() }
+        try await fixture.client.recover(epoch: "epoch")
+        fixture.rpc.isV1 = true
+        if namesItsTurns { fixture.client.noteExecutionGeneration(.integer(29)) }
+        try await fixture.client.compact(conversationID: fixture.client.conversationID)
+        #expect(fixture.rpc.calls.map(\.method)
+            == (namesItsTurns ? [] : ["session.compress"]) + ["session.resume", "session.mutate"])
+        var mutation = try #require(fixture.rpc.calls.last?.params)
+        #expect(mutation.removeValue(forKey: "request_id")?.string?.isEmpty == false)
+        // A closed set of fields: a `profile` here is refused as invalid_params.
+        #expect(mutation == ["session_id": .string("runtime"), "operation": .string("compress"),
+                             "payload": .object([:]), "expected_revision": .integer(30),
+                             "expected_generation": .integer(30)])
+        #expect(fixture.model.compaction?.phase == .done)
+    }
+
+    /// A rename or another device moved the chat on between the read and the request: read again, once.
+    @Test(arguments: [1, 2])
+    func aMovedChatIsReadAgainOnce(conflicts: Int) async throws {
+        let fixture = try CompactionFixture()
+        defer { fixture.close() }
+        try await fixture.client.recover(epoch: "epoch")
+        fixture.rpc.isV1 = true
+        fixture.rpc.conflicts = conflicts
+        if conflicts == 1 {
+            try await fixture.client.compact(conversationID: fixture.client.conversationID)
+            #expect(fixture.model.compaction?.phase == .done)
+        } else {
+            await #expect(throws: DirectHermesError.self) {
+                try await fixture.client.compact(conversationID: fixture.client.conversationID)
+            }
+            #expect(fixture.model.compaction == nil)
+        }
+        #expect(fixture.rpc.calls.filter { $0.method == "session.mutate" }.count == 2)
+    }
+
+    @Test func nothingToFoldOnHermesV1ShowsNoDone() async throws {
+        let fixture = try CompactionFixture()
+        defer { fixture.close() }
+        try await fixture.client.recover(epoch: "epoch")
+        fixture.rpc.isV1 = true
+        fixture.rpc.mutation = ["operation": .string("compress"), "status": .string("noop"),
+                                "summary": .object(["noop": .boolean(true),
+                                                    "headline": .string("No changes from compression: 0 messages")])]
+        try await fixture.client.compact(conversationID: fixture.client.conversationID)
+        #expect(fixture.model.compaction == nil)
+    }
+
+    /// The commit's own event, for a compaction that outlasted its request or ran on another device.
+    @Test func hermesV1sCommitSaysDone() async throws {
+        let fixture = try CompactionFixture()
+        defer { fixture.close() }
+        try await fixture.client.recover(epoch: "epoch")
+        fixture.client.receive(.init(type: "session.updated", sessionID: "runtime",
+                                     payload: ["operation": .string("rename"), "revision": .integer(31)], sequence: nil))
+        #expect(fixture.model.compaction == nil)
+        fixture.client.receive(.init(type: "session.updated", sessionID: "runtime",
+                                     payload: ["operation": .string("compress"), "revision": .integer(32)], sequence: nil))
+        #expect(fixture.model.compaction?.phase == .done)
+        #expect(fixture.model.lastCompactionAt != nil)
+    }
+
+    /// v1 lists /compress and refuses it as a command; typed, it compacts and says what Hermes reports.
+    @Test(arguments: ["/compress", "/compact keep the names"])
+    func typedCompressRunsOnHermesV1(text: String) async throws {
+        let fixture = try CompactionFixture()
+        defer { fixture.close() }
+        try await fixture.client.recover(epoch: "epoch")
+        fixture.rpc.isV1 = true
+        fixture.model.draft = text
+        await fixture.model.send()
+        #expect(fixture.rpc.calls.map(\.method) == ["slash.exec", "session.resume", "session.mutate"])
+        #expect(fixture.rpc.calls.last?.params["payload"]
+            == .object(text == "/compress" ? [:] : ["focus": .string("keep the names")]))
+        #expect(fixture.model.items.contains {
+            $0.content == .message("Compressed: 60 → 56 messages\nApprox request size: ~12,420 → ~3,429 tokens")
+        })
+        #expect(fixture.model.failureMessage == nil)
+        #expect(!fixture.model.isSending)
+        #expect(fixture.client.journal.unresolved.isEmpty)
+        #expect(!fixture.client.needsRecovery)
+    }
+
+    @Test func onlyCompressIsRunAnotherWay() {
+        #expect(DirectHermesCompaction.focus(typed: " /Compress here 4 ") == "here 4")
+        #expect(DirectHermesCompaction.focus(typed: "/compress") == "")
+        #expect(DirectHermesCompaction.focus(typed: "/compression") == nil)
+        #expect(DirectHermesCompaction.focus(typed: "compress") == nil)
+    }
 }
 
 @MainActor
@@ -155,6 +250,15 @@ private final class CompactionFixture {
 private final class CompactionRPC: DirectHermesRPC {
     var onEvent: ((DirectHermesEvent) -> Void)?
     var compressReceipt: [String: BighelpJSONValue] = [:]
+    var isV1 = false
+    var conflicts = 0
+    var mutation: [String: BighelpJSONValue] = [
+        "session_id": .string("runtime"), "revision": .integer(31), "execution_generation": .integer(31),
+        "operation": .string("compress"), "message_count": .integer(56),
+        "summary": .object(["noop": .boolean(false), "aborted": .boolean(false),
+                            "headline": .string("Compressed: 60 → 56 messages"),
+                            "token_line": .string("Approx request size: ~12,420 → ~3,429 tokens"), "note": .null]),
+    ]
     private(set) var calls: [(method: String, params: [String: BighelpJSONValue])] = []
 
     func request(_ method: String, params: [String: BighelpJSONValue]) async throws -> BighelpJSONValue {
@@ -169,7 +273,22 @@ private final class CompactionRPC: DirectHermesRPC {
             return .object(["subagents": .array([])])
         case "session.compress":
             calls.append((method, params))
+            if isV1 { throw DirectHermesError.rpcRejected(code: -32601, message: .init("unknown method")) }
             return .object(compressReceipt)
+        case "slash.exec" where isV1:
+            calls.append((method, params))
+            throw DirectHermesError.rpcRejected(code: 4001, message: .init("unsupported_command"))
+        case "session.resume" where isV1:
+            calls.append((method, params))
+            return .object(["session_id": .string("runtime"), "stored_session_id": .string("runtime"),
+                            "revision": .integer(30), "execution_generation": .integer(30)])
+        case "session.mutate" where isV1:
+            calls.append((method, params))
+            if conflicts > 0 {
+                conflicts -= 1
+                throw DirectHermesError.rpcRejected(code: 4001, message: .init("revision_conflict"))
+            }
+            return .object(mutation)
         default:
             throw DirectHermesError.invalidResponse
         }

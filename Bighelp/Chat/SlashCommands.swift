@@ -190,19 +190,28 @@ final class DirectHermesSlashCommandCatalogClient: SlashCommandCatalogClient {
     func catalog(sessionID: String, agentID: String) async throws -> [SlashCommandDescriptor] {
         let profile = try DirectHermesCoreRequestScope.profile(agentID)
         let session = try DirectHermesCoreRequestScope.identifier(sessionID, maximum: 512)
-        let response = try await scope.perform(.commandsCatalog, [
-            "session_id": .string(session),
-            "profile": .string(profile),
-        ])
-        return try Self.decode(response)
+        return try await commands(profile: profile, scopedBy: ["session_id": .string(session)])
     }
 
     /// Hermes binds a session-less catalog to the profile, and to `cwd` for project-local skills.
     func draftCatalog(agentID: String, folder: String?) async throws -> [SlashCommandDescriptor] {
         let profile = try DirectHermesCoreRequestScope.profile(agentID)
-        var payload: [String: BighelpJSONValue] = ["profile": .string(profile)]
-        if let folder, !folder.isEmpty, folder.utf8.count <= 4_096 { payload["cwd"] = .string(folder) }
-        return try Self.decode(try await scope.perform(.commandsCatalog, payload))
+        guard let folder, !folder.isEmpty, folder.utf8.count <= 4_096 else {
+            return try await commands(profile: profile, scopedBy: [:])
+        }
+        return try await commands(profile: profile, scopedBy: ["cwd": .string(folder)])
+    }
+
+    /// The chat or folder only adds project skills. Hermes v1 refuses a session it doesn't hold (`not_found`)
+    /// and any `cwd` (`invalid_params`), so a refused scope is left out and the agent's own commands still load.
+    private func commands(profile: String,
+                          scopedBy extra: [String: BighelpJSONValue]) async throws -> [SlashCommandDescriptor] {
+        let payload: [String: BighelpJSONValue] = ["profile": .string(profile)]
+        do {
+            return try Self.decode(try await scope.perform(.commandsCatalog, payload.merging(extra) { $1 }))
+        } catch WorkspaceClientError.rejected where !extra.isEmpty {
+            return try Self.decode(try await scope.perform(.commandsCatalog, payload))
+        }
     }
 
     private static func decode(_ response: [String: BighelpJSONValue]) throws -> [SlashCommandDescriptor] {
@@ -362,7 +371,10 @@ final class SlashCommandCatalogModel {
     private let sessionID: String
     private let agentID: String
     private let client: any SlashCommandCatalogClient
-    private var hasLoaded = false
+    /// The session Hermes knows this chat by. The app's own chat ID isn't one, and Hermes v1 refuses it (#1144).
+    @ObservationIgnored var hermesSessionID: (@MainActor () -> String?)?
+    /// The session the shown list was asked for; nil until one loads.
+    @ObservationIgnored private var loadedSessionID: String?
 
     init(
         sessionID: String,
@@ -377,17 +389,22 @@ final class SlashCommandCatalogModel {
     var index: SlashCommandIndex { SlashCommandIndex(commands: commands) }
 
     func loadIfNeeded(for draft: String) async {
-        guard draft.hasPrefix("/"), !hasLoaded, !isLoading else { return }
+        guard draft.hasPrefix("/"), !isLoading else { return }
+        // A list from before the chat had its session lacks the project's own skills.
+        guard loadedSessionID == nil || (loadedSessionID == sessionID && requestSessionID != sessionID) else { return }
         await load()
     }
+
+    private var requestSessionID: String { hermesSessionID?() ?? sessionID }
 
     func load() async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        let session = requestSessionID
         do {
-            commands = try await catalogWithTransientDisconnectRecovery()
-            hasLoaded = true
+            commands = try await catalogWithTransientDisconnectRecovery(session)
+            loadedSessionID = session
             errorMessage = nil
         } catch is CancellationError {
             // Draft changes cancel the previous view task. Keep the catalog
@@ -401,7 +418,9 @@ final class SlashCommandCatalogModel {
         await load()
     }
 
-    private func catalogWithTransientDisconnectRecovery() async throws -> [SlashCommandDescriptor] {
+    private func catalogWithTransientDisconnectRecovery(
+        _ sessionID: String
+    ) async throws -> [SlashCommandDescriptor] {
         // The Link socket can be between its authenticated-ready states when
         // the user first types `/`. Give the durable socket loop a few bounded
         // opportunities to recover before exposing the retry UI. A timeout is

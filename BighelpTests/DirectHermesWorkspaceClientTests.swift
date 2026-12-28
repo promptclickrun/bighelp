@@ -426,6 +426,72 @@ struct DirectHermesWorkspaceClientTests {
     }
 }
 
+/// `commands.catalog` on Hermes v1.0.3, answered as a real gateway did (#1144): only `profile` and `session_id`,
+/// and only a session it holds.
+@MainActor
+struct HermesV1SlashCatalogTests {
+    private func makeClient(_ transport: WorkspaceTransportStub) throws -> DirectHermesSlashCommandCatalogClient {
+        let owner = WorkspaceOwner(authority: try .fixture(id: "test-host"), authenticationGeneration: UUID(),
+                                   connectionGeneration: UUID())
+        transport.result = .object(["pairs": .array([.array([.string("/compress"), .string("Compress")])])])
+        transport.refusal = { _, params in
+            if !Set(params.keys).isSubset(of: ["profile", "session_id"]) {
+                return .rpcRejected(code: 4001, message: .init("invalid_params"))
+            }
+            if let session = params["session_id"]?.string, session != "local-1" {
+                return .rpcRejected(code: 4001, message: .init("not_found"))
+            }
+            return nil
+        }
+        return DirectHermesSlashCommandCatalogClient(
+            workspace: DirectHermesWorkspaceClient(rpc: transport, http: transport, owner: owner,
+                                                   capabilities: .init(owner: owner), currentOwner: { owner }),
+            owner: owner, currentOwner: { owner })
+    }
+
+    @Test func theChatsOwnIDNeverHidesTheAgentsCommands() async throws {
+        let transport = WorkspaceTransportStub()
+        let commands = try await makeClient(transport).catalog(sessionID: "app-chat-id", agentID: "studio")
+        #expect(commands.map(\.name) == ["compress"])
+        #expect(transport.rpcRequests.map(\.params) == [
+            ["profile": .string("studio"), "session_id": .string("app-chat-id")], ["profile": .string("studio")],
+        ])
+    }
+
+    @Test func aNewChatInAFolderStillGetsItsCommands() async throws {
+        let transport = WorkspaceTransportStub()
+        let commands = try await makeClient(transport).draftCatalog(agentID: "studio", folder: "/work/site")
+        #expect(commands.map(\.name) == ["compress"])
+        #expect(transport.rpcRequests.map(\.params) == [
+            ["profile": .string("studio"), "cwd": .string("/work/site")], ["profile": .string("studio")],
+        ])
+    }
+
+    /// A lost connection isn't a refusal: it keeps its own error and is never asked again without the chat.
+    @Test func onlyARefusalDropsTheScope() async throws {
+        let transport = WorkspaceTransportStub()
+        let client = try makeClient(transport)
+        transport.failure = .notConnected
+        await #expect(throws: (any Error).self) { try await client.catalog(sessionID: "local-1", agentID: "studio") }
+        #expect(transport.rpcRequests.count == 1)
+    }
+
+    /// The list follows the chat onto its Hermes session, so the project's own skills come in.
+    @Test func theListAsksForTheSessionTheChatIsAttachedTo() async throws {
+        let transport = WorkspaceTransportStub()
+        let model = SlashCommandCatalogModel(sessionID: "app-chat-id", agentID: "studio", client: try makeClient(transport))
+        var attached: String?
+        model.hermesSessionID = { attached }
+        await model.loadIfNeeded(for: "/")
+        #expect(model.errorMessage == nil)
+        attached = "local-1"
+        await model.loadIfNeeded(for: "/co")
+        await model.loadIfNeeded(for: "/com")
+        #expect(transport.rpcRequests.map { $0.params["session_id"]?.string } == ["app-chat-id", nil, "local-1"])
+        #expect(model.commands.map(\.name) == ["compress"])
+    }
+}
+
 @MainActor
 private final class WorkspaceTransportStub: DirectHermesRPC, DirectHermesAuthenticatedHTTP {
     struct RPCRequest {
@@ -437,6 +503,7 @@ private final class WorkspaceTransportStub: DirectHermesRPC, DirectHermesAuthent
     var onRequest: (() -> Void)?
     var result: BighelpJSONValue = .object([:])
     var failure: DirectHermesError?
+    var refusal: ((String, [String: BighelpJSONValue]) -> DirectHermesError?)?
     var httpRequests: [DirectHermesHTTPRequest] = []
     var rpcRequests: [RPCRequest] = []
     var rpcCount = 0
@@ -445,6 +512,7 @@ private final class WorkspaceTransportStub: DirectHermesRPC, DirectHermesAuthent
         rpcRequests.append(RPCRequest(method: method, params: params))
         onRequest?()
         if let failure { throw failure }
+        if let refused = refusal?(method, params) { throw refused }
         return result
     }
     func request(_ request: DirectHermesHTTPRequest) async throws -> BighelpJSONValue {

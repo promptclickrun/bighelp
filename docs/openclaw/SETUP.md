@@ -1,6 +1,6 @@
 # Use OpenClaw and Hermes in Bighelp
 
-This branch supports token-authenticated OpenClaw Gateway protocol 4. The integration was tested against OpenClaw 2026.12.21 on Linux. Apple builds and real-device review are pending. See the [capability checklist](COVERAGE.md) before relying on a particular workflow.
+This branch supports token-authenticated OpenClaw Gateway protocol 4. The integration was tested against OpenClaw 2026.12.21 on Linux. On a Mac, the iPhone simulator app and the live create, reconnect and Hermes–OpenClaw switching tests were run against a stock OpenClaw 2026.12.22. Real-device review is pending. See the [capability checklist](COVERAGE.md) before relying on a particular workflow.
 
 ## Connect without a plugin
 
@@ -53,6 +53,7 @@ To mix agents in one conversation, open **New Group Chat**, select a local bot, 
 Use disposable hosts and fixture models. Keep tokens outside the repository, test logs and shared schemes. Follow the [chat checks](../DEVELOPMENT.md#chat-regression-checks).
 
 * Run the OpenClaw unit suites and `IndependentHostScopeTests`. The mixed-host test uses identical display names to exercise selection, relaunch, removal, Keychain separation and the legacy default.
+* For `DirectHermesLiveTests.testSwitchingBetweenLiveHermesAndOpenClawKeepsThemApart`, set both the OpenClaw variables below and `BIGHELP_ISOLATED_GATEWAY` (with `BIGHELP_ISOLATED_GATEWAY_TOKEN` if that Hermes needs one). Both fixture models return the `BIGHELP_…` word asked for. The OpenClaw one answers a message with `SLOW` in it with `slow0` to `slow119`, a word every tenth of a second.
 * For `DirectHermesLiveTests.testStockOpenClawCreateSendAndRecoverAfterReconnecting`, set `BIGHELP_ISOLATED_OPENCLAW` to the disposable HTTP loopback endpoint, `BIGHELP_ISOLATED_OPENCLAW_TOKEN` to its temporary token, and configure its local fixture model to return `BIGHELP_OPENCLAW_OK`. Run with no plugins installed. Run the existing isolated Hermes tests separately.
 * Exercise both choices on first run and Add Computer. Switch while a reply streams, switch back, and verify the saved draft, history and pending approvals. Check an interrupted network, a revoked token, an unapproved device, denied administration and a cold relaunch.
 * Install the optional plugin on the disposable Gateway. Confirm that a board entry created by a tool appears only for the correct agent, a device permission can be revoked, and a form cannot be answered by a different session. Disable the plugin and repeat ordinary chat. Test physical-device notifications, microphone and live voice separately.

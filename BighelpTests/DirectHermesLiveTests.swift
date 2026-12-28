@@ -57,6 +57,119 @@ final class DirectHermesLiveTests: XCTestCase {
         XCTAssertTrue(recovered.model.items.contains { $0.role == .assistant && $0.content == .message("BIGHELP_OPENCLAW_OK") })
     }
 
+    /// #1148: two live computers with one name, one of each software, through the app's own host list and workspace.
+    /// Switching away in the middle of an answer and back keeps each one's chats apart and finds the whole answer.
+    @MainActor
+    func testSwitchingBetweenLiveHermesAndOpenClawKeepsThemApart() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let hermes = env["BIGHELP_ISOLATED_GATEWAY"], URL(string: hermes)?.host == "127.0.0.1",
+              let claw = env["BIGHELP_ISOLATED_OPENCLAW"], URL(string: claw)?.host == "127.0.0.1",
+              let clawToken = env["BIGHELP_ISOLATED_OPENCLAW_TOKEN"], !clawToken.isEmpty else {
+            throw XCTSkip("Requires a disposable loopback Hermes and a disposable loopback OpenClaw Gateway")
+        }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = "app.loopdy.switch-test." + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let hosts = BighelpHostRegistry(root: root.appending(path: "hosts"), keychainService: suite,
+                                        independentRoot: root.appending(path: "independent"), defaults: preferences)
+        hosts.useIndependentWorkspace()
+        let connections = WorkspaceConnectionStore(hosts: hosts)
+        let selection = NativeWorkspaceSelectionStore(connections: connections,
+            settings: SettingsStore(defaults: preferences, legacyThemeLogoDirectory: root.appending(path: "logos")),
+            userIdentity: UserIdentityStore(defaults: preferences, avatarDirectory: root.appending(path: "avatars")),
+            directory: root.appending(path: "runtime"))
+        hosts.onNativeEvent = { host, event in selection.receive(host: host, event: event) }
+        var scopes: [String] = []
+        defer {
+            hosts.onNativeEvent = nil
+            selection.current?.retire()
+            for host in hosts.hosts { try? hosts.remove(host) }
+            for scope in scopes { UserDefaults().removePersistentDomain(forName: "app.loopdy.native-workspace." + scope) }
+            preferences.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        func texts(_ model: ChatModel) -> String {
+            model.items.compactMap { if case .message(let text) = $0.content { text } else { nil } }.joined(separator: "\n")
+        }
+        func use(_ host: BighelpConfiguredHost) async throws -> NativeWorkspaceRuntime {
+            hosts.select(host.id)
+            let workspace = try XCTUnwrap(hosts.selectedWorkspace)
+            if !workspace.isConnected { await workspace.reconnect() }
+            XCTAssertTrue(workspace.isConnected, workspace.status)
+            await selection.synchronize()
+            let runtime = try XCTUnwrap(selection.current, selection.errorMessage ?? "No workspace")
+            XCTAssertTrue(runtime.isReady, runtime.errorMessage ?? "Not ready")
+            return runtime
+        }
+        func add(_ address: String, _ auth: DirectHermesAuthInput, marker: String) async throws
+            -> (host: BighelpConfiguredHost, chat: SessionRecord, model: ChatModel) {
+            let (id, workspace) = try hosts.makePendingWorkspace()
+            await workspace.connect(address: address, auth: auth, allowPrivateHTTP: true)
+            XCTAssertTrue(workspace.isConnected, workspace.status)
+            let host = try hosts.commit(id, workspace: workspace, name: "Studio")
+            let runtime = try await use(host)
+            scopes.append(runtime.authority.cacheScopeID)
+            let record = try await runtime.sessions.createDirect(agentID: "default")
+            let route = AppRoute.chat(conversationID: record.id)
+            XCTAssertTrue(runtime.features.prepareNewChat(route))
+            guard case .chat(let model)? = runtime.features.preparedModel(for: route) else {
+                throw DirectHermesError.invalidResponse
+            }
+            _ = try await sendForVoiceWithTimeout(try XCTUnwrap(model.nativeConversationClient),
+                                                  message: "Reply with exactly \(marker).")
+            try await waitForNativeReply(model, client: try XCTUnwrap(model.nativeConversationClient), marker: marker)
+            return (host, record, model)
+        }
+        func reopen(_ chat: SessionRecord, in runtime: NativeWorkspaceRuntime) async throws -> ChatModel {
+            let route = AppRoute.chat(conversationID: chat.id)
+            _ = try runtime.features.prepareCachedForUserNavigation(route)
+            _ = try await runtime.features.startNavigationHydration(id: chat.id).value()
+            guard case .chat(let model)? = runtime.features.preparedModel(for: route) else {
+                throw DirectHermesError.invalidResponse
+            }
+            return model
+        }
+
+        let first = try await add(hermes, env["BIGHELP_ISOLATED_GATEWAY_TOKEN"].map { .token($0) } ?? .dashboard,
+                                  marker: "BIGHELP_HERMES_OK")
+        let second = try await add(claw, .openClaw(token: clawToken, deviceKey: OpenClawHandshake.newKey(), admin: false),
+                                   marker: "BIGHELP_CLAW_OK")
+        XCTAssertEqual(hosts.switcherName(first.host), "Studio · Hermes")
+        XCTAssertEqual(hosts.switcherName(second.host), "Studio · OpenClaw")
+
+        // Leave with OpenClaw's answer partly here: none of it reaches the Hermes chat.
+        second.model.draft = "SLOW please"
+        let sending = Task { await second.model.send() }
+        for _ in 0..<200 where !texts(second.model).contains("slow5") { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(texts(second.model).contains("slow5"), "The answer is streaming")
+        second.model.draft = "Unsent on OpenClaw"
+        var runtime = try await use(first.host)
+        XCTAssertFalse(runtime.sessions.session(id: second.chat.id) != nil)
+        let onHermes = try await reopen(first.chat, in: runtime)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertTrue(texts(onHermes).contains("BIGHELP_HERMES_OK"))
+        XCTAssertFalse(texts(onHermes).contains("BIGHELP_CLAW_OK") || texts(onHermes).contains("slow"))
+        XCTAssertEqual(onHermes.draft, "")
+        let client = try XCTUnwrap(onHermes.nativeConversationClient)
+        _ = try await sendForVoiceWithTimeout(client, message: "Reply with exactly BIGHELP_HERMES_AGAIN_OK.")
+        try await waitForNativeReply(onHermes, client: client, marker: "BIGHELP_HERMES_AGAIN_OK")
+
+        // Back: OpenClaw finished on its own computer, and the chat has the whole answer once.
+        await sending.value
+        try await Task.sleep(for: .seconds(8))
+        runtime = try await use(second.host)
+        XCTAssertFalse(runtime.sessions.session(id: first.chat.id) != nil)
+        let onClaw = try await reopen(second.chat, in: runtime)
+        try await waitForNativeReply(onClaw, client: try XCTUnwrap(onClaw.nativeConversationClient), marker: "slow119",
+                                     timeout: .seconds(20))
+        XCTAssertTrue(texts(onClaw).contains("BIGHELP_CLAW_OK"))
+        XCTAssertFalse(texts(onClaw).contains("BIGHELP_HERMES"))
+        XCTAssertEqual(texts(onClaw).components(separatedBy: "slow119").count, 2, "Once")
+        XCTAssertEqual(onClaw.items.filter { $0.role == .human && $0.content == .message("SLOW please") }.count, 1)
+        XCTAssertEqual(onClaw.draft, "Unsent on OpenClaw")
+    }
+
     @MainActor
     func testCreateSendAndReopenAgainstIsolatedGateway() async throws {
         guard let address = ProcessInfo.processInfo.environment["BIGHELP_ISOLATED_GATEWAY"],

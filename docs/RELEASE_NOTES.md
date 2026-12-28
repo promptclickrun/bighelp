@@ -3,6 +3,21 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.103
+
+### New
+
+- **OpenClaw computers:** when you add a computer, choose Hermes or OpenClaw. You can keep both kinds and switch between them. Each computer keeps its own sign-in, chats and drafts. OpenClaw does not need the Bighelp plugin for pairing, chats or switching.
+- **Bots from different computers in one group:** open New Group Chat and select bots under each computer. Keep Bighelp open while the bots answer.
+- **Browser previews:** when a bot uses its browser in a direct chat, you can see the page. You cannot control the page from the preview. Tap the picture to make it larger. The bot can also save a page under its answer, so you can open it later. On Hermes, update the Bighelp plugin to 3.59.0 or later.
+- **Product comparisons:** a chat card can show up to five products with prices and links. The full answer stays in the chat. On Hermes, update the Bighelp plugin to 3.59.0 or later.
+- **View options for Bots and Chats:** show your bots as faces, as a short list, or as a list with their chats. Group your chats by date or by project. You can also show scheduled runs and Kanban workers.
+
+### Fixed
+
+- **Video sound in Silent Mode:** a video in a chat now plays with sound when your iPhone is in Silent Mode.
+- **Commands on Hermes v1:** type / to see the command list again. You can also compact a chat.
+
 ## 2.6.102
 
 ### Fixed

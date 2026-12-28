@@ -40,6 +40,68 @@ final class DirectHermesLiveTests: XCTestCase {
         XCTAssertTrue(restored.model.items.contains { $0.role == .assistant && $0.content == .message("BIGHELP_FOLLOWUP_1_OK") })
     }
 
+    /// #1144 on a stock Hermes v1 gateway: the / commands of an open chat and of a draft with a folder, typed
+    /// /compress, and Usage › Compact. The fixture model answers "Reply with exactly BIGHELP_…" with that word.
+    @MainActor
+    func testCommandsAndCompactingAgainstIsolatedHermesV1() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["BIGHELP_ISOLATED_GATEWAY"], URL(string: address)?.host == "127.0.0.1",
+              env["BIGHELP_ISOLATED_GATEWAY_IS_V1"] == "1" else {
+            throw XCTSkip("Requires a disposable loopback Hermes v1 gateway and local fixture model")
+        }
+        let vault = DirectHermesKeychainVault(service: "app.loopdy.gateway-test." + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = DirectHermesWorkspaceStore(vault: vault, drafts: .init(root: root))
+        defer {
+            store.suspendForPresentationExit()
+            try? vault.delete()
+            try? FileManager.default.removeItem(at: root)
+        }
+        await store.connect(address: address, auth: env["BIGHELP_ISOLATED_GATEWAY_TOKEN"].map { .token($0) } ?? .dashboard,
+                            allowPrivateHTTP: true)
+        XCTAssertTrue(store.isConnected, store.status)
+        store.selectedProfile = "default"
+        await store.newChat()
+        let chat = try XCTUnwrap(store.selectedChat, store.status)
+        for number in 1...6 {
+            _ = try await sendForVoiceWithTimeout(chat.client, message: "Reply with exactly BIGHELP_TURN_\(number)_OK.")
+            try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_TURN_\(number)_OK")
+        }
+
+        // The catalog asks as the composer does, over this connection.
+        let connection = try XCTUnwrap(chat.client.rpc as? DirectHermesClient)
+        let owner = WorkspaceOwner(authority: try XCTUnwrap(connection.savedConnection.workspaceAuthority),
+                                   authenticationGeneration: UUID(), connectionGeneration: UUID())
+        let workspace = DirectHermesWorkspaceClient(rpc: connection, http: connection, owner: owner,
+                                                    capabilities: .init(owner: owner), currentOwner: { owner })
+        let catalog = DirectHermesSlashCommandCatalogClient(workspace: workspace, owner: owner, currentOwner: { owner })
+        let bound = SlashCommandCatalogModel(sessionID: chat.client.conversationID, agentID: "default", client: catalog)
+        bound.hermesSessionID = { chat.client.runtimeID }
+        await bound.loadIfNeeded(for: "/")
+        XCTAssertNil(bound.errorMessage)
+        XCTAssertGreaterThan(bound.commands.count, 20, "An open chat lists Hermes' commands")
+        let unheld = try await catalog.catalog(sessionID: "bighelp-chat-hermes-never-saw", agentID: "default")
+        XCTAssertGreaterThan(unheld.count, 20, "So does one Hermes doesn't hold")
+        let draft = try await catalog.draftCatalog(agentID: "default", folder: "/tmp")
+        XCTAssertGreaterThan(draft.count, 20, "And a draft with a folder")
+
+        // Usage › Compact, then the chat still answers.
+        try await chat.client.compact(conversationID: chat.client.conversationID)
+        _ = try await sendForVoiceWithTimeout(chat.client, message: "Reply with exactly BIGHELP_AFTER_COMPACT_OK.")
+        try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_AFTER_COMPACT_OK")
+
+        // Typed: a compaction, never a message to the model, whose answer to other text is "hello from fake".
+        chat.model.draft = "/compress"
+        await chat.model.send()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertNil(chat.model.failureMessage)
+        XCTAssertFalse(chat.model.isSending)
+        XCTAssertFalse(chat.model.items.contains { $0.content == .message("hello from fake") },
+                       "/compress never reaches the model")
+        _ = try await sendForVoiceWithTimeout(chat.client, message: "Reply with exactly BIGHELP_AFTER_TYPED_OK.")
+        try await waitForNativeReply(chat.model, client: chat.client, marker: "BIGHELP_AFTER_TYPED_OK")
+    }
+
     /// #1133 and #1135 on a stock Hermes v1 gateway. Its fixture model must answer a message
     /// with SLOW_TURN by calling a read-only tool again and again, so the turn runs long enough.
     @MainActor

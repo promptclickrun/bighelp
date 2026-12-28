@@ -177,6 +177,13 @@ extension DirectHermesConversationClient {
                             guard self.generation == owner, self.pendingID == submission.id else { return }
                             result = try await self.rpc.request(
                                 "command.dispatch", params: Self.dispatchParams(typed: message, base: self.sessionParams))
+                        } catch where method == "slash.exec" && DirectHermesCompaction.isUnsupportedCommand(error)
+                            && DirectHermesCompaction.focus(typed: message) != nil {
+                            // Hermes v1 lists /compress and compacts another way.
+                            guard self.generation == owner, self.pendingID == submission.id else { return }
+                            let receipt = try await self.compact(
+                                focus: DirectHermesCompaction.focus(typed: message), usesMutation: true)
+                            result = .object(["output": receipt["message"] ?? .string("")])
                         }
                         guard self.generation == owner, self.pendingID == submission.id else { return }
                         var response = result.object ?? [:]
@@ -344,25 +351,33 @@ extension DirectHermesConversationClient {
         status = "Stop requested"
     }
 
-    /// Advanced › Compact: Hermes folds the chat's earlier messages into a summary
-    /// (`session.compress`), the same chat with a lighter context. The rail shows at once
+    /// Usage › Compact: Hermes folds the chat's earlier messages into a summary
+    /// (`DirectHermesCompaction`), the same chat with a lighter context. The rail shows at once
     /// and follows Hermes' own status; the receipt adds the exact before and after. A
     /// compaction outlasting the request carries on, and its status still ends the rail.
     func compact(conversationID: String) async throws {
         try validate(conversationID)
+        do {
+            // Only Hermes v1 names its turns, and it only takes the new way.
+            try await compact(focus: nil, usesMutation: executionGeneration != nil)
+        } catch DirectHermesError.timedOut {}
+    }
+
+    @discardableResult
+    func compact(focus: String?, usesMutation: Bool) async throws -> [String: BighelpJSONValue] {
         let owner = generation
         model?.beginCompaction()
         let receipt: [String: BighelpJSONValue]
         do {
-            receipt = try await rpc.request("session.compress", params: sessionParams).object ?? [:]
-        } catch DirectHermesError.timedOut {
-            if owner == generation { model?.releaseRequestedCompaction() }
-            return
+            receipt = try await DirectHermesCompaction.run(rpc: rpc, sessionID: runtimeID, profile: profile,
+                                                           focus: focus, usesMutation: usesMutation)
         } catch {
-            if owner == generation { model?.cancelCompaction() }
+            guard owner == generation else { throw error }
+            if case .timedOut = error as? DirectHermesError { model?.releaseRequestedCompaction() }
+            else { model?.cancelCompaction() }
             throw error
         }
-        guard owner == generation else { return }
+        guard owner == generation else { return receipt }
         switch receipt["status"]?.string {
         case "compressed" where (receipt["removed"]?.integer ?? 1) > 0:
             model?.finishCompaction(tokensBefore: receipt["before_tokens"]?.integer,
@@ -370,9 +385,10 @@ extension DirectHermesConversationClient {
         case "pending":
             break
         default:
-            // Too little to fold, or Hermes declined (another compaction holds the chat).
+            // Too little to fold, a preview, or Hermes declined (another compaction holds the chat).
             model?.cancelCompaction()
         }
+        return receipt
     }
 
     /// Hermes compacting this chat: "compressing" for one asked for, "compacting" for one it
@@ -380,6 +396,11 @@ extension DirectHermesConversationClient {
     /// "compacting" start nothing, and an automatic attempt the turn moves on from without a
     /// commit (nothing to fold, the default compressor's or a context engine's) leaves no Done.
     func trackCompaction(_ event: DirectHermesEvent, status: DirectHermesStatusUpdate?) {
+        // Hermes v1 commits a compaction asked for with this, just before its receipt.
+        if event.type == "session.updated", event.payload["operation"]?.string == "compress" {
+            model?.confirmCompaction()
+            return
+        }
         if let status {
             switch status.kind {
             case "compacted":

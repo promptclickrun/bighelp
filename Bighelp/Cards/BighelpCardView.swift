@@ -40,6 +40,8 @@ struct BighelpCardView: View {
                                isIntact: card.isDraftContentIntact)
         } else if let products = ShoppingProduct.comparison(in: card) {
             ShoppingComparisonView(products: products)
+        } else if let result = BrowserResult.result(in: card) {
+            BrowserResultCard(result: result)
         } else if let app = HTMLAppCard.app(in: card) {
             // An agent's app: the card opens it; its page never draws in the chat.
             HTMLAppCardView(app: app, cardID: card.id)

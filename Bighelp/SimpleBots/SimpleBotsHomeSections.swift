@@ -319,9 +319,10 @@ extension SimpleBotsHomeView {
             canPin: fleet != nil && SimpleBotsHomeProjection.canPin(group, home: home),
             canFile: context.fleet != nil && Self.canFile(.group(group)), isUnread: isUnread(group),
             hasSettings: settings != nil, canHide: fleet != nil,
-            canDelete: group.isOnGatewayInUse && context.onDeleteGroup != nil)
+            canDelete: group.isOnGatewayInUse && context.onDeleteGroup != nil, isHidden: sectioning.isHidden(group))
         ForEach(actions, id: \.self) { action in
-            if action == .deleteGroupChat, !actions.contains(.hide) { Divider() } else if action == .hide { Divider() }
+            if action == .deleteGroupChat, !actions.contains(.hide) { Divider() }
+            else if action == .hide || (action == .showOnHome && actions.count > 1) { Divider() }
             switch action {
             case .pin: Button("Pin", systemImage: "pin") { if let key = group.key { fleet?.setPinned(groupKey: key, true) } }
             case .unpin:
@@ -334,6 +335,8 @@ extension SimpleBotsHomeView {
                 Button("Hide", systemImage: "eye.slash", role: .destructive) {
                     if let key = group.key { fleet?.setHidden(groupKey: key, true) }
                 }
+            case .showOnHome:
+                Button("Show on Home", systemImage: "eye") { if let key = group.key { fleet?.setHidden(groupKey: key, false) } }
             case .deleteGroupChat:
                 Button("Delete Group Chat", systemImage: "trash", role: .destructive) { deletingGroup = group }
             case .newChat, .botProfile: EmptyView()

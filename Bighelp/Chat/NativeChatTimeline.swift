@@ -37,6 +37,8 @@ enum ChatCanvasRow: Identifiable, Equatable {
     case connector(ConnectorCardStore.Card)
     /// An agent asks to use a Device access tool that's off (`DeviceAccessCardStore`).
     case deviceAccess(DeviceAccessCardStore.Card)
+    /// What the running turn's browser shows (`BrowserLiveModel`), by turn.
+    case browserLive(String)
     case pending(String, Bool)
     /// A group member Hermes reports writing right now.
     case botTyping(TimelineSender)
@@ -71,6 +73,7 @@ enum ChatCanvasRow: Identifiable, Equatable {
         case .directClarification(let prompt): "chat.direct-clarification.\(prompt.id)"
         case .connector(let card): "chat.connector.\(card.id)"
         case .deviceAccess(let card): "chat.device-access.\(card.id)"
+        case .browserLive(let turnID): "chat.browser-live.\(turnID)"
         case .pending: "chat-pending"
         case .botTyping(let sender): "chat.bot-typing:\(sender.id)"
         case .failure: "chat.failure"
@@ -105,6 +108,7 @@ enum ChatCanvasRow: Identifiable, Equatable {
         case (.directClarification(let a), .directClarification(let b)): a == b
         case (.connector(let a), .connector(let b)): a == b
         case (.deviceAccess(let a), .deviceAccess(let b)): a == b
+        case (.browserLive(let a), .browserLive(let b)): a == b
         case (.pending(let a, let b), .pending(let c, let d)): a == c && b == d
         case (.botTyping(let a), .botTyping(let b)): a == b
         case (.turnFailure(let a, let b), .turnFailure(let c, let d)): a == c && b == d

@@ -181,7 +181,7 @@ final class VoiceModel {
         }
         guard meterState != .monitoring, meterState != .starting else { return }
 
-        ChatAttachmentPlayback.shared.stop()
+        ChatAttachmentPlayback.stopAll()
         monitoringGeneration &+= 1
         let generation = monitoringGeneration
         inputSmoother.reset()

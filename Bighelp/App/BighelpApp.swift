@@ -179,6 +179,14 @@ struct BighelpApp: App {
             guard let owner = connections.owner else { return nil }
             return (owner.cacheScopeID, HTMLAppsAPI(client: DirectHermesHTMLAppsClient(workspace: { connections.workspace })))
         }
+        BrowserPreviewHost.connection = {
+            if usesDemoWorkspace, !connections.isDirectSelected {
+                let scope = (try? WorkspaceAuthority.fixture(id: demoHosts.selectedHostID ?? "demo"))?.cacheScopeID ?? "demo"
+                return (scope, DemoBrowserPreviewsClient.shared)
+            }
+            guard let owner = connections.owner else { return nil }
+            return (owner.cacheScopeID, DirectHermesBrowserPreviewsClient(workspace: { connections.workspace }))
+        }
         let demoAgents = composition.agentDirectory
         Self.startBotsAppState(registry: hostRegistry, connections: connections, fleet: fleet,
                                settings: composition.settings, companions: composition.companion,

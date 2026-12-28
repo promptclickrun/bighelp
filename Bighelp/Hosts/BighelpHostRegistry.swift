@@ -90,7 +90,7 @@ final class BighelpHostRegistry {
     private(set) var hosts: [BighelpConfiguredHost] = []
     private(set) var selectedHostID: UUID? {
         didSet {
-            if selectedHostID != oldValue { ChatAttachmentPlayback.shared.stop() }
+            if selectedHostID != oldValue { ChatAttachmentPlayback.stopAll() }
         }
     }
     private(set) var selectedWorkspace: DirectHermesWorkspaceStore?
@@ -455,6 +455,7 @@ final class BighelpHostRegistry {
         ImageDraftStore.shared.eraseLocalData()
         // Agents' apps: their pages kept on the phone and what each page stored for itself.
         HTMLAppCache().eraseAll()
+        Task { await BrowserPictures.shared.eraseAll() }
         Task { await HTMLAppWebView.eraseStorage() }
         // Its Spaces: the panels leave Today and the phone's copy of them is erased, with their
         // waiting changes. Other computers keep theirs.
@@ -546,7 +547,7 @@ final class BighelpHostRegistry {
         let store = DirectHermesWorkspaceStore(vault: vault, drafts: drafts)
         store.onPlaybackAuthorityLost = { [weak self, weak store] in
             guard let self, let store, self.selectedWorkspace === store else { return }
-            ChatAttachmentPlayback.shared.stop()
+            ChatAttachmentPlayback.stopAll()
         }
         store.prepareChat = { [weak self] chat in
             guard let self, let host = self.hosts.first(where: { $0.id == id }) else { return }

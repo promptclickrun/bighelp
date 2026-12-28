@@ -585,6 +585,7 @@ final class ChatModel {
         (client as? ConversationFixtureClient)?.model = self
         scheduleGeneratedMediaResolutions()
         scheduleNativeGoalControlRefresh()
+        bindSlashCommandCatalog()
     }
 
     let richDraftRecovery = RichDraftRecoveryStore()
@@ -780,6 +781,11 @@ final class ChatModel {
 
     var slashCommandSuggestions: [SlashCommandDescriptor] {
         slashCommandCatalog?.index.suggestions(for: draft) ?? []
+    }
+
+    /// The catalog asks for the session this chat's client is attached to now.
+    private func bindSlashCommandCatalog() {
+        slashCommandCatalog?.hermesSessionID = { [weak self] in self?.nativeConversationClient?.runtimeID }
     }
 
     /// Refreshes the mounted session's typed command catalog after the live
@@ -1075,6 +1081,7 @@ final class ChatModel {
         self.client = client
         self.runtimeControls = runtimeControls
         self.slashCommandCatalog = slashCommandCatalog
+        bindSlashCommandCatalog()
         if var sourceSession {
             sourceSession.agentIDs = [agentID]
             sourceSession.remoteStoredID = nil

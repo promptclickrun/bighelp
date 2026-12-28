@@ -199,7 +199,7 @@ final class LiveVoiceModel {
     /// microphone/auth gate. Never started again by itself after it ends or fails.
     func start() {
         guard canStart else { return }
-        ChatAttachmentPlayback.shared.stop()
+        ChatAttachmentPlayback.stopAll()
         Telemetry.featureUsed(.voiceLive)
         currentCall.began(self)
         // Keep the host connection alive when the phone locks or Bighelp backgrounds,

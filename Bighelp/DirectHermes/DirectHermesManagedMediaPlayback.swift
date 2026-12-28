@@ -367,6 +367,7 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
     nonisolated let id = UUID()
     let file: HermesManagedFile
     let player = AVPlayer()
+    let audio: VideoPlaybackAudio
 
     private(set) var isPreparing = false
     private(set) var isReady = false
@@ -378,8 +379,10 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
     private var didStart = false
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
 
-    init(file: HermesManagedFile, reader: any DirectHermesManagedMediaReading) {
+    init(file: HermesManagedFile, reader: any DirectHermesManagedMediaReading,
+         audio: VideoPlaybackAudio? = nil) {
         self.file = file
+        self.audio = audio ?? VideoPlaybackAudio()
         let consumer = DirectHermesManagedMediaConsumer(file: file, reader: reader)
         self.consumer = consumer
         resourceLoader = DirectHermesManagedMediaResourceLoader(consumer: consumer)
@@ -427,7 +430,9 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
                     }
                 }
             }
-            player.play()
+            // Opening the file is the person's Play.
+            audio.attach(player)
+            audio.play()
         } catch {
             if error is CancellationError { retire(); return }
             fail(error)
@@ -459,6 +464,7 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
         statusObservation?.invalidate()
         statusObservation = nil
         resourceLoader.retire()
+        audio.detach()
         player.pause()
         player.replaceCurrentItem(with: nil)
         isReady = false

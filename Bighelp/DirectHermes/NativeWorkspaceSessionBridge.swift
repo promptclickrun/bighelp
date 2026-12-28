@@ -75,6 +75,8 @@ final class NativeWorkspaceSessionBridge: SessionCatalogClient {
     private let unavailable = NativeWorkspaceUnavailableClient()
     /// Sessions › Show Scheduled Runs: whether the list of chats takes each scheduled run's chat too.
     private let listsScheduledRuns: @MainActor () -> Bool
+    /// The Bots and Chats views' Kanban workers: whether the list takes their chats too.
+    private let listsKanbanWorkers: @MainActor () -> Bool
     lazy var box = WorkspaceOwnedClientBox<DirectHermesSessionCatalogClient>(
         connections: connections, authority: authority
     ) { [weak self] workspace, owner, currentOwner in
@@ -98,7 +100,8 @@ final class NativeWorkspaceSessionBridge: SessionCatalogClient {
                 try self.creationRepository.save(states)
                 self.creationStates = states
             },
-            listsScheduledRuns: self.listsScheduledRuns
+            listsScheduledRuns: self.listsScheduledRuns,
+            listsKanbanWorkers: self.listsKanbanWorkers
         )
         let saved = self.creationStates
         let usable = Self.restorableCreationStates(saved, scopeID: self.authority.cacheScopeID, owner: owner)
@@ -113,8 +116,10 @@ final class NativeWorkspaceSessionBridge: SessionCatalogClient {
 
     init(connections: WorkspaceConnectionStore, authority: WorkspaceAuthority, directory: URL,
          protectedData: any BighelpProtectedDataAvailabilityProviding = BighelpSystemProtectedDataAvailability(),
-         listsScheduledRuns: @escaping @MainActor () -> Bool = { false }) throws {
+         listsScheduledRuns: @escaping @MainActor () -> Bool = { false },
+         listsKanbanWorkers: @escaping @MainActor () -> Bool = { false }) throws {
         self.listsScheduledRuns = listsScheduledRuns
+        self.listsKanbanWorkers = listsKanbanWorkers
         self.connections = connections
         self.authority = authority
         drafts = DirectHermesDraftStore(root: directory.appending(path: "submission-journals", directoryHint: .isDirectory))

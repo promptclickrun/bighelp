@@ -128,6 +128,7 @@ struct ChatView: View {
     @State private var sessionTitleErrorMessage = ""
     @State private var isRenamingSessionTitle = false
     @State var timelineController = ChatTimelineController()
+    @State var browserLive = BrowserLiveModel()
     @State var fittingRailScrollRequest = ChatRailScrollRequest()
     @State private var companionCompletionTracker = CompanionCompletionTracker()
     @State private var companionReaction: CompanionReaction = .idle

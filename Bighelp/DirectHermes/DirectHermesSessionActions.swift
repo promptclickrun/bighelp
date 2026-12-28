@@ -420,7 +420,6 @@ final class DirectHermesSessionActions {
         case status = "session.status"
         case usage = "session.usage"
         case contextBreakdown = "session.context_breakdown"
-        case compress = "session.compress"
         case undo = "session.undo"
         case save = "session.save"
         case setWorkingDirectory = "session.cwd.set"
@@ -545,12 +544,14 @@ final class DirectHermesSessionActions {
     }
 
     func compress(focusTopic: String? = nil) async throws -> DirectHermesCompressionResult {
-        var extras: [String: BighelpJSONValue] = [:]
-        if let focusTopic {
-            try Self.validateText(focusTopic, maximumBytes: 131_072, allowsEmpty: false)
-            extras["focus_topic"] = .string(focusTopic)
-        }
-        let object = try Self.object(try await request(.compress, extras: extras, mutation: true, requiresIdle: true))
+        if let focusTopic { try Self.validateText(focusTopic, maximumBytes: 131_072, allowsEmpty: false) }
+        guard let connection = authority() else { throw DirectHermesError.notConnected }
+        if !connection.canMutate { throw DirectHermesWorkspaceError.reviewRequired }
+        if connection.isRunning { throw DirectHermesWorkspaceError.nativeTurnActive }
+        let object = try await DirectHermesCompaction.run(
+            rpc: connection.rpc, sessionID: connection.runtimeSessionID, profile: profile, focus: focusTopic,
+            usesMutation: false)
+        guard connection.isCurrent() else { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         return DirectHermesCompressionResult(
             status: try Self.optionalString("status", in: object),
             removed: try Self.optionalNonnegativeInteger("removed", in: object),

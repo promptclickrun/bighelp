@@ -113,7 +113,8 @@ extension RootShellView {
             onOpenGroup: { roomID in
                 guard let owner else { return }
                 handleAgentWorkspaceAction(.init(owner: owner, action: .openGroup(roomID: roomID)))
-            }
+            },
+            chats: chatsInboxContext
         )
     }
 

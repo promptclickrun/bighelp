@@ -266,6 +266,11 @@ final class SettingsStore {
         didSet { defaults.set(showCronSessions, forKey: Keys.showCronSessions) }
     }
 
+    /// The Bots and Chats views' Kanban workers: a chat for each task a worker ran.
+    var showKanbanSessions: Bool {
+        didSet { defaults.set(showKanbanSessions, forKey: Keys.showKanbanSessions) }
+    }
+
     /// Reveals host administration (files, gateways, plugins, logs, ...) in Settings.
     /// Off by default so everyday use stays a simple messaging app.
     var nerdModeEnabled: Bool {
@@ -465,6 +470,7 @@ final class SettingsStore {
             forKey: Keys.showCronSessions,
             default: false
         )
+        showKanbanSessions = defaults.bool(forKey: Keys.showKanbanSessions, default: false)
         nerdModeEnabled = defaults.bool(forKey: Keys.nerdMode, default: false)
         if defaults === UserDefaults.standard {
             BighelpActivityDetailLevel.showsNerdLine = defaults.bool(forKey: Keys.nerdMode, default: false)
@@ -751,6 +757,7 @@ private extension SettingsStore {
         static let showProjectChanges = "loopdy.chat.showProjectChanges"
         static let organizeChatsByProjects = "loopdy.sessions.organizeByProjects"
         static let showCronSessions = "loopdy.sessions.showCronSessions"
+        static let showKanbanSessions = "bighelp.sessions.show-kanban-workers"
         static let nerdMode = "loopdy.settings.nerd-mode"
         static let allHostsMode = HomeSettingsMigration.Keys.everyComputer
         static let homeView = HomeSettingsMigration.Keys.homeView

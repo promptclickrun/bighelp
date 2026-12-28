@@ -40,6 +40,8 @@ struct SimpleBotsContext {
     /// Hermes' group chats on the gateway in use, with or without messages, and how one opens by its room.
     var rooms: [HermesBotModeRoomSummary] = []
     var onOpenGroup: ((String) -> Void)? = nil
+    /// The Chats view's list, for each bot's own chats under its row; nil leaves them out.
+    var chats: ChatsInboxContext? = nil
 }
 
 /// Show every computer: every gateway's bots in one home, the gateway in use's live and the
@@ -272,6 +274,28 @@ enum SimpleBotsHomeProjection {
                     sections: sections)
     }
 
+    /// The compact list (`BotsLayout.isCompact`): one row for every bot and group chat, in a section or not,
+    /// with nobody on top. The primary bot takes its place among the others: it's pinned as the default agent,
+    /// which would otherwise keep it first. New chats still start with it.
+    static func list(bots: [SimpleBotsBot], primaryID: String?, pinnedIDs: [String],
+                     latest: [String: SimpleBotsLatest], groups: [SimpleBotsGroup], order: [String] = [],
+                     showsHidden: Bool = false, sectioning: SimpleBotsSectioning = .init()) -> Home {
+        let pins = pinnedIDs.filter { $0 != primaryID }
+        let shownBots = bots.filter { showsHidden || !$0.isHidden }
+        let shownGroups = groups.filter { showsHidden || !sectioning.isHidden($0) }
+        let items = shownBots.map { bot in
+            SimpleBotsItem(kind: .bot(bot), preview: latest[bot.id]?.preview, date: latest[bot.id]?.date,
+                           isPinned: pins.contains(bot.id))
+        } + shownGroups.map { group in
+            SimpleBotsItem(kind: .group(group), preview: group.preview, date: group.updatedAt,
+                           isPinned: sectioning.isPinned(group))
+        }
+        return Home(primary: bots.first { !$0.isHidden && $0.id == primaryID },
+                    pinned: shownPins(bots.filter { !$0.isHidden }, primaryID: primaryID, pinnedIDs: pinnedIDs),
+                    pinnedGroups: sectioning.pinnedGroups.compactMap { key in shownGroups.first { $0.key == key } },
+                    rows: sorted(items, order: order, pinnedIDs: pins), latest: latest)
+    }
+
     /// In the order the person dragged them, any not placed yet first; without an order, pinned
     /// ones, then by their latest chat (none last, by name).
     static func sorted(_ items: [SimpleBotsItem], order: [String], pinnedIDs: [String]) -> [SimpleBotsItem] {
@@ -470,6 +494,10 @@ struct SimpleBotsHomeView: View {
     @State private var dragTranslation: CGSize = .zero
     @State private var frames: [String: CGRect] = [:]
     private static let arrangeSpace = "simple-bots.arrange"
+    @State var chatsCache = ChatsInboxCache()
+    /// How many chats an open bot shows, once someone asked for more.
+    @State var shownChats: [String: Int] = [:]
+    let preferences = HomeListPreferences.shared
     let unread = SimpleBotsUnreadStore.shared
     let order = SimpleBotsOrderStore.shared
     /// Filter by Gateway: the gateway shown (its ID), or every one (empty).
@@ -483,6 +511,7 @@ struct SimpleBotsHomeView: View {
         let topOrder = arranging?.top ?? self.order.order(scope: topScope)
         // A section's page rearranges its members: the home's order around them stays.
         let listOrder = sectionID == nil ? order : SimpleBotsHomeProjection.placing(order, in: self.order.order(scope: listScope))
+        if isCompact { return compactHome(order: listOrder) }
         guard let gateways = context.gateways else {
             return SimpleBotsHomeProjection.home(
                 profiles: context.agents.profiles, primaryID: context.agents.primaryAgentID,
@@ -490,6 +519,7 @@ struct SimpleBotsHomeView: View {
                 summaries: context.catalog.recentSummaries(includeCronSessions: false),
                 order: listOrder, topOrder: topOrder, picture: { context.agents.avatarURL(for: $0) },
                 groupHost: groupHost, rooms: context.rooms, sectioning: sectioning)
+                .filtered(preferences, hidden: hiddenItems(latest: nil))
         }
         let shown = filteredGateway
         return SimpleBotsHomeProjection.home(
@@ -497,6 +527,7 @@ struct SimpleBotsHomeView: View {
             pinnedIDs: gateways.pinnedIDs, latest: gateways.latest,
             groups: gateways.groups.filter { shown == nil || $0.hostID == shown }, order: listOrder, topOrder: topOrder,
             sectioning: sectioning)
+            .filtered(preferences, hidden: hiddenItems(latest: gateways.latest))
     }
 
     /// The gateway in use, which its group chats' sections, pins and hides go by.
@@ -516,8 +547,9 @@ struct SimpleBotsHomeView: View {
         return id
     }
 
-    /// The order is one across gateways with every computer shown, and per gateway without it.
-    var listScope: String { context.gateways == nil ? context.scope : "multi-gateway" }
+    /// The order is one across gateways with every computer shown, and per gateway without it. The compact
+    /// list holds bots the faces and sections hold otherwise, so it keeps an order of its own.
+    var listScope: String { (isCompact ? "compact|" : "") + (context.gateways == nil ? context.scope : "multi-gateway") }
     var topScope: String { "top|" + listScope }
 
     // MARK: Acting on a bot (on another gateway with every computer shown)
@@ -593,8 +625,12 @@ struct SimpleBotsHomeView: View {
                         if !home.sections.isEmpty {
                             sectionGrid(home)
                         }
-                        ForEach(home.rows) { item in
-                            row(item, home: home)
+                        if isCompact {
+                            compactRows(home)
+                        } else {
+                            ForEach(home.rows) { item in
+                                row(item, home: home)
+                            }
                         }
                     }
                     .padding(.bottom, BighelpTokens.space32)
@@ -695,6 +731,7 @@ struct SimpleBotsHomeView: View {
                 .bighelpPlainButtonStyle(.rounded(12))
                 .accessibilityLabel("Search bots")
                 .accessibilityIdentifier("simple-bots.search")
+                HomeListOptionsMenu(place: .bots, runs: context.chats?.runs)
                 if let gateways = context.gateways?.filter {
                     gatewayFilterButton(gateways)
                 }
@@ -867,20 +904,23 @@ struct SimpleBotsHomeView: View {
     }
 
     /// `hostName`: a section page's rows name their computer when it spans several.
+    /// `hasUnreadChat`: a compact row speaks for all of its bot's chats.
     @ViewBuilder
-    func row(_ item: SimpleBotsItem, home: SimpleBotsHomeProjection.Home, hostName: String? = nil) -> some View {
+    func row(_ item: SimpleBotsItem, home: SimpleBotsHomeProjection.Home, hostName: String? = nil,
+             isCompact: Bool = false, hasUnreadChat: Bool = false) -> some View {
         switch item.kind {
         case .bot(let bot):
             Button {
                 openBot(bot)
             } label: {
                 SimpleBotsRowLabel(
-                    face: AnyView(botFace(bot, size: 56)),
+                    face: AnyView(botFace(bot, size: SimpleBotsRowLabel.faceSize(isCompact: isCompact))
+                        .opacity(bot.isHidden ? 0.5 : 1)),
                     title: bot.name, role: [bot.role, hostName].compactMap { $0?.isEmpty == false ? $0 : nil }
                         .joined(separator: " · "),
                     preview: item.preview, date: item.date,
-                    isUnread: isUnread(bot), isPinned: item.isPinned,
-                    activityKey: bot.activityKey, activity: context.activity)
+                    isUnread: isUnread(bot) || hasUnreadChat, isPinned: item.isPinned, isHidden: bot.isHidden,
+                    isCompact: isCompact, activityKey: bot.activityKey, activity: context.activity)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -896,10 +936,12 @@ struct SimpleBotsHomeView: View {
             Button {
                 openGroup(group)
             } label: {
-                SimpleBotsRowLabel(face: AnyView(SimpleBotsGroupFace(members: group.members, size: 56)),
+                SimpleBotsRowLabel(face: AnyView(SimpleBotsGroupFace(
+                                       members: group.members, size: SimpleBotsRowLabel.faceSize(isCompact: isCompact))),
                                    title: group.title, role: hostName,
                                    preview: item.preview, date: item.date,
-                                   isUnread: isUnread(group), isPinned: item.isPinned)
+                                   isUnread: isUnread(group), isPinned: item.isPinned,
+                                   isHidden: sectioning.isHidden(group), isCompact: isCompact)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -920,7 +962,7 @@ struct SimpleBotsHomeView: View {
     @ViewBuilder
     private func botMenu(_ bot: SimpleBotsBot, isPrimary: Bool, home: SimpleBotsHomeProjection.Home) -> some View {
         let actions = SimpleBotsMenuAction.bot(isPrimary: isPrimary, isPinned: isPinned(bot), canPin: canPin(bot, home: home),
-                                               canFile: context.fleet != nil, isUnread: isUnread(bot))
+                                               canFile: context.fleet != nil, isUnread: isUnread(bot), isHidden: bot.isHidden)
         ForEach(actions, id: \.self) { action in
             if action.startsGroup { Divider() }
             switch action {
@@ -943,6 +985,8 @@ struct SimpleBotsHomeView: View {
                     if let gateways = context.gateways, bot.profile == nil { gateways.hide(bot) }
                     else if let profile = bot.profile { hide(profile) }
                 }
+            case .showOnHome:
+                Button("Show on Home", systemImage: "eye") { unhide(bot) }
             case .groupSettings, .deleteGroupChat: EmptyView()
             }
         }
@@ -964,7 +1008,7 @@ struct SimpleBotsHomeView: View {
         guard let arranging else { return }
         if sectionID == nil {
             order.set(arranging.list, scope: listScope)
-            order.set(arranging.top, scope: topScope)
+            if !isCompact { order.set(arranging.top, scope: topScope) }
         } else {
             order.set(SimpleBotsHomeProjection.placing(arranging.list, in: order.order(scope: listScope)), scope: listScope)
         }
@@ -978,8 +1022,11 @@ struct SimpleBotsHomeView: View {
         return List {
             Group {
                 if showsTop, !home.top.isEmpty { topRow(home) }
-                // A computer whose plugin can't keep the order: it stays on this device only.
-                Text(BotsAppStateSync.shared.phoneOnlyScopes.contains(context.scope)
+                // The compact list has an order of its own: the computer keeps only the home's with faces on top.
+                // A computer whose plugin can't keep that one: it stays on this device only.
+                Text(isCompact
+                     ? "Drag your bots and group chats into the order you want, then tap Save. This list’s order stays on this device." as LocalizedStringKey
+                     : BotsAppStateSync.shared.phoneOnlyScopes.contains(context.scope)
                      ? "Drag your bots and group chats into the order you want, then tap Save. To keep this order on your other devices too, update the Bighelp plugin on this computer." as LocalizedStringKey
                      : "Drag your bots and group chats into the order you want, then tap Save.")
                     .font(.bighelp(.footnote))
@@ -1123,6 +1170,12 @@ struct SimpleBotsHomeView: View {
         }
     }
 
+    private func unhide(_ bot: SimpleBotsBot) {
+        var placement = bot.placement ?? AgentListPlacement()
+        placement.isHidden = false
+        Task { @MainActor in try? await context.savePlacement(bot, placement) }
+    }
+
     var unreadDot: some View {
         Circle().fill(theme.information).frame(width: 9, height: 9).accessibilityLabel("Unread")
     }
@@ -1156,10 +1209,15 @@ struct SimpleBotsRowLabel: View {
     let date: Date?
     let isUnread: Bool
     let isPinned: Bool
+    var isHidden = false
+    /// The compact list's row: a smaller face and closer lines, the same for every bot.
+    var isCompact = false
     var activityKey: String? = nil
     var activity: BotChatActivityStore? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @BighelpThemeReader private var theme
+
+    static func faceSize(isCompact: Bool) -> CGFloat { isCompact ? 36 : 56 }
 
     /// Read here, so only this row redraws when its bot's state changes.
     private var busy: BotChatActivity? {
@@ -1168,9 +1226,10 @@ struct SimpleBotsRowLabel: View {
     }
 
     var body: some View {
-        HStack(spacing: BighelpTokens.space16) {
-            face.frame(width: 56, height: 56)
-            VStack(alignment: .leading, spacing: 3) {
+        let size = Self.faceSize(isCompact: isCompact)
+        HStack(spacing: isCompact ? BighelpTokens.space12 : BighelpTokens.space16) {
+            face.frame(width: size, height: size)
+            VStack(alignment: .leading, spacing: isCompact ? 1 : 3) {
                 if typeSize.isAccessibilitySize {
                     // The largest text sizes: each part on a line of its own, so none is cut off.
                     HStack(spacing: BighelpTokens.space8) {
@@ -1196,22 +1255,22 @@ struct SimpleBotsRowLabel: View {
                 }
                 if let busy, let line = busy.line {
                     Text(line)
-                        .font(.bighelp(.body, weight: .medium))
+                        .font(.bighelp(isCompact ? .subheadline : .body, weight: .medium))
                         .foregroundStyle(lineColor(busy))
                         .lineLimit(1)
                         // The row says it as its value.
                         .accessibilityHidden(true)
                 } else if let preview = preview.map(SessionPreviewText.plain), !preview.isEmpty {
                     Text(preview)
-                        .font(.bighelp(.body))
+                        .font(.bighelp(isCompact ? .subheadline : .body))
                         .foregroundStyle(theme.secondaryText)
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
         }
         .padding(.horizontal, BighelpTokens.space20)
-        .padding(.vertical, BighelpTokens.space12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, isCompact ? 6 : BighelpTokens.space12)
+        .frame(maxWidth: .infinity, minHeight: BighelpTokens.hitTarget, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -1227,8 +1286,8 @@ struct SimpleBotsRowLabel: View {
 
     private var titleText: some View {
         Text(title)
-            .font(.bighelp(.title3, weight: isUnread ? .semibold : .medium))
-            .foregroundStyle(theme.primaryText)
+            .font(.bighelp(isCompact ? .body : .title3, weight: isUnread ? .semibold : .medium))
+            .foregroundStyle(isHidden ? theme.secondaryText : theme.primaryText)
     }
 
     @ViewBuilder
@@ -1252,6 +1311,12 @@ struct SimpleBotsRowLabel: View {
                 .font(.bighelp(.caption2))
                 .foregroundStyle(theme.tertiaryText)
                 .accessibilityLabel("Pinned")
+        }
+        if isHidden {
+            Image(systemName: "eye.slash")
+                .font(.bighelp(.caption2))
+                .foregroundStyle(theme.tertiaryText)
+                .accessibilityLabel("Hidden")
         }
     }
 

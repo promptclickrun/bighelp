@@ -381,7 +381,10 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     }
 
     func request(_ method: String, params: [String: BighelpJSONValue]) async throws -> BighelpJSONValue {
-        try await request(method, params: params, timeoutNanoseconds: 45_000_000_000)
+        let compacts = method == "session.compress"
+            || (method == "session.mutate" && params["operation"]?.string == "compress")
+        return try await request(method, params: params, timeoutNanoseconds: compacts
+            ? DirectHermesCompaction.timeoutNanoseconds : 45_000_000_000)
     }
 
     /// Registers only methods the app can actually fulfill. Missing handlers are

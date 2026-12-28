@@ -18,6 +18,7 @@ extension ChatView {
                 rows.append(.divider("Group chat started"))
             }
             rows += transcript()
+            if let live = browserLive.shown { rows.append(.browserLive(live.turnID)) }
             rows += model.stagedSends.map { ChatCanvasRow.staged($0.item) }
             rows += model.bigFileSends.map(ChatCanvasRow.staged)
         }
@@ -104,6 +105,7 @@ extension ChatView {
                 .environment(\.chatMessageContinuesPrevious, continuedIDs.contains(row.id))
                 .environment(\.chatAgentFileRetry, agentFileRetry)
         }
+        .modifier(BrowserLiveFollowing(model: browserLive, target: model.browserLiveTarget ?? demoBrowserLiveTarget))
         .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
         // Only the timeline's rows share one loader (sheets over the chat keep their own).
         // Rows read the focus themselves, so an unchanged row still stops or starts its loader.
@@ -289,6 +291,7 @@ extension ChatView {
                 ConnectorInlineCard(store: store, card: card)
             }
         case .deviceAccess(let card): DeviceAccessInlineCard(store: .shared, card: card)
+        case .browserLive: BrowserLiveCard(model: browserLive)
         case .pending(let name, let isGroup): PendingMessageView(agentName: name, isGroup: isGroup)
         case .botTyping(let sender): GroupTypingView(stableID: sender.id, sender: senderResolver.display(for: sender))
         case .failure(let message): failure(message: message)

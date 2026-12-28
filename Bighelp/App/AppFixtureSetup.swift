@@ -105,6 +105,10 @@ enum AppFixtureSetup {
            let index = initialSessions.firstIndex(where: { $0.id == "demo-finance" }) {
             initialSessions[index] = ConversationFixtures.htmlAppsPreview
         }
+        if usesFixtures, arguments.contains("-test-browser-results"),
+           let index = initialSessions.firstIndex(where: { $0.id == "demo-finance" }) {
+            initialSessions[index] = ConversationFixtures.browserResultsPreview
+        }
         // A bot's space draft in its chat, with Add to Today (the demo computer, `DemoSpacesClient`).
         if usesFixtures, arguments.contains("-test-spaces"),
            let index = initialSessions.firstIndex(where: { $0.id == "demo-finance" }) {

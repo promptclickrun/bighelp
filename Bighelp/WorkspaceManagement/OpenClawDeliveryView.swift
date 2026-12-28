@@ -78,7 +78,7 @@ struct OpenClawDeliveryView: View {
             Text(deleting ? "Remove this endpoint and revoke its signing secret." :
                 "Anyone with the signing secret can trigger this endpoint. Events can share data outside this computer and incur provider charges.")
         }
-        .sheet(item: $receipt) { result in
+        .bighelpSheet(item: $receipt) { result in
             NavigationStack {
                 Form {
                     Section("POST JSON to") { Text(verbatim: service.address(result.id)).textSelection(.enabled) }
@@ -90,7 +90,9 @@ struct OpenClawDeliveryView: View {
                 }
                 .navigationTitle("Signing details")
                 .toolbar { Button("Done") { receipt = nil } }
-            }.interactiveDismissDisabled()
+            }
+            .interactiveDismissDisabled()
+            .bighelpSheetSize(.standard)
         }
     }
 

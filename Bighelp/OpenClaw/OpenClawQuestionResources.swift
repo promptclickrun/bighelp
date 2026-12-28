@@ -59,7 +59,7 @@ struct OpenClawQuestionResources: View {
                 default: break
                 }
             }
-            .fullScreenCover(isPresented: Binding(get: { viewer != nil }, set: { if !$0 { viewer = nil } })) {
+            .bighelpFullScreenCover(isPresented: Binding(get: { viewer != nil }, set: { if !$0 { viewer = nil } })) {
                 if let viewer {
                     BotScreenViewer(model: viewer, chats: [])
                         .privacySensitive()

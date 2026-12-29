@@ -92,6 +92,34 @@ extension OpenClawWorkspace {
                         "data_url": .string("data:\(joined.mime);base64," + joined.file.base64EncodedString())])
     }
 
+    /// Hermes warms a voice before it speaks and says there why it can't (the
+    /// app then shows that reason when speaking fails). A Gateway has nothing
+    /// to warm, so this answers what tts.status knows: with no configured
+    /// speech provider, speaking can only fail.
+    func speechLease(_ request: DirectHermesHTTPRequest) async throws -> JSON {
+        guard request.query.count == 1, request.query.first?.name == "profile",
+              let profile = request.query.first?.value, !profile.isEmpty, request.body?.count == 2,
+              let lease = request.body?["lease"]?.string, !lease.isEmpty, lease.utf8.count <= 256,
+              let active = request.body?["active"]?.boolean else { throw WorkspaceClientError.invalidRequest }
+        var answer: Object = ["ok": .boolean(true), "lease": .string(lease), "active": .boolean(active),
+                              "action": .string("none")]
+        guard active else { return .object(answer) }
+        _ = try await agentID(profile)
+        let status = try await call("tts.status", [:]).object
+        let providers = try Self.rows(status?["providerStates"])
+        answer["provider"] = .string(status?["provider"]?.string ?? "")
+        if providers.contains(where: { $0["configured"] == .boolean(true) }) {
+            answer["warmed"] = .boolean(true)
+            answer["action"] = .string("cached")
+        } else {
+            answer["warmed"] = .boolean(false)
+            answer["action"] = .string("error")
+            answer["reason"] = .string("not_configured")
+            answer["error"] = .string("No speech provider is set up on this OpenClaw Gateway.")
+        }
+        return .object(answer)
+    }
+
     /// talk.speak answers this before it reads the text, when the Gateway has
     /// no Talk speech provider (its reasons talk_unconfigured and
     /// talk_provider_unsupported, the two it marks fallbackEligible).

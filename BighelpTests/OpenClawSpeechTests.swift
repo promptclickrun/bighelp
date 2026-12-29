@@ -428,4 +428,41 @@ struct OpenClawSpeechTests {
         #expect(calls == ["talk.speak"])
         try await workspace.setSpeech(.init(), before: try await workspace.speechChoices(agent: "main"), current: { true })
     }
+
+    // MARK: A Gateway with no speech provider
+
+    private func lease(_ active: Bool) -> DirectHermesHTTPRequest {
+        .init(path: "/api/audio/tts-lease", method: .post, query: [.init(name: "profile", value: "default")],
+              body: ["lease": .string("bighelp:voice:sample"), "active": .boolean(active)])
+    }
+
+    @Test func warmUpSaysWhenTheGatewayHasNoSpeechProvider() async throws {
+        // tts.status of a stock Gateway, and of one with a local voice set up.
+        let stock = try decoded(#"{"enabled":false,"auto":"off","provider":"","persona":null,"personas":[],"fallbackProvider":null,"fallbackProviders":[],"prefsPath":"/home/sample/.openclaw/settings/tts.json","providerStates":[{"id":"openai","label":"OpenAI","configured":false}]}"#)
+        let local = try decoded(#"{"enabled":false,"auto":"off","provider":"tts-local-cli","persona":null,"personas":[],"fallbackProvider":null,"fallbackProviders":[],"prefsPath":"/home/sample/.openclaw/settings/tts.json","providerStates":[{"id":"openai","label":"OpenAI","configured":false},{"id":"tts-local-cli","label":"Local CLI","configured":true}]}"#)
+        var status = stock
+        var calls = [String]()
+        let gateway = try gateway { method, params in
+            if method == "agents.list" { return directory }
+            calls.append(method)
+            #expect(method == "tts.status" && params.isEmpty)
+            return status
+        }
+        let missing = try await gateway.http(lease(true)).object
+        #expect(missing?["ok"] == .boolean(true))
+        #expect(missing?["lease"] == .string("bighelp:voice:sample"))
+        #expect(missing?["active"] == .boolean(true))
+        #expect(missing?["action"] == .string("error"))
+        #expect(missing?["reason"] == .string("not_configured"))
+        #expect(missing?["warmed"] == .boolean(false))
+        status = local
+        let ready = try await gateway.http(lease(true)).object
+        #expect(ready?["action"] == .string("cached"))
+        #expect(ready?["provider"] == .string("tts-local-cli"))
+        #expect(ready?["error"] == nil)
+        // Nothing is held on the Gateway, so a release asks it nothing.
+        let released = try await gateway.http(lease(false)).object
+        #expect(released?["ok"] == .boolean(true) && released?["active"] == .boolean(false))
+        #expect(calls == ["tts.status", "tts.status"])
+    }
 }

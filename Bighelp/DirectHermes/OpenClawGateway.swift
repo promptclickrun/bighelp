@@ -274,6 +274,9 @@ final class OpenClawGateway {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
         }
+        if request.path == "/api/audio/tts-lease", request.method == .post, methods.contains("tts.status") {
+            return try await workspace.speechLease(request)
+        }
         if request.path == "/api/health", request.method == .get {
             _ = try await call("health", [:])
             return .object(["ok": .boolean(true), "auth_required": .boolean(true)])

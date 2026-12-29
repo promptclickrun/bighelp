@@ -27,7 +27,7 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
   const config = { gateway: { auth: { mode: "token" } } };
   const api = {
     config, pluginConfig: { companionPath, allowWorkspaceWrites, liveVoice, python: process.env.PYTHON ?? "python3" },
-    runtime: { state: { resolveStateDir: () => workspace }, agent: {
+    runtime: { state: { resolveStateDir: () => workspace }, events: { onAgentEvent: listener => { plugin.agentEvent = listener; } }, agent: {
       resolveAgentWorkspaceDir: (_, id) => join(workspace, id),
       session: {
         resolveStorePath() {},
@@ -488,14 +488,17 @@ test("a turn's request is its own message, and a stopped turn is told as stopped
   await p.hooks.before_prompt_build({ prompt: "A long job", messages: history }, stopped);
   p.hooks.run_stopped({ source: "client", sessions: [{ agentId, sessionKey }], runIds: [stopped.runId] }, { agentId, sessionKey });
   await p.hooks.agent_end({ success: false, messages: history, runId: stopped.runId }, { ...stopped, readOnly: true });
-  // A run that fails by itself still says so, with the Gateway's reason.
+  // A request the provider refused: OpenClaw 2026.12.22 named the error in the run's lifecycle
+  // ("finishing"), then called agent_end as a success with no reply.
   const failed = { ...ctx, runId: randomUUID() };
+  const refusal = "LLM request rejected: The made\\-up provider refused this request\\.";
   await p.hooks.before_prompt_build({ prompt: "Another job", messages: history }, failed);
-  await p.hooks.agent_end({ success: false, error: "The model refused.", messages: history, runId: failed.runId }, failed);
+  p.agentEvent({ stream: "lifecycle", runId: failed.runId, sessionKey, data: { phase: "finishing", error: refusal, aborted: false, livenessState: "blocked" } });
+  await p.hooks.agent_end({ success: true, messages: history, runId: failed.runId }, failed);
   await p.request("context");
   assert.deepEqual((await events()).filter(message => message.runId !== ctx.runId).map(({ name, runId, text }) => [name, runId, text]), [
     ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
-    ["start", failed.runId, "Another job"], ["error", failed.runId, "The model refused."],
+    ["start", failed.runId, "Another job"], ["error", failed.runId, refusal],
   ]);
 });
 

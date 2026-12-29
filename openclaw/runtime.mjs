@@ -153,7 +153,7 @@ function start(api, sdk, { stateDir, config }) {
     }
   }
   const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
-    runs: new Map(), stopped: new Set() };
+    runs: new Map(), stopped: new Set(), failed: new Map() };
   // An alert is titled with the agent's own name. The primary agent's profile is always "default".
   const names = Object.fromEntries([...profiles].map(([agentId, profile]) =>
     [profile, String(config.agents?.entries?.[agentId]?.name ?? "").trim().slice(0, 80) || agentId]));
@@ -412,10 +412,23 @@ export function register(api, sdk) {
       runtime.init.toolProfiles = [...runtime.allowed];
       await runtime.worker.call({ op: "tools", profiles: runtime.init.toolProfiles }, 3000);
     }
-    runtime.runs.delete(ctx.runId ?? event.runId);
-    await send(event.success ? "end" : "error",
-      { text: event.success ? finalText(event.messages) : String(event.error ?? "").slice(0, 300) });
+    const runId = ctx.runId ?? event.runId;
+    const failure = runtime.failed.get(runId) ?? (event.success ? undefined : String(event.error ?? ""));
+    runtime.failed.delete(runId);
+    runtime.runs.delete(runId);
+    await send(failure === undefined ? "end" : "error",
+      { text: failure === undefined ? finalText(event.messages) : failure.slice(0, 300) });
   });
+  // A run the provider refused still ends "successful" for agent_end, with no reply.
+  // Its lifecycle names the error first.
+  const unsubscribe = api.runtime.events?.onAgentEvent?.(event => {
+    const runtime = current();
+    const error = event?.stream === "lifecycle" && event.data?.aborted !== true && event.data?.error;
+    if (typeof error !== "string" || !error || !runtime?.runs.has(event.runId)) return;
+    runtime.failed.set(event.runId, error);
+    if (runtime.failed.size > 256) runtime.failed.delete(runtime.failed.keys().next().value);
+  });
+  if (unsubscribe) api.lifecycle?.onDispose?.(unsubscribe);
   // OpenClaw calls this before the stopped runs end, with no session ID and without
   // waiting. The stopped run's own agent_end is read-only and unsuccessful.
   api.on("run_stopped", event => {

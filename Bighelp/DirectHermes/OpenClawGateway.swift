@@ -198,6 +198,7 @@ final class OpenClawGateway {
             switch method {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)
+            case "process.list", "process.kill": return try await commands(session, method, params)
             case "session.status":
                 try await refresh(session)
                 let state = session.running ? "Working" : "Idle"

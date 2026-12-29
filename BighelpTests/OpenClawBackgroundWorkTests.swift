@@ -143,3 +143,116 @@ struct OpenClawBackgroundWorkTests {
         #expect(creates.count == 1 && creates[0].params["forkFrom"] == nil)
     }
 }
+
+extension OpenClawBackgroundWorkTests {
+    static let commandsChatKey = "agent:main:bighelp:9963c4a0-db21-4208-9fcb-cc76c1aab48d"
+    /// `sessions.processes.list {key, agentId}`: one command still runs, one finished.
+    static let commands = #"""
+    {"sessionId":"98e8a868-5c48-4a8f-b123-ab26afd26319","processes":[{"processId":"tidy-dune:a01c82a01cff","instanceId":"fd4111b7-3742-4e22-a41a-1e0905ca35c5","name":"sleep 90;","status":"running","startedAt":1798511862384,"tail":"","truncated":false,"canStop":true},{"processId":"nova-mist:a01c82a01cff","instanceId":"a058771c-33f2-436d-aa48-5b9b6a95df5a","name":"echo quick-one;","status":"completed","startedAt":1798511863301,"endedAt":1798511864393,"tail":"quick-one\nquick-two\n","truncated":false,"canStop":false,"exitCode":0,"exitSignal":null,"exitReason":"exit"}],"truncated":false}
+    """#
+    static let oneRunning = #"""
+    {"sessionId":"80bacf57-b05a-46d2-81ca-8763a38f3f7b","processes":[{"processId":"tender-cloud:a01c82a01cff","instanceId":"7642eeb2-f349-46d2-8f85-d45d889d1500","name":"sleep 90;","status":"running","startedAt":1798511897943,"tail":"","truncated":false,"canStop":true}],"truncated":false}
+    """#
+    /// The same list after `sessions.processes.stop` answered `{"requested":true}`.
+    static let oneStopped = #"""
+    {"sessionId":"80bacf57-b05a-46d2-81ca-8763a38f3f7b","processes":[{"processId":"tender-cloud:a01c82a01cff","instanceId":"7642eeb2-f349-46d2-8f85-d45d889d1500","name":"sleep 90;","status":"killed","startedAt":1798511897943,"endedAt":1798511899240,"tail":"","truncated":false,"canStop":false,"exitCode":null,"exitSignal":"SIGTERM","exitReason":"manual-cancel"}],"truncated":false}
+    """#
+    static let chatChanged = #"{"code":"INVALID_REQUEST","message":"Session changed; refresh the process list before stopping a process."}"#
+
+    private func chat(_ scripted: OpenClawScriptedGateway, id: String) throws -> OpenClawSession {
+        let chat = try scripted.gateway.remember(["key": .string(Self.commandsChatKey), "sessionId": .string(id),
+                                                  "agentId": .string("main")], profile: "default")
+        chat.attached = true
+        return chat
+    }
+
+    @Test func theChatListsItsBackgroundCommands() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["sessions.processes.list", "sessions.processes.stop"])
+        let chat = try chat(scripted, id: "98e8a868-5c48-4a8f-b123-ab26afd26319")
+        scripted.answer = { method, params in
+            #expect(method == "sessions.processes.list")
+            // The Gateway refuses any other field, `sessionKey` included.
+            #expect(params == ["key": .string(Self.commandsChatKey), "agentId": .string("main")])
+            return try OpenClawScriptedGateway.json(Self.commands)
+        }
+        #expect(try await scripted.gateway.rpc("process.list", ["session_id": .string(chat.id)])
+            .object?["processes"]?.array?.count == 2)
+        // Read with the chat's own reader, as the In the background chip does, a minute after the first began.
+        let now = Date(timeIntervalSince1970: 1_798_511_922.384)
+        let commands = try #require(ChatBackgroundCommand.list(
+            try await scripted.gateway.commands(chat, "process.list", [:], now: now), now: now))
+        #expect(commands.map(\.id) == ["tidy-dune:a01c82a01cff", "nova-mist:a01c82a01cff"])
+        #expect(commands.map(\.command) == ["sleep 90;", "echo quick-one;"])
+        #expect(commands.map(\.isRunning) == [true, false])
+        // Hermes sends how long a command has run; the Gateway's start time comes back out of it.
+        #expect(commands[0].startedAt == Date(timeIntervalSince1970: 1_798_511_862.384))
+        #expect(commands[1].exitCode == 0 && commands[1].completionReason == "exited")
+        #expect(commands[1].output == "quick-one\nquick-two\n")
+    }
+
+    @Test func stoppingABackgroundCommandNamesItsInstance() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["chat.send", "sessions.processes.list", "sessions.processes.stop"])
+        let chat = try chat(scripted, id: "80bacf57-b05a-46d2-81ca-8763a38f3f7b")
+        var stopped = false
+        scripted.answer = { method, params in
+            if method == "sessions.processes.list" {
+                return try OpenClawScriptedGateway.json(stopped ? Self.oneStopped : Self.oneRunning)
+            }
+            #expect(method == "sessions.processes.stop")
+            #expect(params == ["key": .string(Self.commandsChatKey), "agentId": .string("main"),
+                               "sessionId": .string("80bacf57-b05a-46d2-81ca-8763a38f3f7b"),
+                               "processId": .string("tender-cloud:a01c82a01cff"),
+                               "instanceId": .string("7642eeb2-f349-46d2-8f85-d45d889d1500")])
+            stopped = true
+            return .object(["requested": .boolean(true)])
+        }
+        let stop: Object = ["session_id": .string(chat.id), "process_id": .string("tender-cloud:a01c82a01cff")]
+        #expect(try await scripted.gateway.rpc("process.kill", stop).object?["status"] == .string("killed"))
+        #expect(try await scripted.gateway.rpc("process.kill", stop).object?["status"] == .string("already_exited"))
+        #expect(scripted.methods.filter { $0 == "sessions.processes.stop" }.count == 1)
+        let unknown = try await scripted.gateway.rpc("process.kill",
+            ["session_id": .string(chat.id), "process_id": .string("no-such:000000000000")])
+        #expect(unknown.object?["status"] == .string("not_found"))
+        let now = Date(timeIntervalSince1970: 1_798_511_900)
+        let listed = try #require(ChatBackgroundCommand.list(
+            try await scripted.gateway.commands(chat, "process.list", [:], now: now), now: now))
+        #expect(listed.first?.isRunning == false && listed.first?.completionReason == "killed")
+    }
+
+    @Test func aPairingThatOnlyReadsListsCommandsAndCannotStopThem() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["chat.send", "sessions.processes.list", "sessions.processes.stop"],
+                                                   scopes: ["operator.read"])
+        let chat = try chat(scripted, id: "80bacf57-b05a-46d2-81ca-8763a38f3f7b")
+        scripted.answer = { _, _ in try OpenClawScriptedGateway.json(Self.oneRunning) }
+        let listed = try await scripted.gateway.rpc("process.list", ["session_id": .string(chat.id)])
+        #expect(listed.object?["processes"]?.array?.count == 1)
+        await #expect(throws: DirectHermesError.rpcRejected(code: 4030)) {
+            _ = try await scripted.gateway.rpc("process.kill",
+                ["session_id": .string(chat.id), "process_id": .string("tender-cloud:a01c82a01cff")])
+        }
+        #expect(!scripted.methods.contains("sessions.processes.stop"))
+    }
+
+    @Test func commandsOfANewerChatUnderTheSameKeyAreNotShown() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["sessions.processes.list", "sessions.processes.stop"])
+        let chat = try chat(scripted, id: "an-earlier-chat")
+        scripted.answer = { _, _ in try OpenClawScriptedGateway.json(Self.oneRunning) }
+        await #expect(throws: DirectHermesError.self) {
+            _ = try await scripted.gateway.rpc("process.list", ["session_id": .string(chat.id)])
+        }
+        await #expect(throws: DirectHermesError.self) {
+            _ = try await scripted.gateway.rpc("process.kill",
+                ["session_id": .string(chat.id), "process_id": .string("tender-cloud:a01c82a01cff")])
+        }
+        #expect(!scripted.methods.contains("sessions.processes.stop"))
+    }
+
+    @Test func aGatewayWithoutProcessListsSaysSo() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [])
+        let chat = try chat(scripted, id: "98e8a868-5c48-4a8f-b123-ab26afd26319")
+        // The chat stops asking on -32601, as it does on a Hermes too old to have the method.
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            _ = try await scripted.gateway.rpc("process.list", ["session_id": .string(chat.id)])
+        }
+    }
+}

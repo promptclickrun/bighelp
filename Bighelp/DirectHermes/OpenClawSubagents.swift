@@ -278,3 +278,48 @@ extension OpenClawGateway {
         return send("subagent.complete", fields)
     }
 }
+
+extension OpenClawGateway {
+    /// The open chat's background commands, as Hermes' `process.list` and `process.kill`.
+    func commands(_ session: OpenClawSession, _ method: String, _ params: Object,
+                  now: Date = .now) async throws -> JSON {
+        guard methods.contains("sessions.processes.list") else { throw DirectHermesError.rpcRejected(code: -32601) }
+        let agent = try await workspace.agentID(session.profile)
+        var scope: Object = ["key": .string(session.key), "agentId": .string(agent)]
+        let page = try await call("sessions.processes.list", scope).object
+        // The key can point at a newer chat than the one that is open.
+        guard page?["sessionId"]?.string == session.id, let listed = page?["processes"]?.array, listed.count <= 50,
+              sessions[session.id] === session, session.attached else { throw DirectHermesError.rpcRejected(code: 4001) }
+        let rows = listed.compactMap(\.object)
+        if method == "process.list" {
+            let now = now.timeIntervalSince1970 * 1_000
+            return .object(["processes": .array(rows.compactMap { process -> JSON? in
+                guard let id = process["processId"]?.string, let name = process["name"]?.string else { return nil }
+                let state = process["status"]?.string
+                var row: Object = ["session_id": .string(id), "command": .string(name),
+                                   "status": .string(state == "running" ? "running" : "exited")]
+                // Hermes gives how long ago it started, which the chat turns back into a time.
+                row["uptime_seconds"] = process["startedAt"]?.number.map { .number(max(0, (now - $0) / 1_000)) }
+                row["exit_code"] = process["exitCode"]
+                if state != "running" { row["completion_reason"] = .string(state == "killed" ? "killed" : "exited") }
+                row["output_tail"] = process["tail"]
+                return .object(row)
+            })])
+        }
+        guard let id = params["process_id"]?.string,
+              let process = rows.first(where: { $0["processId"]?.string == id }) else {
+            return .object(["status": .string("not_found")])
+        }
+        guard process["status"]?.string == "running" else { return .object(["status": .string("already_exited")]) }
+        guard canSend, methods.contains("sessions.processes.stop"), process["canStop"]?.boolean != false,
+              let instance = process["instanceId"]?.string else { throw DirectHermesError.rpcRejected(code: 4030) }
+        scope["sessionId"] = .string(session.id)
+        scope["processId"] = .string(id)
+        scope["instanceId"] = .string(instance)
+        guard let requested = try await call("sessions.processes.stop", scope).object?["requested"]?.boolean else {
+            throw DirectHermesError.invalidResponse
+        }
+        // Not requested: it ended, or was replaced, between the list and the stop.
+        return .object(["status": .string(requested ? "killed" : "already_exited")])
+    }
+}

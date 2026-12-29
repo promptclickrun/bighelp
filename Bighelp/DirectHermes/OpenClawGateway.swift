@@ -24,6 +24,8 @@ final class OpenClawGateway {
     var dictations: [String: OpenClawDictation] = [:]
     /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
     private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes
+    /// The most the app takes in one frame, whatever a Gateway says.
+    static let largestFrameBytes = 32 * 1_024 * 1_024
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
@@ -74,7 +76,7 @@ final class OpenClawGateway {
                 // A clip read aloud comes whole in one frame, larger than Hermes ever
                 // sends one. A frame the socket refuses ends the whole connection.
                 if let largest = hello?["policy"]?.object?["maxPayload"]?.integer {
-                    maximumFrameBytes = min(max(largest, DirectHermesWire.maximumMessageBytes), 32 * 1_024 * 1_024)
+                    maximumFrameBytes = min(max(largest, DirectHermesWire.maximumMessageBytes), Self.largestFrameBytes)
                 }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
@@ -391,5 +393,37 @@ final class OpenClawGateway {
             uniqueKeysWithValues: WorkspaceCapability.allCases.map {
                 ($0, supported.contains($0) ? WorkspaceAvailability.available : .unavailable(.unsupportedHost))
             }))
+    }
+}
+
+extension OpenClawGateway {
+    /// The Gateway answers these when a voice provider has made the audio or the words of a recording,
+    /// and tries the next provider when one fails. That is far slower than a call that moves JSON.
+    private static let voiceWork: Set<String> = ["tts.speak", "talk.speak", "talk.session.close"]
+    /// Reads that one page waits for and nothing else, slow where they scan files or ask providers.
+    private static let pageReads: Set<String> = [
+        "tts.status", "tts.providers", "talk.config", "talk.catalog", "sessions.usage", "usage.status",
+        "models.authStatus", "sessions.search", "sessions.diff", "logs.tail", "channels.status",
+        "memory.status", "plugins.list", "tools.catalog", "artifacts.list"
+    ]
+
+    /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
+    static func secondsToAnswer(_ method: String) -> TimeInterval {
+        voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
+    }
+
+    /// Whether a call that ran out of time fails by itself. Any other ends the connection, so that a
+    /// fresh one settles what the chats hold. These leave nothing to settle, a late answer is dropped,
+    /// and the heartbeat has ended a dead connection before they run out.
+    static func expiresAlone(_ method: String) -> Bool {
+        voiceWork.contains(method) || pageReads.contains(method)
+    }
+
+    /// Makes a call that has to reach the Gateway, and be answered, although its task was cancelled. The
+    /// connection sends nothing for a cancelled task: a session it opened stayed open on the Gateway,
+    /// and the ID of one it was opening was lost.
+    func callThrough(_ method: String, _ params: Object) async throws -> JSON {
+        let call = self.call
+        return try await Task { try await call(method, params) }.value
     }
 }

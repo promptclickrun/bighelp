@@ -69,15 +69,23 @@ extension OpenClawWorkspace {
                 return .object(["ok": .boolean(true), "provider": .string(name), "mime_type": .string(mime),
                                 "data_url": .string("data:\(mime);base64," + encoded)])
             }
-            guard let parts = SpeechParts(bytes, mime: mime) else {
-                // This kind of audio can't be put end to end (FLAC, M4A, Ogg).
-                // One request then carries as much as the Gateway takes.
-                guard index == 0 else { throw WorkspaceClientError.invalidResponse }
-                texts = [Self.speechPieces(text, limit: 4_096)[0]]
+            guard let parts = SpeechParts(bytes, mime: mime), joined?.continues(with: parts) ?? true else {
+                // This kind of audio can't be put end to end (FLAC, M4A, Ogg), or
+                // not with the clips before it: tts.speak tries the Gateway's next
+                // provider when the chosen one fails, and that one can write another
+                // kind. One request then carries as much as the Gateway takes. A
+                // reply that was begun is read whole that way or not at all: nobody
+                // could tell a part of it from the whole.
+                texts = Self.speechPieces(text, limit: 4_096)
+                guard index == 0 || texts.count == 1 else { throw WorkspaceClientError.rejected(code: "speech_incomplete") }
+                texts = [texts[0]]
+                (joined, spoken, index) = (nil, 0, 0)
                 continue
             }
+            // Another provider's clip of the same kind is joined too: the voice
+            // changes for a moment, and the reply is heard to its end.
             if var whole = joined {
-                guard name == provider, whole.append(parts, limit: room) else { break }
+                guard whole.append(parts, limit: room) else { break }
                 joined = whole
             } else {
                 guard parts.size <= room else { throw WorkspaceClientError.invalidResponse }
@@ -189,9 +197,12 @@ extension OpenClawWorkspace {
             return data + Data("data".utf8) + size(sound.count) + sound
         }
 
-        /// False when the next clip is another kind of audio, or no longer fits.
+        /// Whether `next` is the same kind of audio, so that it can follow this clip.
+        func continues(with next: SpeechParts) -> Bool { next.mime == mime && next.format == format }
+
+        /// False when the next clip no longer fits.
         mutating func append(_ next: SpeechParts, limit: Int) -> Bool {
-            guard next.mime == mime, next.format == format, size + next.sound.count <= limit else { return false }
+            guard size + next.sound.count <= limit else { return false }
             sound.append(next.sound)
             return true
         }
@@ -408,7 +419,7 @@ extension OpenClawGateway {
             setup.talkModel = names((resolved?["model"] ?? resolved?["modelId"]).map { .array([$0]) }).first ?? ""
         }
         if methods.isSuperset(of: ["talk.catalog", "talk.session.create"]) {
-            let listening = try await call("talk.catalog", [:]).object?["transcription"]?.object
+            let listening = try await talkCatalog([:]).object?["transcription"]?.object
             setup.listens = listening?["ready"] == .boolean(true)
             setup.listenSource = listening?["source"]?.string ?? ""
             // With a tools.media model listening, the streaming providers move to their own list.

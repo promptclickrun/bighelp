@@ -29,6 +29,8 @@ struct OpenClawVoiceSettingsTests {
         var catalog: String
         var active: String
         var calls: [(method: String, params: [String: JSON])] = []
+        /// Methods that fail once, with this error.
+        var failing: [String: any Error] = [:]
         private(set) var gateway: OpenClawGateway!
 
         init(providers: String = OpenClawVoiceSettingsTests.providers, talk: String = OpenClawVoiceSettingsTests.talk,
@@ -54,6 +56,7 @@ struct OpenClawVoiceSettingsTests {
 
         private func answer(_ method: String, _ params: [String: JSON]) throws -> JSON {
             func decoded(_ text: String) throws -> JSON { try JSONDecoder().decode(JSON.self, from: Data(text.utf8)) }
+            if let error = failing.removeValue(forKey: method) { throw error }
             switch method {
             case "agents.list":
                 return .object(["defaultId": .string("main"), "agents": .array([
@@ -267,6 +270,52 @@ struct OpenClawVoiceSettingsTests {
         reply = try await computer.spoken()
         #expect(reply.method == "tts.speak")
         #expect(try await computer.gateway.workspace.speechChoices(agent: agent).value == .init())
+    }
+
+    @Test func aProviderChangeThatFailsLeavesTheBotItsOwnVoice() async throws {
+        let computer = try Computer(active: "openai")
+        let agent = try await computer.gateway.workspace.agentID("default")
+        let own = OpenClawWorkspace.SpeechOptions(voice: "nova", model: "tts-1", speed: 1.25)
+        let before = try await computer.gateway.workspace.speechChoices(agent: agent)
+        try await computer.gateway.workspace.setSpeech(own, before: before, current: { true })
+        let store = computer.store()
+        await store.load()
+
+        // The connection drops as the Gateway is told of the new provider.
+        store.selectProvider("tts-local-cli")
+        computer.failing["tts.setProvider"] = DirectHermesError.disconnected(outcomeUnknown: true)
+        await store.save()
+        #expect(store.errorMessage != nil)
+        #expect(computer.active == "openai")
+        #expect(try await computer.gateway.workspace.speechChoices(agent: agent).value == own)
+        #expect(try await computer.spoken().params["voiceId"] == .string("nova"))
+
+        // The choice is still on the page, and Save finishes it.
+        #expect(store.canSave)
+        await store.save()
+        #expect(store.errorMessage == nil)
+        #expect(computer.active == "tts-local-cli")
+        #expect(try await computer.gateway.workspace.speechChoices(agent: agent).value == .init())
+        #expect(try await computer.spoken().method == "tts.speak")
+    }
+
+    @Test func aCatalogThatIsStillWarmingFailsNeitherThePageNorASave() async throws {
+        // From the Gateway's source, not seen live: talk.catalog's answer just after a start.
+        let warming = DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+            "Talk catalog is warming; retry shortly", openClaw: true))
+        let computer = try Computer()
+        let store = computer.store()
+        computer.failing["talk.catalog"] = warming
+        await store.load()
+        #expect(store.errorMessage == nil)
+        #expect(store.configuration?.providers.count == 2)
+
+        store.selectProvider("openai")
+        computer.failing["talk.catalog"] = warming
+        await store.save()
+        #expect(store.errorMessage == nil)
+        #expect(store.confirmation == "Voice settings saved.")
+        #expect(computer.active == "openai")
     }
 
     @Test func settingsChangedSomewhereElseAreNotOverwritten() async throws {

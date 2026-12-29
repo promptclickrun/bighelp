@@ -218,6 +218,48 @@ struct OpenClawTalkTests {
         #expect(try await computer.events(after: 2).isEmpty)
     }
 
+    @Test func aCallEndedWhileItConnectsIsClosedOnTheGateway() async throws {
+        // End cancels the task that offers the call, and the screen's own close then finds no call to close.
+        for stage in ["talk.client.create", "the media exchange"] {
+            let row: Object = ["key": .string(Self.key), "sessionId": .string(Self.stored), "agentId": .string("main")]
+            var closed = [Object]()
+            var offer: Task<Object, any Error>?
+            let gateway = OpenClawGateway(scope: UUID().uuidString) { method, params in
+                // As the real connection does: it sends nothing for a task that was cancelled.
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: false) }
+                if method == stage { offer?.cancel() }
+                if method == "talk.client.close" { closed.append(params) }
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: true) }
+                switch method {
+                case "sessions.describe": return .object(["session": .object(row)])
+                case "talk.client.create": return try Self.decoded(Self.created)
+                default: return .object(["ok": .boolean(true)])
+                }
+            }
+            let methods = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+                           "talk.catalog", "talk.client.create", "talk.client.close"]
+            _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+                "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                    "auth": .object(["role": .string("operator"),
+                                     "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                    "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+            gateway.exchangeTalkOffer = { _, _ in
+                offer?.cancel()
+                try Task.checkCancellation()
+                return "answer"
+            }
+            try gateway.remember(row, profile: "default").attached = true
+            offer = Task {
+                try await gateway.talk("native.voice.offer", ["agentId": .string("default"), "sessionId": .string(Self.stored),
+                    "voiceId": .string("local"), "voice": .string("marin"), "provider": .string("api_key"),
+                    "sdp": .string("audio")])
+            }
+            await #expect(throws: (any Error).self) { try await offer?.value }
+            #expect(gateway.talks.isEmpty)
+            #expect(closed == [["voiceSessionId": .string(Self.remote), "sessionKey": .string(Self.key)]], "ended during \(stage)")
+        }
+    }
+
     // MARK: Why a call can't start
 
     /// talk.catalog asked for one model, as recorded with only an OpenAI API key on the Gateway.

@@ -324,6 +324,60 @@ struct OpenClawSpeechTests {
         #expect(clip.object?["data_url"] == .string("data:audio/flac;base64," + expected.base64EncodedString()))
     }
 
+    /// tts.speak tries the Gateway's next provider when the chosen one fails, and says only which
+    /// one spoke. Here the chosen provider fails on the third piece.
+    private func voiceThatFallsBack(to other: @escaping @MainActor (String) -> Data, heard: @escaping @MainActor (String, Data) -> Void)
+    -> OpenClawWorkspace.Call {
+        var asked = 0
+        return { method, params in
+            if method == "agents.list" { return self.directory }
+            let text = try #require(params["text"]?.string)
+            #expect(text.utf16.count <= 4_096)
+            asked += 1
+            let fallen = asked == 3
+            let clip = fallen ? other(text) : self.wav(text.utf16.count * 100, fill: 1)
+            heard(text, clip)
+            return .object(["audioBase64": .string(clip.base64EncodedString()),
+                            "provider": .string(fallen ? "microsoft" : "openai")])
+        }
+    }
+
+    @Test func aPieceAnotherProviderMadeIsReadWithTheRest() async throws {
+        var heard = [(text: String, clip: Data)]()
+        let workspace = OpenClawWorkspace(call: voiceThatFallsBack { self.wav($0.utf16.count * 50, fill: 2) } heard: {
+            heard.append(($0, $1))
+        })
+        let text = String(repeating: sentence, count: 60).trimmingCharacters(in: .whitespaces)
+        let audio = try samples(try await workspace.speech(speakRequest(text)))
+        // The voice changes for one piece; nothing of the reply is left out.
+        #expect(heard.map(\.text).joined(separator: " ") == text)
+        #expect(audio == heard.map { $0.clip.dropFirst(44) }.reduce(Data(), +))
+        #expect(audio.contains(2))
+    }
+
+    @Test func aReplyWhoseClipsCannotBeJoinedAnyMoreIsReadInOneRequestOrFails() async throws {
+        // The other provider writes MP3, which can't follow WAV samples in one clip.
+        for (sentences, whole) in [(60, true), (150, false)] {
+            var heard = [(text: String, clip: Data)]()
+            let workspace = OpenClawWorkspace(call: voiceThatFallsBack { _ in self.mp3(frames: 4, fill: 2) } heard: {
+                heard.append(($0, $1))
+            })
+            let text = String(repeating: sentence, count: sentences).trimmingCharacters(in: .whitespaces)
+            if whole {
+                let clip = try await workspace.speech(speakRequest(text))
+                #expect(heard.count == 4)
+                #expect(heard.last?.text == text)
+                #expect(try samples(clip) == heard.last?.clip.dropFirst(44))
+            } else {
+                // Longer than the Gateway takes at once: whoever asked is told, and never plays a part as the whole.
+                await #expect(throws: WorkspaceClientError.rejected(code: "speech_incomplete")) {
+                    try await workspace.speech(speakRequest(text))
+                }
+                #expect(heard.count == 3)
+            }
+        }
+    }
+
     @Test func piecesEndAtSentencesAndNeverPassTheLimit() {
         let pieces = OpenClawWorkspace.speechPieces(String(repeating: sentence, count: 40))
         #expect(pieces.allSatisfy { $0.utf16.count <= 600 })
@@ -344,8 +398,32 @@ struct OpenClawSpeechTests {
         #expect(try gateway().maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
         let huge = try decoded(#"{"maxPayload":4000000000}"#)
         #expect(try gateway(policy: huge).maximumFrameBytes == 32 * 1_024 * 1_024)
+        // The socket opens before the Gateway has said so. It takes the most the app would, and until
+        // hello-ok (and after it) the app refuses a frame over the numbers above.
+        #expect(DirectHermesClient.socketLimit(openClaw: true) == 32 * 1_024 * 1_024)
+        #expect(DirectHermesClient.socketLimit(openClaw: false) == DirectHermesWire.maximumMessageBytes)
+        #expect(OpenClawGateway(scope: "opening", call: { _, _ in .null }).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
         let small = try decoded(#"{"maxPayload":1024}"#)
         #expect(try gateway(policy: small).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
+    }
+
+    @Test func onlyTheVoicesOwnCallsGetHermesThreeMinutesAndCostNothingElseWhenTheyRunOut() {
+        // The provider works before the Gateway answers these.
+        for method in ["tts.speak", "talk.speak", "talk.session.close"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == DirectHermesHTTP.longestVoiceRequestSeconds)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
+        // A page's slow read costs the page, and not the connection under every chat.
+        for method in ["tts.providers", "talk.config", "talk.catalog", "sessions.usage", "logs.tail"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 45)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
+        // The heartbeat has to end a dead connection. A chat's own calls are settled by a fresh one, as before.
+        for method in ["health", "chat.send", "chat.abort", "chat.history", "sessions.describe", "sessions.list",
+                       "sessions.create", "tts.setProvider", "config.patch", "talk.client.create", "a.method.nobody.knows"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 45)
+            #expect(!OpenClawGateway.expiresAlone(method))
+        }
     }
 
     /// Stands for a Hermes computer under the voice clients' request scope.
@@ -369,9 +447,9 @@ struct OpenClawSpeechTests {
         #expect(DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: false) == 2_097_152)
         #expect(DirectHermesCoreRequestScope.resultLimit(.workspaceConfigGet, openClaw: true) == 2_097_152)
         let speech = DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: true)
-        // 8 MiB of audio as base64, with every character a "/" the encoder writes as two.
+        // 8 MiB of audio as base64, and the few fields around it.
         let fullClip = (BighelpLinkVoiceAudioChunk.maximumAudioBytes + 2) / 3 * 4
-        #expect(speech >= fullClip + fullClip / 64 + 256)
+        #expect(speech >= fullClip + 1_024)
         #expect(speech <= 12 * 1_024 * 1_024)
 
         let owner = WorkspaceOwner(authority: try WorkspaceAuthority.fixture(id: "speech-scope"),
@@ -383,6 +461,21 @@ struct OpenClawSpeechTests {
         #expect(try await scope.perform(.voiceSpeak, request)["ok"] == .boolean(true))
         hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
         await #expect(throws: WorkspaceClientError.capacityExceeded) { try await scope.perform(.voiceSpeak, request) }
+    }
+
+    @Test func aClipThatFillsTheAppsLimitIsReadWhateverItsSamplesAre() throws {
+        // Quiet samples just under zero are 0xff bytes, and base64 writes those as "/". A real
+        // local voice's WAV had 6.3% of them; this clip is nothing else.
+        func answer(_ bytes: Int) -> [String: JSON] {
+            ["ok": .boolean(true), "provider": .string("tts-local-cli"), "mime_type": .string("audio/wav"),
+             "data_url": .string("data:audio/wav;base64," + Data(repeating: 0xff, count: bytes).base64EncodedString())]
+        }
+        let full = BighelpLinkVoiceAudioChunk.maximumAudioBytes
+        #expect(try DirectHermesCoreRequestScope.fits(answer(full), .voiceSpeak, openClaw: true))
+        #expect(try !DirectHermesCoreRequestScope.fits(answer(full + 8_192), .voiceSpeak, openClaw: true))
+        // Hermes is measured as it was: 1.2 million characters that are written as two each pass 2 MiB.
+        #expect(try DirectHermesCoreRequestScope.fits(answer(750_000), .voiceSpeak, openClaw: false))
+        #expect(try !DirectHermesCoreRequestScope.fits(answer(900_000), .voiceSpeak, openClaw: false))
     }
 
     // MARK: A bot with its own voice
@@ -580,6 +673,91 @@ struct OpenClawSpeechTests {
         #expect(frames.allSatisfy { $0 <= 524_288 })
     }
 
+    /// A relay session as the Gateway keeps one, its events on the connection that opened it.
+    @MainActor
+    private final class Relay {
+        let id = "5b0f6f0e-7f3c-4a55-9d55-2f4e5f0f7c11"
+        var open = 0
+        var closes = [[String: JSON]]()
+        var deliver: ((JSON) throws -> Void)?
+        private var sequence = 0
+
+        func created() -> JSON {
+            open += 1
+            return .object(["mode": .string("transcription"), "transport": .string("gateway-relay"),
+                "transcriptionSessionId": .string(id), "sessionId": .string(id), "brain": .string("none"),
+                "audio": .object(["inputEncoding": .string("g711_ulaw"), "inputSampleRateHz": .integer(8_000)])])
+        }
+
+        func send(_ type: String, _ payload: [String: JSON]) throws {
+            sequence += 1
+            try deliver?(.object(["type": .string("event"), "event": .string("talk.event"), "seq": .integer(sequence),
+                "payload": .object(["transcriptionSessionId": .string(id), "talkEvent": .object([
+                    "type": .string(type), "payload": .object(payload)])])]))
+        }
+    }
+
+    @Test func aTranscriptionThatFailedPartWayIsNotTakenAsTheWholeMessage() async throws {
+        // Recorded from a real Gateway whose streaming provider hadn't finished five seconds after the
+        // close: its words so far, then the error, then the end.
+        let failed: [(String, [String: JSON])] = [
+            ("session.error", ["message": .string("Transcription provider elevenlabs timed out while finalizing dictation.")]),
+            ("session.closed", ["reason": .string("error")])
+        ]
+        // The end alone says so too when the pairing's access ended, and it can never come at all.
+        for rest in [failed, [failed[1]], []] {
+            let relay = Relay()
+            let gateway = try gateway { method, _ in
+                switch method {
+                case "agents.list": return directory
+                case "talk.session.create": return relay.created()
+                case "talk.session.close":
+                    Task { @MainActor in
+                        try? relay.send("transcript.done", ["text": .string("delete the draft")])
+                        for (type, payload) in rest { try? relay.send(type, payload) }
+                    }
+                    return .object(["ok": .boolean(true)])
+                default: return .object(["ok": .boolean(true)])
+                }
+            }
+            relay.deliver = { [gateway] frame in _ = try gateway.receive(frame) }
+            // The caller then uses the words the phone heard itself.
+            await #expect(throws: WorkspaceClientError.rejected(code: "transcription_failed")) {
+                try await gateway.http(transcribe(recording(seconds: 1)))
+            }
+            #expect(gateway.dictations.isEmpty)
+        }
+    }
+
+    @Test func aCancelledTranscriptionIsClosedOnTheGateway() async throws {
+        // The Gateway allows two of these sessions on a connection and keeps one for thirty minutes.
+        for stage in ["talk.session.create", "talk.session.appendAudio", "talk.session.close"] {
+            let relay = Relay()
+            var turn: Task<JSON, any Error>?
+            let gateway = try gateway { method, params in
+                if method == "agents.list" { return directory }
+                // As the real connection does: it sends nothing for a task that was cancelled.
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: false) }
+                var answer: JSON = .object(["ok": .boolean(true)])
+                if method == "talk.session.create" { answer = relay.created() }
+                if method == "talk.session.close" {
+                    relay.closes.append(params)
+                    if params["discard"] == .boolean(true) { relay.open -= 1 }
+                }
+                if method == stage { turn?.cancel() }
+                // Sent already, so the Gateway did it; the cancelled caller just isn't told.
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: true) }
+                return answer
+            }
+            turn = Task { try await gateway.http(transcribe(recording(seconds: 1))) }
+            await #expect(throws: (any Error).self) { try await turn?.value }
+            for _ in 0..<100 where relay.open > 0 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(relay.open == 0, "cancelled during \(stage)")
+            #expect(relay.closes.last == ["sessionId": .string(relay.id), "discard": .boolean(true)])
+            #expect(gateway.dictations.isEmpty)
+        }
+    }
+
     @Test func aGatewayWithoutTranscriptionSaysSoAndNothingIsSent() async throws {
         // A Gateway with no transcription provider key and no audio model.
         let none = try refusal(#"{"code":"UNAVAILABLE","message":"Error: No realtime transcription provider registered","details":{"talkIssue":{"code":"realtime_unavailable","message":"Error: No realtime transcription provider registered","phase":"request"}}}"#)
@@ -741,6 +919,25 @@ struct OpenClawSpeechTests {
             try await gateway.setSpeechProvider("elsewhere", before: changed, current: { true })
         }
         #expect(writes.count == 1)
+    }
+
+    @Test func voiceSetupWaitsWhileTheCatalogWarms() async throws {
+        // From the Gateway's source, not seen live: the first read after a start or a config change can answer this.
+        let warming = try refusal(#"{"code":"UNAVAILABLE","message":"Talk catalog is warming; retry shortly","retryable":true,"retryAfterMs":250,"details":{"reason":"talk-catalog-warming"}}"#)
+        var reads = 0
+        let gateway = try gateway { method, _ in
+            switch method {
+            case "tts.providers": return try decoded(#"{"providers":[],"active":""}"#)
+            case "talk.config": return try decoded(#"{"config":{"talk":{"agentId":"main"}}}"#)
+            case "talk.catalog":
+                reads += 1
+                if reads < 3 { throw warming }
+                return try decoded(#"{"transcription":{"source":"media-understanding","keyOwnerAgentId":"main","streamingProviders":[],"ready":true,"providers":[]}}"#)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        #expect(try await gateway.voiceSetup().listens)
+        #expect(reads == 3)
     }
 
     @Test func voiceSetupOfAStockGatewayHasNothingReady() async throws {

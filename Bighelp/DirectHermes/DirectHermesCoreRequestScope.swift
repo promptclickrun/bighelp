@@ -24,18 +24,23 @@ final class DirectHermesCoreRequestScope {
         let result = try await workspace.perform(operation, payload: payload, owner: owner)
         try check()
         let openClaw = (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
-        guard try JSONEncoder().encode(result).count <= Self.resultLimit(operation, openClaw: openClaw) else {
-            throw WorkspaceClientError.capacityExceeded
-        }
+        guard try Self.fits(result, operation, openClaw: openClaw) else { throw WorkspaceClientError.capacityExceeded }
         return result
+    }
+
+    static func fits(_ result: [String: BighelpJSONValue], _ operation: WorkspaceOperation, openClaw: Bool) throws -> Bool {
+        let encoder = JSONEncoder()
+        // Base64 is part "/", a WAV's most of all, and the encoder writes each as two characters. A
+        // clip the app can play was refused for those once it was nearly full.
+        if openClaw, operation == .voiceSpeak { encoder.outputFormatting = .withoutEscapingSlashes }
+        return try encoder.encode(result).count <= resultLimit(operation, openClaw: openClaw)
     }
 
     /// The most a result may take as JSON. A reply read aloud on OpenClaw is several clips put
     /// end to end, up to the 8 MiB the app plays, and a local voice's WAV passes 2 MiB in forty
-    /// seconds. The extra 1/32 is for the encoder, which writes each "/" of the base64 as "\/".
+    /// seconds.
     static func resultLimit(_ operation: WorkspaceOperation, openClaw: Bool) -> Int {
-        guard openClaw, operation == .voiceSpeak else { return 2_097_152 }
-        return DirectHermesHTTP.maximumVoiceSpeechResponseBytes + DirectHermesHTTP.maximumVoiceSpeechResponseBytes / 32
+        openClaw && operation == .voiceSpeak ? DirectHermesHTTP.maximumVoiceSpeechResponseBytes : 2_097_152
     }
 
     /// Check before dispatch and after both success and failure. The initial

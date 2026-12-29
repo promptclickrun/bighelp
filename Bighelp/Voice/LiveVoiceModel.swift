@@ -244,7 +244,8 @@ final class LiveVoiceModel {
                 supportsSpeechInterrupt = status["interruptSupported"]?.boolean == true
                 guard status["available"]?.boolean != false, status["enabled"]?.boolean != false else {
                     // An OpenClaw Gateway says why it can't start this GPT-Live choice, and which it could.
-                    if let reason = status["reason"]?.string {
+                    // A reason that isn't the adapter's own changes nothing on a Hermes computer.
+                    if let reason = status["reason"]?.string, reason.hasPrefix("openclaw_") {
                         throw WorkspaceClientError.rejected(code: "voice_provider_" + reason)
                     }
                     throw selectedProvider == .gemini ? LiveVoiceControlError.geminiKeyMissing : .unavailable

@@ -80,6 +80,8 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         let continuation: CheckedContinuation<BighelpJSONValue, any Error>
         let deadline: Task<Void, Never>
         let readOnly: Bool
+        /// Running out of time costs this request alone (`OpenClawGateway.expiresAlone`), never on Hermes.
+        let expiresAlone: Bool
         var sendStarted: Bool
     }
     private struct Outbound: Sendable {
@@ -676,7 +678,9 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                     self?.expire(id: id, epoch: epoch)
                 }
                 pending[id] = Pending(continuation: continuation, deadline: deadline,
-                                      readOnly: Self.readOnlyMethods.contains(method), sendStarted: false)
+                                      readOnly: Self.readOnlyMethods.contains(method),
+                                      expiresAlone: openClaw != nil && OpenClawGateway.expiresAlone(method),
+                                      sendStarted: false)
                 if isAttachment { attachmentRequestID = id }
                 outbox.append(Outbound(id: id, serverMethod: nil, text: text, byteCount: data.count))
                 queuedBytes += data.count
@@ -696,6 +700,15 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         return method == "profiles.set_asset" ? 2_800_000 : maximumOutboundBytes
     }
 
+    /// The largest message the socket takes. A Gateway says how large its frames get only once the
+    /// socket is open, and URLSession may not take a new limit by then, so its socket starts with the
+    /// most the app takes and the reader refuses a frame over what this Gateway said. A frame the
+    /// socket refuses closes the connection under every chat, and a reply read aloud comes as one past
+    /// Hermes' 4 MiB.
+    static func socketLimit(openClaw: Bool) -> Int {
+        openClaw ? OpenClawGateway.largestFrameBytes : DirectHermesWire.maximumMessageBytes
+    }
+
     private func openSocket() async throws {
         guard !terminallyClosed, socket == nil else { throw DirectHermesError.notConnected }
         let epoch = generation
@@ -703,12 +716,13 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         try Task.checkCancellation()
         guard generation == epoch, !terminallyClosed else { throw DirectHermesError.notConnected }
         let socket = authenticator.http.session.webSocketTask(with: request)
-        socket.maximumMessageSize = DirectHermesWire.maximumMessageBytes
+        socket.maximumMessageSize = Self.socketLimit(openClaw: savedConnection.isOpenClaw)
         self.socket = socket
         if savedConnection.isOpenClaw {
             openClaw = OpenClawGateway(scope: savedConnection.workspaceAuthority?.cacheScopeID ?? savedConnection.identity) { [weak self] method, params in
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
-                return try await self.sendRequest(method, params: params, timeoutNanoseconds: 45_000_000_000)
+                return try await self.sendRequest(method, params: params, timeoutNanoseconds:
+                    UInt64(OpenClawGateway.secondsToAnswer(method)) * 1_000_000_000)
             }
             if let gateway = openClaw {
                 gateway.prompts.secureTransport = endpoint.baseURL.scheme == "https" || endpoint.isLiteralLoopback
@@ -736,13 +750,14 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             do {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
+                    let limit = self?.openClaw?.maximumFrameBytes ?? DirectHermesWire.maximumMessageBytes
                     let data: Data
                     switch message {
-                    case .data(let bytes): data = bytes
+                    case .data(let bytes):
+                        guard bytes.count <= limit else { throw DirectHermesError.messageTooLarge }
+                        data = bytes
                     case .string(let text):
-                        guard text.utf8.count <= self?.openClaw?.maximumFrameBytes ?? DirectHermesWire.maximumMessageBytes else {
-                            throw DirectHermesError.messageTooLarge
-                        }
+                        guard text.utf8.count <= limit else { throw DirectHermesError.messageTooLarge }
                         data = Data(text.utf8)
                     @unknown default: throw DirectHermesError.invalidResponse
                     }
@@ -758,12 +773,6 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                             try await socket.send(.string(connect))
                         } else {
                             owner.accept(try gateway.receive(frame), epoch: epoch)
-                            // hello-ok says how large a frame this Gateway sends: a reply
-                            // read aloud comes as one, past Hermes' 4 MiB. A frame the
-                            // socket refuses closes the connection under every chat.
-                            if socket.maximumMessageSize != gateway.maximumFrameBytes {
-                                socket.maximumMessageSize = gateway.maximumFrameBytes
-                            }
                         }
                         continue
                     }
@@ -1012,7 +1021,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     private func expire(id: String, epoch: UUID) {
         guard generation == epoch, let request = pending[id] else { return }
         finish(id: id, result: .failure(.timedOut(outcomeUnknown: request.sendStarted && !request.readOnly)))
-        if request.sendStarted {
+        if request.sendStarted, !request.expiresAlone {
             // Also unpark a stalled send before any queued action could be sent.
             closeConnection(.timedOut(outcomeUnknown: false), notify: true)
         }

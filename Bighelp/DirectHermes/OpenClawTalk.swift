@@ -127,27 +127,32 @@ extension OpenClawGateway {
         }
     }
 
+    /// The first read after a Gateway starts, or after its config changed, can answer that the catalog
+    /// is warming (retryAfterMs 250) for up to its five-second refresh deadline.
+    func talkCatalog(_ params: Object) async throws -> JSON {
+        for _ in 0..<23 {
+            do {
+                return try await call("talk.catalog", params)
+            } catch DirectHermesError.rpcRejected(_, let message) where message.text == "Talk catalog is warming; retry shortly" {
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+        return try await call("talk.catalog", params)
+    }
+
     private func talkAvailable(_ key: String, model: String) async throws -> Bool {
         // Asked without a model, the catalog answers for the Gateway's own
         // default and lists every model there is: a Gateway with only an API
         // key then looked ready for the subscription model, and the call failed.
-        var params: Object = ["sessionKey": .string(key), "provider": .string("openai"), "model": .string(model)]
-        var result: JSON?
-        // The first read after a Gateway starts can answer that the catalog is
-        // warming (retryAfterMs 250) for up to its five-second refresh deadline.
-        for attempt in 0..<24 where result == nil {
-            do {
-                result = try await call("talk.catalog", params)
-            } catch DirectHermesError.rpcRejected(_, let message) where attempt < 23 &&
-                message.text == "Talk catalog is warming; retry shortly" {
-                try await Task.sleep(nanoseconds: 250_000_000)
-            } catch DirectHermesError.rpcRejected(_, let message) where params.count == 3 &&
-                message.text?.hasPrefix("invalid talk.catalog params") == true {
-                // An older Gateway's catalog takes only the session.
-                params = ["sessionKey": .string(key)]
-            }
+        let result: JSON
+        do {
+            result = try await talkCatalog(["sessionKey": .string(key), "provider": .string("openai"), "model": .string(model)])
+        } catch DirectHermesError.rpcRejected(_, let message) where
+            message.text?.hasPrefix("invalid talk.catalog params") == true {
+            // An older Gateway's catalog takes only the session.
+            result = try await talkCatalog(["sessionKey": .string(key)])
         }
-        let providers = try OpenClawWorkspace.rows(result?.object?["realtime"]?.object?["providers"])
+        let providers = try OpenClawWorkspace.rows(result.object?["realtime"]?.object?["providers"])
         return providers.contains { provider in
             provider["id"] == .string("openai") && provider["configured"] == .boolean(true) &&
                 provider["models"]?.array?.contains(.string(model)) == true &&
@@ -191,7 +196,7 @@ extension OpenClawGateway {
         }
         guard let id = voice.remoteID else { return }
         voice.remoteID = nil
-        _ = try? await call("talk.client.close", ["voiceSessionId": .string(id), "sessionKey": .string(voice.session.key)])
+        _ = try? await callThrough("talk.client.close", ["voiceSessionId": .string(id), "sessionKey": .string(voice.session.key)])
     }
 
     func talk(_ op: String, _ fields: Object) async throws -> Object {
@@ -251,7 +256,7 @@ extension OpenClawGateway {
         do {
             let response: Object?
             do {
-                response = try await call("talk.client.create", [
+                response = try await callThrough("talk.client.create", [
                     "sessionKey": key, "model": .string(model), "provider": .string("openai"), "voice": .string(voice),
                     "transport": .string("webrtc"), "brain": .string("agent-consult"), "mode": .string("realtime"),
                     "capabilities": .array([.string("gateway-control-v1"), .string("voice-transcript")])

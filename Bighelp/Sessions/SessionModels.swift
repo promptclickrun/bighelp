@@ -624,10 +624,10 @@ struct SessionArchivedChat: Identifiable, Equatable, Sendable {
 
     var id: String { profileID + "/" + storedID }
 
-    /// What else the Delete alert must name. Nil where the chat and its history are all that goes.
+    /// What the Delete alert says of a chat that takes its worktree along. Nil for any other.
     var worktreeWarning: String? {
         worktreeBranch.map {
-            "Its worktree goes too: the branch \($0), with any work that was never pushed."
+            String(localized: "It and its history are removed from this computer, and so is its worktree: the branch \($0), with any work that was never pushed. This can't be undone.")
         }
     }
 }

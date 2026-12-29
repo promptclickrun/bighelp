@@ -34659,6 +34659,535 @@
           }
         }
       }
+    },
+    "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Live-Sprachchat benötigt Talk in OpenClaw auf Deinem Computer und eine Kopplung, die Nachrichten senden darf. Prüfe dort beides und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "实时语音需要你电脑上的 OpenClaw 设置好 Talk，并且配对允许发送消息。请在电脑上检查这两项，然后重试。"
+          }
+        }
+      }
+    },
+    "OpenClaw on your computer has no ChatGPT sign-in for GPT-Live. Sign in to ChatGPT there, or pick GPT-Live, API key in Settings › Voice.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "OpenClaw auf Deinem Computer hat keine ChatGPT-Anmeldung für GPT-Live. Melde Dich dort bei ChatGPT an oder wähle unter „Einstellungen › Stimme“ die Option „GPT-Live, API key“."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenClaw on your computer has no ChatGPT sign-in for GPT-Live. Sign in to ChatGPT there, or pick GPT-Live, API key in Settings › Voice."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上的 OpenClaw 没有用于 GPT-Live 的 ChatGPT 登录。请在电脑上登录 ChatGPT，或在“设置 › 语音”中选择“GPT-Live, API key”。"
+          }
+        }
+      }
+    },
+    "OpenClaw on your computer has no OpenAI API key for GPT-Live. Add one there, or pick GPT-Live, Codex subscription in Settings › Voice.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "OpenClaw auf Deinem Computer hat keinen OpenAI-API-Schlüssel für GPT-Live. Füge dort einen hinzu oder wähle unter „Einstellungen › Stimme“ die Option „GPT-Live, Codex subscription“."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenClaw on your computer has no OpenAI API key for GPT-Live. Add one there, or pick GPT-Live, Codex subscription in Settings › Voice."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上的 OpenClaw 没有用于 GPT-Live 的 OpenAI API 密钥。请在电脑上添加一个，或在“设置 › 语音”中选择“GPT-Live, Codex subscription”。"
+          }
+        }
+      }
+    },
+    "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "GPT-Live ist in OpenClaw auf Deinem Computer nicht eingerichtet. Richte dort OpenAI realtime Talk ein oder sprich stattdessen abwechselnd."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上的 OpenClaw 尚未设置 GPT-Live。请在电脑上设置 OpenAI realtime Talk，或改为轮流说话。"
+          }
+        }
+      }
+    },
+    "Needs Manage this Gateway": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Benötigt „Manage this Gateway“"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs Manage this Gateway"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "需要“Manage this Gateway”"
+          }
+        }
+      }
+    },
+    "Needs this computer added with Manage this Gateway on.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieser Computer muss mit aktiviertem „Manage this Gateway“ hinzugefügt sein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Needs this computer added with Manage this Gateway on."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "需要在添加这台电脑时开启“Manage this Gateway”。"
+          }
+        }
+      }
+    },
+    "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das bighelp-Plugin ist aktiviert, aber seine Tools sind deaktiviert. Deshalb können Bots keine Karten anzeigen und dieses Gerät nicht verwenden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp 插件已启用，但它的工具已关闭，因此机器人无法显示卡片，也无法使用此设备。"
+          }
+        }
+      }
+    },
+    "On the computer, add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Füge auf dem Computer „bighelp“ in der Datei openclaw.json zu tools.alsoAllow hinzu und starte das Gateway neu."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On the computer, add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请在电脑上将“bighelp”添加到 openclaw.json 的 tools.alsoAllow，然后重启网关。"
+          }
+        }
+      }
+    },
+    "%@ (not set up)": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ (nicht eingerichtet)"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ (not set up)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@（未设置）"
+          }
+        }
+      }
+    },
+    "Every bot on this computer reads aloud with the provider chosen here.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Jeder Bot auf diesem Computer liest mit dem hier gewählten Anbieter vor."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every bot on this computer reads aloud with the provider chosen here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "这台电脑上的每个机器人都使用在这里选择的服务商朗读。"
+          }
+        }
+      }
+    },
+    "Not set up yet. Add it in OpenClaw on your computer.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Noch nicht eingerichtet. Füge den Anbieter in OpenClaw auf Deinem Computer hinzu."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not set up yet. Add it in OpenClaw on your computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "尚未设置。请在你电脑上的 OpenClaw 中添加。"
+          }
+        }
+      }
+    },
+    "The voice set up on your computer": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die auf Deinem Computer eingerichtete Stimme"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The voice set up on your computer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上设置的声音"
+          }
+        }
+      }
+    },
+    "The model set up on your computer": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das auf Deinem Computer eingerichtete Modell"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model set up on your computer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上设置的模型"
+          }
+        }
+      }
+    },
+    "Restart the OpenClaw Gateway?": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "OpenClaw-Gateway neu starten?"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restart the OpenClaw Gateway?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "要重启 OpenClaw 网关吗？"
+          }
+        }
+      }
+    },
+    "Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bots brechen ihre aktuelle Arbeit ab, und bighelp verbindet sich wieder, sobald das Gateway zurück ist. Sonst wird auf dem Computer nichts neu gestartet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "机器人会停止正在做的事，网关恢复后 Bighelp 会重新连接。电脑上的其他内容不会重启。"
+          }
+        }
+      }
+    },
+    "Not connected. Try again when this computer is connected.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nicht verbunden. Versuche es erneut, sobald dieser Computer verbunden ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not connected. Try again when this computer is connected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "未连接。请在这台电脑连接后重试。"
+          }
+        }
+      }
+    },
+    "The Gateway is restarting. Bighelp connects again by itself.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway wird neu gestartet. bighelp verbindet sich von selbst wieder."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway is restarting. Bighelp connects again by itself."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关正在重启。Bighelp 会自动重新连接。"
+          }
+        }
+      }
+    },
+    "The Gateway did not confirm the restart.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway hat den Neustart nicht bestätigt."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway did not confirm the restart."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关没有确认重启。"
+          }
+        }
+      }
+    },
+    "It and its history are removed from this computer, and so is its worktree: the branch %@, with any work that was never pushed. This can't be undone.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Chat und sein Verlauf werden von diesem Computer entfernt, ebenso sein Worktree: der Branch %@ mit allen Änderungen, die nie gepusht wurden. Das kann nicht rückgängig gemacht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It and its history are removed from this computer, and so is its worktree: the branch %@, with any work that was never pushed. This can't be undone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此聊天及其历史记录会从这台电脑上移除，它的工作树也会一并移除：分支 %@，以及从未推送的改动。此操作无法撤销。"
+          }
+        }
+      }
+    },
+    "A chat's worktree is archived with it. OpenClaw keeps it for 30 days: restore the chat before then to keep work that was never pushed.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Worktree eines Chats wird mit ihm archiviert. OpenClaw behält ihn 30 Tage: Stelle den Chat vorher wieder her, um Änderungen zu behalten, die nie gepusht wurden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A chat's worktree is archived with it. OpenClaw keeps it for 30 days: restore the chat before then to keep work that was never pushed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "聊天的工作树会随聊天一起归档。OpenClaw 会保留 30 天：若要保留从未推送的改动，请在此之前恢复聊天。"
+          }
+        }
+      }
+    },
+    "A chat's worktree goes with it: the branch named above, with any work that was never pushed. This can't be undone.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Worktree eines Chats wird mit gelöscht: der oben genannte Branch mit allen Änderungen, die nie gepusht wurden. Das kann nicht rückgängig gemacht werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A chat's worktree goes with it: the branch named above, with any work that was never pushed. This can't be undone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "聊天的工作树会一并删除：上面列出的分支，以及从未推送的改动。此操作无法撤销。"
+          }
+        }
+      }
+    },
+    "Deleting a chat that isn't archived needs this computer added with Manage this Gateway on.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Um einen nicht archivierten Chat zu löschen, muss dieser Computer mit aktiviertem „Manage this Gateway“ hinzugefügt sein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleting a chat that isn't archived needs this computer added with Manage this Gateway on."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "要删除未归档的聊天，需要在添加这台电脑时开启“Manage this Gateway”。"
+          }
+        }
+      }
+    },
+    "New chat makes a worktree together with its chat. Adding or removing one here needs this computer added with Manage this Gateway on.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ein neuer Chat erstellt seinen Worktree gleich mit. Um hier einen hinzuzufügen oder zu entfernen, muss dieser Computer mit aktiviertem „Manage this Gateway“ hinzugefügt sein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New chat makes a worktree together with its chat. Adding or removing one here needs this computer added with Manage this Gateway on."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "新聊天会同时创建它的工作树。要在这里添加或移除工作树，需要在添加这台电脑时开启“Manage this Gateway”。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

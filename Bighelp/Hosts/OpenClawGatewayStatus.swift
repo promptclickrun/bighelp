@@ -46,14 +46,14 @@ final class OpenClawGatewayStatus {
     /// `send` asks the Gateway to restart. Nil when the computer isn't connected: nothing is sent then.
     func restart(_ send: (@MainActor () async throws -> Void)?) async {
         guard let send else {
-            note = "Not connected. Try again when this computer is connected."
+            note = String(localized: "Not connected. Try again when this computer is connected.")
             return
         }
         do {
             try await send()
-            note = "The Gateway is restarting. Bighelp connects again by itself."
+            note = String(localized: "The Gateway is restarting. Bighelp connects again by itself.")
         } catch {
-            note = "The Gateway did not confirm the restart."
+            note = String(localized: "The Gateway did not confirm the restart.")
         }
     }
 }

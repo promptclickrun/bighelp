@@ -189,7 +189,7 @@ private struct OpenClawGatewayRows: View {
     var body: some View {
         // The row that is always there reads for all of them: a `.task` on a `Group` with nothing in it never
         // runs, and before the first answer the other rows have nothing to show.
-        LabeledContent("Version", value: status.facts?.version ?? (connection == nil ? "Not connected" : "…"))
+        LabeledContent("Version", value: status.facts?.version ?? (connection == nil ? String(localized: "Not connected") : "…"))
             .accessibilityIdentifier("hosts.openclaw.version")
             // Read again on each connection: the Gateway comes back from a restart with other answers.
             .task(id: [registry.generation, connection]) {

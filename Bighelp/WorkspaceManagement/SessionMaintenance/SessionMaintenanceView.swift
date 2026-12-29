@@ -262,6 +262,10 @@ struct SessionMaintenanceView: View {
 
     private var cleanupSection: some View {
         Section {
+            if deletesArchivedOnly {
+                needsManage.foregroundStyle(.secondary)
+                    .accessibilityIdentifier("session-maintenance.needs-manage")
+            }
             Button("Review Empty Chats", systemImage: "rectangle.stack.badge.minus") {
                 Task { await store.prepareEmptyDelete() }
             }
@@ -285,14 +289,16 @@ struct SessionMaintenanceView: View {
               if hasHermesStoreTools {
                   Text("Preview deletes nothing. Before pruning, Bighelp repeats the preview and requires the complete list of chats to match.")
               } else {
-                  Text("Preview deletes nothing. Pinned chats, a bot's main chat and chats with a worktree are left out.\(deletesArchivedOnly ? " " + Self.needsManage : "")")
+                  Text("Preview deletes nothing. Pinned chats, a bot's main chat and chats with a worktree are left out.")
               }
           }
     }
 
     /// This pairing deletes archived chats and no others.
     private var deletesArchivedOnly: Bool { store.statistics?.deletesArchivedOnly == true }
-    private static let needsManage = "Deleting a chat that isn't archived needs this computer added with Manage this Gateway on."
+    private var needsManage: Text {
+        Text("Deleting a chat that isn't archived needs this computer added with Manage this Gateway on.")
+    }
 
     private func canDelete(_ sessions: [HermesSessionMaintenanceItem]) -> Bool {
         !deletesArchivedOnly || sessions.allSatisfy(\.archived)
@@ -528,9 +534,11 @@ struct SessionMaintenanceView: View {
                     if hasHermesStoreTools {
                         Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
                     } else if !canDelete(review.sessions) {
-                        Text(Self.needsManage)
+                        needsManage
+                    } else if review.sessions.contains(where: { $0.worktreeBranch != nil }) {
+                        Text("A chat's worktree goes with it: the branch named above, with any work that was never pushed. This can't be undone.")
                     } else {
-                        Text("This can't be undone.\(review.sessions.contains { $0.worktreeBranch != nil } ? " A chat's worktree goes with it: the branch named above, with any work that was never pushed." : "")")
+                        Text("This can't be undone.")
                     }
                 }
             }
@@ -588,7 +596,7 @@ struct SessionMaintenanceView: View {
                         if canDelete(review.sessions) {
                             Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
                         } else {
-                            Text(Self.needsManage)
+                            needsManage
                         }
                     }
                 }

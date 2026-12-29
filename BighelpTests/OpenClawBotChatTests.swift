@@ -240,7 +240,8 @@ struct OpenClawBotChatTests {
         let plain = try #require(archived.first { $0.storedID == "chat-1" })
         #expect(plain.worktreeWarning == nil)
         let coding = try #require(archived.first { $0.storedID == "chat-2" })
-        #expect(coding.worktreeWarning == "Its worktree goes too: the branch openclaw/pear-work, with any work that was never pushed.")
+        #expect(coding.worktreeWarning == "It and its history are removed from this computer, and so is its worktree: "
+            + "the branch openclaw/pear-work, with any work that was never pushed. This can't be undone.")
     }
 
     @Test func noOtherChatTakesTheBotChatsName() async throws {

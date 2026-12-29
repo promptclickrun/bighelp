@@ -60,7 +60,7 @@ struct ArchivedChatsView: View {
                 .accessibilityIdentifier("archived-chats.delete-confirm")
         } message: { chat in
             if let warning = chat.worktreeWarning {
-                Text("It and its history are removed from this computer. \(warning) This can't be undone.")
+                Text(warning)
             } else {
                 Text("It and its history are removed from this computer. This can't be undone.")
             }

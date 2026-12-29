@@ -304,10 +304,15 @@ struct OpenClawSteeringTests {
 }
 
 /// What a real OpenClaw 2026.12.22 Gateway answered and broadcast while Bighelp's requests ran against a
-/// scripted model (`Fixtures/OpenClawSteering` and `Fixtures/OpenClawStop`: one JSON line per request, answer
-/// and frame, in the order of the socket; other chats' frames are left out, and the machine's own path is
-/// replaced). The fake Gateway only plays those lines back, so a Gateway request the recording doesn't have
+/// scripted model (`Fixtures/OpenClawSteering`, `OpenClawStop` and `OpenClawChat`: one JSON line per request,
+/// answer and frame, in the order of the socket; other chats' frames are left out, and the machine's own path
+/// is replaced). The fake Gateway only plays those lines back, so a Gateway request the recording doesn't have
 /// next fails the test.
+///
+/// With `ordered: false` a request may come at any time, as one the adapter makes beside a turn does (a
+/// title, the context meter): it gets the answer the Gateway gave to exactly that request, and one the
+/// recording never held still fails the test. Long made-up text is short on disk: `⟦WORDS:0:6000⟧` is
+/// `word00000 word00001 …` and `⟦REPEAT:40:lorem ⟧` one phrase forty times, as the scripted model wrote them.
 @MainActor
 final class OpenClawRecording {
     typealias JSON = BighelpJSONValue
@@ -315,8 +320,16 @@ final class OpenClawRecording {
 
     private let lines: [Object]
     private var cursor = 0
+    private let ordered: Bool
+    private var served = Set<Int>()
+    /// A run the adapter names itself (a compaction's command) has another ID each time: recorded to played.
+    private var renamed: [String: String] = [:]
+    private var answering = false
     private let sessionID: String
     private let key: String
+    private let title: String?
+    /// How long after a reply the adapter reads the chat's context use; nil in the recordings made before it did.
+    private let meter: Duration?
     private(set) var gateway: OpenClawGateway
     /// The chat as the app's own reducer builds it from the adapter's events.
     private(set) var projection: DirectHermesProjection
@@ -333,17 +346,22 @@ final class OpenClawRecording {
     private(set) var turnsEnded = 0
     /// Each change of the chat's working state, as the app saw it.
     private(set) var working: [Bool] = []
+    /// Every event the adapter sent that is no part of a reply's text, as the app got it.
+    private(set) var notices: [(type: String, payload: Object)] = []
 
-    init(_ name: String, folder: String = "OpenClawSteering") throws {
+    init(_ name: String, folder: String = "OpenClawSteering", ordered: Bool = true, meter: Duration? = nil) throws {
         let url = URL(filePath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
             .appending(path: "Fixtures/\(folder)/\(name).jsonl")
-        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map {
+        let lines = try Self.unpacked(String(contentsOf: url, encoding: .utf8)).split(separator: "\n").map {
             try JSONDecoder().decode(Object.self, from: Data($0.utf8))
         }
         let chat = try #require(lines.first { $0["session"] != nil }?["session"]?.object
             ?? lines.first { $0["call"] == .string("chat.send") }?["params"]?.object)
         key = try #require((chat["key"] ?? chat["sessionKey"])?.string)
         sessionID = try #require(chat["sessionId"]?.string)
+        title = chat["title"]?.string
+        self.ordered = ordered
+        self.meter = meter
         self.lines = lines
         projection = DirectHermesProjection(conversationID: "chat", profile: "default", storedID: sessionID, epoch: "")
         gateway = OpenClawGateway(scope: "recording") { _, _ in throw DirectHermesError.notConnected }
@@ -355,16 +373,43 @@ final class OpenClawRecording {
         gateway = OpenClawGateway(scope: "recording") { [unowned self] method, params in
             try self.answer(method, params)
         }
-        let methods = ["agents.list", "sessions.list", "chat.history", "chat.send", "chat.abort",
-                       "sessions.describe", "sessions.steerTarget", "sessions.steerActive"]
-        let scopes = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]
+        // The newer recordings begin with what the Gateway granted their socket.
+        let hello = lines.first { $0["hello"] != nil }?["hello"]?.object
+        let methods = hello?["methods"] ?? .array(["agents.list", "sessions.list", "chat.history", "chat.send",
+            "chat.abort", "sessions.describe", "sessions.steerTarget", "sessions.steerActive"].map(JSON.string))
+        let scopes = hello?["scopes"] ?? .array(["operator.read", "operator.write", "operator.approvals",
+                                                 "operator.questions"].map(JSON.string))
         _ = try gateway.receive(.object([
             "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
-                "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
-                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+                "auth": .object(["role": .string("operator"), "scopes": scopes]),
+                "features": .object(["methods": methods])])]))
         gateway.publish = { [unowned self] in self.take($0) }
-        return try gateway.remember(["sessionId": .string(sessionID), "key": .string(key)], profile: "default")
+        gateway.usageRefreshDelay = meter
+        var row: Object = ["sessionId": .string(sessionID), "key": .string(key)]
+        // A chat keeps the name it was made with on its row.
+        row["displayName"] = title.map(JSON.string)
+        return try gateway.remember(row, profile: "default")
+    }
+
+    static func unpacked(_ text: String) -> String {
+        text.replacing(/⟦WORDS:(\d+):(\d+)⟧/) { match in
+            let first = Int(match.1) ?? 0
+            return (0..<(Int(match.2) ?? 0)).map { "word" + String(format: "%05d", first + $0) + " " }.joined()
+        }.replacing(/⟦REPEAT:(\d+):([^⟧]*)⟧/) { String(repeating: String($0.2), count: Int($0.1) ?? 0) }
+    }
+
+    /// The session, as the adapter holds it.
+    var session: OpenClawSession? { gateway.sessions[sessionID] }
+
+    /// Waits for work the adapter does beside a request (a title, the context meter) to show.
+    func settle(_ done: @MainActor () -> Bool) async {
+        for _ in 0..<400 where !done() { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// The requests the recording holds that the adapter never made.
+    var unasked: [String] {
+        lines.indices.compactMap { served.contains($0) ? nil : lines[$0]["call"]?.string }
     }
 
     /// Plays the whole recording: the app's requests go to the adapter, the frames arrive in between.
@@ -392,7 +437,7 @@ final class OpenClawRecording {
                 if step == "prompt.submit" { params["queued"] = .boolean(true) }
                 params.merge(line["params"]?.object ?? [:]) { _, new in new }
                 do {
-                    let answer = try await gateway.rpc(step, params).object ?? [:]
+                    let answer = try await request(step, params).object ?? [:]
                     answers.append(answer["status"]?.string ?? answer["output"]?.string ?? "no status")
                     results.append(answer)
                     // The app's client opens a running chat's turn from this snapshot.
@@ -404,23 +449,44 @@ final class OpenClawRecording {
                     answers.append("\(error)")
                     errors.append(error)
                 }
-            } else if let method = line["call"]?.string {
+            } else if let method = line["call"]?.string, ordered {
                 Issue.record("The adapter never asked the Gateway for \(method) (line \(cursor))")
             }
         }
     }
 
+    /// One request of the app's. A compaction ends on a frame the Gateway sends after its last answer, so
+    /// the frames next in the recording arrive while that request is under way, as they did.
+    private func request(_ step: String, _ params: Object) async throws -> JSON {
+        guard step == "session.compress", ordered else { return try await gateway.rpc(step, params) }
+        answering = true
+        let pending = Task {
+            defer { answering = false }
+            return try await gateway.rpc(step, params)
+        }
+        while answering {
+            try? await Task.sleep(for: .milliseconds(2))
+            while answering, cursor < lines.count, let frame = lines[cursor]["frame"]?.object {
+                cursor += 1
+                deliver(frame)
+            }
+        }
+        return try await pending.value
+    }
+
     private func answer(_ method: String, _ params: Object) throws -> JSON {
+        guard ordered else { return try answerWhenever(method, params) }
         // The Gateway goes on broadcasting while a request is on its way.
         while cursor < lines.count, let frame = lines[cursor]["frame"]?.object {
             cursor += 1
             deliver(frame)
         }
         guard cursor < lines.count, lines[cursor]["call"] == .string(method),
-              lines[cursor]["params"] == .object(params) else {
+              matches(lines[cursor]["params"]?.object ?? [:], params) else {
             Issue.record("The recording has no \(method) with these parameters next (line \(cursor + 1))")
             throw DirectHermesError.invalidResponse
         }
+        served.insert(cursor)
         cursor += 1
         while cursor < lines.count {
             let line = lines[cursor]
@@ -430,19 +496,54 @@ final class OpenClawRecording {
                 continue
             }
             guard line["answer"] == .string(method) else { break }
-            if let result = line["result"] { return result }
-            // A refusal reaches the adapter as its own socket reader decodes it.
-            let refusal = try gateway.receive(.object(["type": .string("res"), "id": .string("recorded"),
-                "ok": .boolean(false), "error": line["error"] ?? .null]))
-            guard case .failure(_, let code, _, let message) = refusal.first else { break }
-            throw DirectHermesError.rpcRejected(code: code, message: message)
+            return try answered(line)
         }
         Issue.record("The recording has no answer to \(method)")
         throw DirectHermesError.invalidResponse
     }
 
+    /// The Gateway's answer to exactly this request, wherever the recording holds it.
+    private func answerWhenever(_ method: String, _ params: Object) throws -> JSON {
+        let held = lines.indices.filter { lines[$0]["call"] == .string(method) && lines[$0]["params"] == .object(params) }
+        // The same request twice is answered in the order the Gateway answered it, then as the last time.
+        guard let index = held.first(where: { !served.contains($0) }) ?? held.last, index + 1 < lines.count,
+              lines[index + 1]["answer"] == .string(method) else {
+            Issue.record("The recording has no \(method) with these parameters: \(params)")
+            throw DirectHermesError.invalidResponse
+        }
+        served.insert(index)
+        return try answered(lines[index + 1])
+    }
+
+    private func answered(_ line: Object) throws -> JSON {
+        if let result = line["result"] { return played(result) }
+        // A refusal reaches the adapter as its own socket reader decodes it.
+        let refusal = try gateway.receive(.object(["type": .string("res"), "id": .string("recorded"),
+            "ok": .boolean(false), "error": line["error"] ?? .null]))
+        guard case .failure(_, let code, _, let message) = refusal.first else { throw DirectHermesError.invalidResponse }
+        throw DirectHermesError.rpcRejected(code: code, message: message)
+    }
+
+    /// The adapter's request is the recorded one, but for the ID of a run it names itself.
+    private func matches(_ recorded: Object, _ asked: Object) -> Bool {
+        if recorded == asked { return true }
+        guard let then = recorded["idempotencyKey"]?.string, let now = asked["idempotencyKey"]?.string else { return false }
+        var same = recorded
+        same["idempotencyKey"] = .string(now)
+        guard same == asked else { return false }
+        renamed[then] = now
+        return true
+    }
+
+    private func played(_ recorded: JSON) -> JSON {
+        guard !renamed.isEmpty, let data = try? JSONEncoder().encode(recorded) else { return recorded }
+        var text = String(decoding: data, as: UTF8.self)
+        for (then, now) in renamed { text = text.replacingOccurrences(of: then, with: now) }
+        return (try? JSONDecoder().decode(JSON.self, from: Data(text.utf8))) ?? recorded
+    }
+
     private func deliver(_ recorded: Object) {
-        var frame = recorded
+        var frame = played(.object(recorded)).object ?? recorded
         // The socket's own counter has gaps here, because other chats' frames are left out.
         frame["seq"] = nil
         do { take(try gateway.receive(.object(frame))) } catch { Issue.record("The adapter refused a frame: \(error)") }
@@ -453,6 +554,7 @@ final class OpenClawRecording {
             guard case .event(let event) = message else { continue }
             if event.type == "message.start" { turnsStarted += 1 }
             if event.type == "message.complete" { completions.append(event.payload) }
+            if !event.type.hasPrefix("message.") { notices.append((event.type, event.payload)) }
             if projection.accept(event).terminal { turnsEnded += 1 }
             if event.type != "message.delta" || events.last != event.type { events.append(event.type) }
         }

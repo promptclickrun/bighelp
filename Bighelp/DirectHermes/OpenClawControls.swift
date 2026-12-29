@@ -12,10 +12,12 @@ extension OpenClawGateway {
         }
         if method == "session.usage" {
             try await refresh(session)
-            var usage: Object = ["model": session.row["model"] ?? .string("")]
+            // The context in use is what the Gateway counted last (`usage`); the row has no field of that name.
+            var usage = session.usage ?? [:]
+            usage["model"] = session.row["model"] ?? .string("")
             for (source, name) in [("inputTokens", "input"), ("outputTokens", "output"),
                                    ("totalTokens", "total"), ("contextTokens", "context_max"),
-                                   ("contextUsedTokens", "context_used"), ("compactionCount", "compressions"),
+                                   ("compactionCount", "compressions"),
                                    ("cacheRead", "cache_read"), ("cacheWrite", "cache_write")] {
                 usage[name] = session.row[source]
             }

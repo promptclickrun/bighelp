@@ -226,6 +226,7 @@ extension OpenClawGateway {
                 for aside in asides { events += try activity("chat", aside) }
             }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
+            if !session.running { meter(session) }
         }
         return events
     }

@@ -25,6 +25,7 @@ final class OpenClawSession {
     var announcedCheck: Task<Void, Never>?
     /// Answers that came under a run of their own while another run worked, kept for when it ends.
     var asides: [Object] = []
+    var usageCheck: Task<Void, Never>?
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []
@@ -78,6 +79,7 @@ final class OpenClawSession {
         info["cwd"] = summary["cwd"]
         let level = row["thinkingLevel"]?.string ?? row["thinkingDefault"]?.string ?? ""
         info["reasoning_effort"] = .string(level == "off" ? "none" : level)
+        info["usage"] = usage().map(JSON.object)
         var result: Object = [
             "session_id": .string(id), "session_key": .string(id), "stored_session_id": .string(id),
             "info": .object(info), "running": .boolean(running), "messages": .array([]),
@@ -86,6 +88,23 @@ final class OpenClawSession {
         if !omitted { result["message_count"] = .integer(0) }
         return .object(result)
     }
+
+    /// The chat's context use in Hermes' words, from the Gateway's own count: what its last request to the
+    /// model took of the model's window. The Gateway does not know it before a first reply or after a
+    /// compaction made by command; `known` is what the compaction itself reported then.
+    func usage(used known: Int? = nil) -> Object? {
+        let counted = row["totalTokensFresh"] == .boolean(true) ? row["totalTokens"]?.integer : nil
+        guard let window = row["contextTokens"]?.integer, window > 0, let used = counted ?? known, used >= 0 else {
+            return nil
+        }
+        var usage: Object = ["context_used": .integer(used), "context_max": .integer(window),
+            "context_percent": .integer(min(100, Int((Double(used) / Double(window) * 100).rounded())))]
+        usage["model"] = row["model"]
+        usage["compressions"] = row["compactionCount"]
+        return usage
+    }
+
+    var usage: Object? { usage() }
 }
 
 extension OpenClawGateway {
@@ -135,6 +154,27 @@ extension OpenClawGateway {
     func finished(_ run: String) {
         ended.append(run)
         if ended.count > 64 { ended.removeFirst() }
+    }
+
+    /// The Gateway counts a reply's tokens on the chat's row, not in its frames, and its rows lag its
+    /// frames. So the row is read a moment after a reply ends, and the app gets the count as Hermes sends
+    /// one: with `session.info`.
+    func meter(_ session: OpenClawSession) {
+        guard let delay = usageRefreshDelay, methods.contains("sessions.describe") else { return }
+        session.usageCheck?.cancel()
+        session.usageCheck = Task { @MainActor [weak self, weak session] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, let session, sessions[session.id] === session, session.attached,
+                  !session.running, (try? await refresh(session)) != nil, !session.running else { return }
+            let events = inform(session)
+            if !events.isEmpty { publish?(events) }
+        }
+    }
+
+    func inform(_ session: OpenClawSession, used: Int? = nil) -> [Wire] {
+        guard let usage = session.usage(used: used) else { return [] }
+        return [session.event("session.info", ["running": .boolean(session.running), "stored_session_id": .string(session.id),
+            "profile_name": .string(session.profile), "usage": .object(usage)])]
     }
 
     func resolve(id: String, profile: String?) async throws -> OpenClawSession {

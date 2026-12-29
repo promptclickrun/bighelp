@@ -36,6 +36,9 @@ final class OpenClawGateway {
     var announcedCheckInterval: Duration = .seconds(5)
     /// How long a send waits before it asks a starting Gateway again, as the Gateway's refusal says to.
     var startupWait: Duration = .milliseconds(500)
+    /// How long after a reply the chat's context use is read from its row (`meter`). The connection that
+    /// makes the adapter sets it; an adapter by itself never asks.
+    var usageRefreshDelay: Duration?
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {

@@ -535,10 +535,11 @@ struct SessionMaintenanceView: View {
                         Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
                     } else if !canDelete(review.sessions) {
                         needsManage
-                    } else if review.sessions.contains(where: { $0.worktreeBranch != nil }) {
-                        Text("A chat's worktree goes with it: the branch named above, with any work that was never pushed. This can't be undone.")
                     } else {
-                        Text("This can't be undone.")
+                        if review.sessions.contains(where: { $0.worktreeBranch != nil }) {
+                            Text("Deleting a chat also deletes its worktree and the branch named above, including any work that was never pushed.")
+                        }
+                        Text("OpenClaw may keep compressed copies of the chat history. Bighelp can’t restore deleted chats.")
                     }
                 }
             }
@@ -595,6 +596,9 @@ struct SessionMaintenanceView: View {
                     } footer: {
                         if canDelete(review.sessions) {
                             Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                            if !hasHermesStoreTools {
+                                Text("OpenClaw may keep compressed copies of the chat history. Bighelp can’t restore deleted chats.")
+                            }
                         } else {
                             needsManage
                         }

@@ -241,10 +241,14 @@ struct OpenClawBotChatTests {
             "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work")])]) { $1 })
         let archived = try await chats.catalog().archivedChats()
         let plain = try #require(archived.first { $0.storedID == "chat-1" })
-        #expect(plain.worktreeWarning == nil)
+        #expect(plain.deleteWarning?.contains("compressed copy") == true)
+        var hermes = plain
+        hermes.isOpenClaw = false
+        #expect(hermes.deleteWarning == nil)
         let coding = try #require(archived.first { $0.storedID == "chat-2" })
-        #expect(coding.worktreeWarning == "It and its history are removed from this computer, and so is its worktree: "
-            + "the branch openclaw/pear-work, with any work that was never pushed. This can't be undone.")
+        #expect(coding.deleteWarning?.contains("compressed copy") == true)
+        #expect(coding.deleteWarning?.contains("openclaw/pear-work") == true)
+        #expect(coding.deleteWarning?.contains("never pushed") == true)
     }
 
     /// A coding chat is out of use for good once its worktree's copy is gone: OpenClaw never takes it out of the

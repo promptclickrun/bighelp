@@ -415,6 +415,16 @@ change in both repos.
   Stop withdraws them first, as Hermes clears its queue. The chat stream's deltas are throttled and can stop short
   ("QUEUE" for "QUEUED_OK"); a model call's whole text is in the agent stream (`OpenClawRunText`). Frames recorded
   from a real Gateway are in `BighelpTests/Fixtures/OpenClawSteering` (`OpenClawBusySendTests` plays them back).
+- **OpenClaw's lists lag its events, and its Stop has an owner:** `sessions.list` and `sessions.describe` can
+  name a run as active for a moment after its end reached the socket, and nothing ends it a second time, so a
+  run seen ending stays ended (`OpenClawGateway.live`). `activeRunIds` has no order, and lists the working run
+  and the messages waiting behind it alike. A chat opened while it works (`open`) takes the snapshot's
+  `running` as its turn's start: a second `message.start` restarts the turn in the app. Stop (`stop`) answers
+  as Hermes does when nothing is left to stop (`aborted: false` is no failure), and only the device that
+  started a run may stop it unless the pairing manages the Gateway. `/stop` gets Stop's receipt, with no run.
+  A failed run ends as Hermes' failed final (`status: "error"`, `error_surface`): any other status leaves Send
+  off. A restarted Gateway refuses sends for its first seconds and says to ask again. Recorded frames:
+  `BighelpTests/Fixtures/OpenClawStop` (`OpenClawStopTests`).
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
   the saved history after this device's own turn. A reply segment Hermes completes live takes the time it
   arrived (`DirectHermesProjection.accept(_:arrivedAt:)`); a replay takes none, since it ended at a time the

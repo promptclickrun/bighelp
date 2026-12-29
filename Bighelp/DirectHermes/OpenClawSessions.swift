@@ -61,6 +61,14 @@ final class OpenClawSession {
     /// Someone put the chat away.
     var isPutAway: Bool { row["archived"] == .boolean(true) && !isSwept }
 
+    /// The branch of the chat's own worktree, while the Gateway has it or a copy of it. Deleting the chat deletes
+    /// both, pushed or not (`sessions.delete` has no option for it, and the Gateway's next cleanup takes one that
+    /// was restored afterwards). What is gone already is nothing to warn of.
+    var worktreeBranch: String? {
+        guard !["removed-fresh", "unavailable"].contains(row["worktreeState"]?.string) else { return nil }
+        return row["worktree"]?.object?["branch"]?.string
+    }
+
     var running: Bool { acceptedRun != nil || !runs.isEmpty || announced || row["hasActiveRun"]?.boolean == true }
     static func isBotChatKey(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
@@ -99,6 +107,7 @@ final class OpenClawSession {
             "last_active": .number((row["lastActivityAt"]?.number ?? updated) / 1000)
         ]
         if isSwept, !canonical { result["auto_archived"] = .boolean(true) }
+        result["openclaw_worktree_branch"] = worktreeBranch.map(JSON.string)
         result["preview"] = row["lastMessagePreview"]
         result["cwd"] = row["workspaceDir"] ?? row["spawnedCwd"] ?? row["cwd"] ?? row["sessionRoot"]
         result["model"] = row["model"]
@@ -601,9 +610,11 @@ extension OpenClawGateway {
         let chats = try await inventory(profile)
         // A blank chat on screen, or a chat that works, is still in use.
         func idle(_ chat: OpenClawSession) -> Bool { !chat.attached && !chat.running }
-        // A pin says "keep", as on Hermes, and the Gateway never deletes a bot's main chat.
+        // A pin says "keep", as on Hermes, and the Gateway never deletes a bot's main chat. A chat with a
+        // worktree goes only when someone picks it: its age says nothing about work that was never pushed.
         func mayGo(_ chat: OpenClawSession) -> Bool {
             !chat.canonical && chat.row["pinned"] != .boolean(true) && chat.row["isMain"] != .boolean(true)
+                && chat.worktreeBranch == nil
         }
         func remove(_ targets: [OpenClawSession]) async throws -> JSON {
             // Hermes deletes a selection in one step. Here each chat goes by itself, so what is known to be
@@ -633,7 +644,8 @@ extension OpenClawGateway {
             let messages = chats.reduce(0) { $0 + ($1.summary["message_count"]?.integer ?? 0) }
             return .object(["total": .integer(chats.count), "active_store": .integer(chats.count - archived),
                 "archived": .integer(archived), "messages": .integer(messages),
-                "by_source": .object(chats.isEmpty ? [:] : ["bighelp": .integer(chats.count)])])
+                "by_source": .object(chats.isEmpty ? [:] : ["bighelp": .integer(chats.count)]),
+                "openclaw_deletes_archived_only": .boolean(!scopes.contains("operator.admin"))])
         case (.get, "empty/count"): return .object(["count": .integer(blank.count)])
         case (.delete, "empty"): return .object(["ok": .boolean(true), "deleted": try await remove(blank)])
         case (.post, "bulk-delete"):

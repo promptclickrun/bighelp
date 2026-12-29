@@ -1493,7 +1493,8 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                 chats.append(SessionArchivedChat(
                     profileID: profile.id, storedID: stored,
                     title: title.flatMap { $0.isEmpty ? nil : $0 } ?? preview ?? "Chat",
-                    source: source, preview: preview, lastActive: lastActive))
+                    source: source, preview: preview, lastActive: lastActive,
+                    worktreeBranch: object["openclaw_worktree_branch"]?.string))
             }
         }
         return chats.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }

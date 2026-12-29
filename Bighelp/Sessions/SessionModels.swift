@@ -619,8 +619,17 @@ struct SessionArchivedChat: Identifiable, Equatable, Sendable {
     let source: String?
     let preview: String?
     let lastActive: Date?
+    /// The branch of the worktree that is archived with the chat. OpenClaw only: Hermes keeps worktrees.
+    var worktreeBranch: String? = nil
 
     var id: String { profileID + "/" + storedID }
+
+    /// What else the Delete alert must name. Nil where the chat and its history are all that goes.
+    var worktreeWarning: String? {
+        worktreeBranch.map {
+            "Its worktree goes too: the branch \($0), with any work that was never pushed."
+        }
+    }
 }
 
 @MainActor

@@ -226,6 +226,23 @@ struct OpenClawBotChatTests {
         #expect(try await catalog.list().map(\.title) == ["Orchard plan"])
     }
 
+    /// Its worktree went into the archive with it. Deleting the chat is the end of both, and Archived Chats says so.
+    @Test func anArchivedChatWithAWorktreeSaysWhatItsDeleteTakes() async throws {
+        let chats = try Chats()
+        for name in ["Orchard plan", "Pear order"] {
+            _ = try await chats.scripted.gateway.rpc("session.create", ["profile": .string("default"), "title": .string(name)])
+        }
+        let put: Object = ["archived": .boolean(true), "archiveReason": .string("manual")]
+        chats.change("chat-1", put)
+        chats.change("chat-2", put.merging(["worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work")])]) { $1 })
+        let archived = try await chats.catalog().archivedChats()
+        let plain = try #require(archived.first { $0.storedID == "chat-1" })
+        #expect(plain.worktreeWarning == nil)
+        let coding = try #require(archived.first { $0.storedID == "chat-2" })
+        #expect(coding.worktreeWarning == "Its worktree goes too: the branch openclaw/pear-work, with any work that was never pushed.")
+    }
+
     @Test func noOtherChatTakesTheBotChatsName() async throws {
         let chats = try Chats()
         let (catalog, record) = try await botChat(chats)

@@ -9,6 +9,8 @@ struct HermesSessionStoreStats: Equatable, Sendable {
     let messages: Int
     let bySource: [String: Int]
     let emptyEndedCount: Int
+    /// An OpenClaw computer added without Manage this Gateway. Never so on Hermes.
+    var deletesArchivedOnly = false
 }
 
 struct HermesSessionMaintenanceItem: Identifiable, Equatable, Sendable {
@@ -24,13 +26,15 @@ struct HermesSessionMaintenanceItem: Identifiable, Equatable, Sendable {
     let archived: Bool
     let hidden: Bool
     let active: Bool
+    /// The branch of the worktree that goes with the chat. OpenClaw only: Hermes keeps worktrees.
+    var worktreeBranch: String? = nil
 
     func withRuntimeActive(_ active: Bool) -> Self {
         .init(
             id: id, profileID: profileID, title: title, source: source,
             preview: preview, startedAt: startedAt, lastActive: lastActive,
             endedAt: endedAt, messageCount: messageCount, archived: archived,
-            hidden: hidden, active: active
+            hidden: hidden, active: active, worktreeBranch: worktreeBranch
         )
     }
 }
@@ -346,7 +350,8 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
             archived: try Self.count(row["archived"]),
             messages: try Self.count(row["messages"]),
             bySource: bySource,
-            emptyEndedCount: empty
+            emptyEndedCount: empty,
+            deletesArchivedOnly: row["openclaw_deletes_archived_only"]?.boolean == true
         )
     }
 
@@ -1174,7 +1179,8 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
             endedAt: endedAt, messageCount: try optionalCount(row["message_count"]) ?? 0,
             archived: try flag(row["archived"], fallback: false),
             hidden: try flag(row["hidden"], fallback: false),
-            active: try flag(row["is_active"], fallback: endedAt == nil)
+            active: try flag(row["is_active"], fallback: endedAt == nil),
+            worktreeBranch: try optionalText(row["openclaw_worktree_branch"], maximum: 1_024)
         )
     }
 

@@ -286,6 +286,22 @@ struct OpenClawComputerOperationsTests {
         #expect(try await client.deleteBulk(reviewed: review).deleted == 1)
     }
 
+    /// Deleting a chat deletes its worktree and its branch, pushed or not: OpenClaw has no way to keep them.
+    @Test func aChatWithAWorktreeIsNeverPrunedAndItsDeleteNamesTheBranch() async throws {
+        let tree: Object = ["worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work"),
+            "repoRoot": .string("/home/sample/orchard"), "canonicalWorkspaceDir": .string("/home/sample/orchard")])]
+        var nothingLeft = tree
+        nothingLeft["worktreeState"] = .string("removed-fresh")
+        let (scripted, client) = try chats(change: [Self.pearOrder: tree, Self.blankOne: tree, Self.appleOrder: nothingLeft])
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        #expect(try await client.prepareEmptyDelete(profileID: "clerk").count == 1)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.pearOrder, Self.appleOrder])
+        #expect(review.sessions.map(\.worktreeBranch) == ["openclaw/pear-work", nil])
+        #expect(try await client.deleteBulk(reviewed: review).deleted == 2)
+        #expect(deletions(scripted) == [Self.pearOrder, Self.appleOrder])
+    }
+
     /// The bot's OpenClaw main chat: the Gateway never deletes it.
     @Test func theBotsMainChatNeverStopsACleanUp() async throws {
         let main: Object = ["isMain": .boolean(true)]
@@ -346,6 +362,14 @@ struct OpenClawComputerOperationsTests {
         #expect(try await refusal {
             try await scripted.gateway.rpc("session.delete", ["session_id": .string(Self.pearOrder), "profile": .string("clerk")])
         } == Self.needsManage)
+    }
+
+    /// Clean up chats asks before it shows a delete that this pairing can't do.
+    @Test func cleanUpChatsKnowsWhatThePairingMayDelete() async throws {
+        let (_, ordinary) = try chats(scopes: Array(Self.admin.dropLast()))
+        let (_, managing) = try chats()
+        #expect(try await ordinary.statistics(profileID: "clerk").deletesArchivedOnly)
+        #expect(try await !managing.statistics(profileID: "clerk").deletesArchivedOnly)
     }
 
     /// OpenClaw takes the delete of an archived chat from any pairing that may write (`archivedOnly`).

@@ -252,7 +252,10 @@ final class OpenClawGateway {
                 session.attached = false
                 session.staged.removeAll()
                 return .object(["closed": .boolean(true)])
-            case "session.history": return .object(["messages": .array(try await history(session))])
+            case "session.history":
+                // Undo and Compress read the chat back through this, and take exactly these two.
+                let messages = try await history(session)
+                return .object(["count": .integer(messages.count), "messages": .array(messages)])
             case "session.title", "session.set_hidden", "session.archive", "session.delete":
                 return try await edit(session, fields: params, delete: method == "session.delete")
             case "prompt.submit", "session.queue", "session.steer", "session.redirect",

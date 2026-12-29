@@ -901,6 +901,40 @@ struct OpenClawComputerOperationsTests {
         #expect(gateway.addressed(.string("sessions_history"), given, by: session) == given)
     }
 
+    // MARK: What needs the optional plugin
+
+    /// Hermes' words for these name an update in Settings or a newer Hermes, which OpenClaw has neither of.
+    @Test func whatNeedsTheOptionalPluginSaysSoOnOpenClaw() throws {
+        let owner = try OpenClawAdaptedHost(OpenClawScriptedGateway(methods: [])).owner
+        #expect(owner.isOpenClaw)
+        for feature in OpenClawPlugin.Feature.allCases {
+            let words = OpenClawPlugin.explanation(for: feature)
+            #expect(words.contains("optional Bighelp plugin for OpenClaw") && !words.contains("Hermes") && !words.contains("Update"))
+        }
+        #expect(BigFileUploadFailure.pluginRequired.on(openClaw: true).message == OpenClawPlugin.explanation(for: .bigFiles))
+        #expect(BigFileUploadFailure.pluginRequired.on(openClaw: false).message == BigFileUploads.updatePluginMessage)
+        #expect(BigFileUploadFailure.connection.on(openClaw: true) == .connection)
+        let store = PhotoActionsSettingsStore()
+        #expect(store.pluginNote == "Update the Bighelp plugin on this computer to use Photo actions.")
+        store.isOpenClaw = { true }
+        #expect(store.pluginNote == OpenClawPlugin.explanation(for: .photoActions))
+        #expect(LiveVoiceUnavailable.openClawMessage("openclaw_needs_plugin") == OpenClawPlugin.explanation(for: .geminiLive))
+    }
+
+    /// A Gemini call is the plugin's own. With none on the computer the refusal says which plugin, for the
+    /// readiness check and the call alike.
+    @Test func aGeminiCallWithoutThePluginNamesIt() async throws {
+        let host = try OpenClawAdaptedHost(OpenClawScriptedGateway(methods: []))
+        let owner = host.owner
+        let client = DirectHermesWorkspaceClient(rpc: host, http: host, owner: owner, capabilities: .disconnected,
+                                                 currentOwner: { owner })
+        for operation in [WorkspaceOperation.nativeVoiceGeminiStatus, .nativeVoiceGeminiOffer] {
+            await #expect(throws: WorkspaceClientError.rejected(code: "voice_provider_openclaw_needs_plugin")) {
+                try await client.perform(operation, payload: [:], owner: owner)
+            }
+        }
+    }
+
     // MARK: The computer's page
 
     /// `update.status` for an admin pairing on a Gateway that found nothing newer.

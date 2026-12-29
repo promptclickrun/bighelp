@@ -217,7 +217,14 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 http: transport, owner: capturedOwner, currentOwner: currentOwner
             )
             nativePlugin = plugin
-            let result = try await plugin.perform(operation, payload: payload)
+            let result: [String: BighelpJSONValue]
+            do {
+                result = try await plugin.perform(operation, payload: payload)
+            } catch WorkspaceClientError.unavailable where capturedOwner.isOpenClaw
+                && [.nativeVoiceGeminiStatus, .nativeVoiceGeminiOffer].contains(operation) {
+                // Gemini's calls are the optional plugin's alone. Without it there is nothing to update.
+                throw WorkspaceClientError.rejected(code: "voice_provider_openclaw_needs_plugin")
+            }
             try check(expectedOwner)
             return result
         }

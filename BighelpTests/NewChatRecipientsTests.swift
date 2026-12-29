@@ -57,6 +57,11 @@ struct NewChatRecipientsTests {
         #expect(session.recipients.map(\.profileID) == ["avery"])
         #expect(session.refusal == .noGroups)
         #expect(session.refusal?.message == "Group chats need a newer Hermes on this computer.")
+        // OpenClaw makes them without a plugin, unless the pairing may only read.
+        let refused = NewChatRecipients.refusal(adding: bot("mina"), to: [bot("avery")], rules: NewChatGroupRules(
+            hostInUse: here, canMakeGroups: false, isOpenClaw: true))
+        #expect(refused == .cannotSend)
+        #expect(refused?.message == "Group chats need a pairing with this computer that can send messages.")
         // The next change clears the line.
         session.remove(bot("avery"))
         #expect(session.refusal == nil)

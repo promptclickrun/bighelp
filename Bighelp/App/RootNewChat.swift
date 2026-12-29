@@ -56,7 +56,8 @@ extension RootShellView {
     private var newChatRules: NewChatGroupRules {
         NewChatGroupRules(hostInUse: showsEveryHost ? fleet?.selectedHostID : nil,
                           canMakeGroups: botModeRooms.makesGroupChats,
-                          seatableProfiles: botModeRooms.nativeCapabilities?.seatableProfiles)
+                          seatableProfiles: botModeRooms.nativeCapabilities?.seatableProfiles,
+                          isOpenClaw: currentWorkspaceOwner?.isOpenClaw == true)
     }
 
     private var newChatContext: NewChatContext {

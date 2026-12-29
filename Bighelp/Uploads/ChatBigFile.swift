@@ -137,7 +137,9 @@ enum BigFileStore {
     static func importing(_ source: URL, fileName: String, mimeType: String, byteCount: Int,
                           into model: ChatModel?) async throws -> ChatBigFile {
         guard byteCount <= BigFileUploads.maximumBytes else { throw BigFileUploadError(failure: .tooLarge) }
-        if let model, !(await model.supportsBigFiles()) { throw BigFileUploadError(failure: .pluginRequired) }
+        if let model, !(await model.supportsBigFiles()) {
+            throw BigFileUploadError(failure: .pluginRequired.on(openClaw: model.nativeConversationClient?.usesOpenClaw == true))
+        }
         let began = ContinuousClock.now
         let file = try await prepare(copying: source, fileName: fileName, mimeType: mimeType)
         let seconds = (ContinuousClock.now - began) / .seconds(1)

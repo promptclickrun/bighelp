@@ -1344,7 +1344,9 @@ struct ChatView: View {
         } else {
             VStack(alignment: .leading, spacing: BighelpTokens.space8) {
                 Text("Context window").bighelpFont(.label, weight: .semibold)
-                Text("Hermes reports this chat's context size after the bot's next reply.")
+                Text(model.nativeConversationClient?.usesOpenClaw == true
+                     ? "This chat's context size shows after the bot's next reply."
+                     : "Hermes reports this chat's context size after the bot's next reply.")
                     .bighelpFont(.metadata)
                     .foregroundStyle(theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

@@ -16,8 +16,9 @@ final class ArchivedChatsUITests: BighelpUITestCase {
         XCTAssertTrue(more.exists && more.isHittable, "Archived is at the end of Chats")
         more.tap()
         let archived = app.buttons["simple-bots.settings.archived"].firstMatch
-        XCTAssertTrue(archived.waitForExistence(timeout: 10))
-        for _ in 0..<6 where !archived.isHittable { app.swipeUp() }
+        // Settings creates rows as they scroll into view.
+        for _ in 0..<6 where !(archived.exists && archived.isHittable) { app.swipeUp() }
+        XCTAssertTrue(archived.exists && archived.isHittable, "Archived chats is in Chat settings")
         archived.tap()
 
         let deletedChat = "travel/demo-archived-lisbon"

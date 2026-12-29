@@ -160,6 +160,39 @@ struct OpenClawChatKeepsTests {
         }
     }
 
+    /// A file over 8 MB goes to the plugin in pieces, which puts it in the bot's folder; the chat then gets
+    /// it by that path, as Hermes' own `file.attach` takes one. The adapter refused: it knew only files whose
+    /// bytes came with the request.
+    @Test func aBigFileThePluginPlacedIsAttachedByItsPath() async throws {
+        let recording = try await recording("big-file")
+        #expect(recording.errors.isEmpty)
+        let attached = try #require(recording.results.first)
+        // A second file of one name: the plugin called it Trip-2.mov, and that is the file's name now.
+        let path = "/home/openclaw/workspace/uploads/2026-12-29/Trip-2.mov"
+        #expect(attached["path"] == .string(path))
+        #expect(attached["name"] == .string("Trip-2.mov"))
+        #expect(attached["uploaded"] == .boolean(false))
+        // The app's own check of the answer, as `attachBigFile` makes it.
+        let reference = try DirectHermesFileAttachments.reference(.object(attached), allowsInPlace: true)
+        #expect(reference == "@file:\"\(path)\"")
+        // The message went as the app wrote it, and the saved one keeps the line the chat draws the file from.
+        #expect(recording.answers == ["no status", "streaming", "no status"])
+        let saved = (recording.results.last?["messages"]?.array ?? []).compactMap(\.object)
+        #expect(text(saved, role: "user") == ["What is in this clip?\n\(reference)\n[Video attached: Trip.mov (300 KB, 4 s, 1920×1080)]"])
+    }
+
+    @Test func onlyAFileInItsPlaceIsAttachedByPath() async throws {
+        let session = OpenClawSession(id: "a", profile: "default", key: "agent:main:bighelp:test", row: [:])
+        for path in ["uploads/2026-12-29/a.mov", "/srv/work/../a.mov", "/srv/work/uploads/2026-12-29/", "/srv/a\nb.mov"] {
+            await #expect(throws: DirectHermesError.invalidResponse) {
+                try await session.stage("file.attach", ["path": .string(path), "name": .string("a.mov")])
+            }
+        }
+        let quoted = try await session.stage("file.attach", ["path": .string("/srv/my \"work\"/uploads/2026-12-29/a.mov"),
+                                                           "name": .string("a.mov")])
+        #expect(quoted.object?["ref_text"] == .string("@file:'/srv/my \"work\"/uploads/2026-12-29/a.mov'"))
+    }
+
     // MARK: - Titles
 
     private func title(_ name: String) async throws -> (recording: OpenClawRecording, opener: String) {

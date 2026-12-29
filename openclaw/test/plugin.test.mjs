@@ -188,6 +188,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   await p.post("people/speaking", { ...agent, sessionId, name: "Sam", personId });
   const { prependContext } = await p.hooks.before_prompt_build({ currentUserMessage: "Test" }, ctx);
   assert.match(prependContext, /Sam/);
+  // A big file reaches the chat as an @file: line (the app's uploads): the bot is told what that is.
+  assert.match(prependContext, /@file: in a message names a file the person sent/);
   const idea = await p.tool("bighelp_board", { action: "idea", title: "Title", body: "An idea." });
   const { items } = await p.post("board/list", agent);
   assert.equal(items[0].id, idea.id);

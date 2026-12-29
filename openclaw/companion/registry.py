@@ -39,8 +39,9 @@ class Registry:
             "This conversation is in Bighelp on OpenClaw. Use Markdown. Return a card tool's "
             "display_markdown exactly once. Wait for form answers in the user's next message. "
             "Share a workspace file using MEDIA:/absolute/path on "
-            "its own line. Use only tools available in this chat. Ask before making changes on a "
-            "person's device. Never ask for passwords or keys in chat.",
+            "its own line. A line that starts with @file: in a message names a file the person sent, at "
+            "that path on this computer: read it with your own tools. Use only tools available in this "
+            "chat. Ask before making changes on a person's device. Never ask for passwords or keys in chat.",
             people.brief_line({"session_id": session_id, "profile_name": self.profile_name}),
         ]
         for observer in self.hooks["pre_llm_call"]:

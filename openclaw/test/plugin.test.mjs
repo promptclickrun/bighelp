@@ -644,6 +644,45 @@ test("a turn that is tried again, or cut by a newer message, is told once, as it
   ]);
 });
 
+// OpenClaw doesn't wait for agent_end. After a nested tool call (Tool Search's dispatch_action) the
+// run settled up to 2.8 seconds before it on a real Gateway.
+test("a reply is told when the run settles before its last agent_end", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  const said = text => [{ role: "user", content: "Plan the week" }, { role: "assistant", content: text ? [{ type: "text", text }] : [] }];
+  // A background command ended and the Gateway went on by itself: only the prompt's hook is told so.
+  const woken = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "[OpenClaw exec completion]", messages: [] },
+    { ...woken, trigger: "event", inputProvenance: { kind: "internal_system", sourceTool: "exec", runId: randomUUID() } });
+  p.settled(woken.runId, { terminalReply: { disposition: "visible", text: "The build is done." } });
+  await p.hooks.agent_end({ success: true, messages: said("The build is done."), runId: woken.runId }, { ...woken, trigger: "event" });
+  // The same, stopped by the person: nobody was told it began, so nobody is told it was stopped.
+  const halted = { ...ctx, runId: randomUUID() };
+  p.settled(halted.runId, { phase: "error", error: "agent run aborted", aborted: true, stopReason: "aborted" });
+  await p.hooks.agent_end({ success: false, messages: [], runId: halted.runId }, { ...halted, readOnly: true });
+  // Refused once, then answered. An attempt before it had left a few words.
+  for (const [first, reply] of [["", "Here is your week."], ["Let me", "Here is your month."]]) {
+    const again = { ...ctx, runId: randomUUID() };
+    await p.hooks.before_prompt_build({ prompt: "Plan the week", messages: [] }, again);
+    await p.hooks.agent_end({ success: true, messages: said(first), runId: again.runId }, again);
+    await p.hooks.before_prompt_build({ prompt: "Plan the week", messages: [] }, again);
+    p.settled(again.runId, { terminalReply: { disposition: "visible", text: reply } });
+    await p.hooks.agent_end({ success: true, messages: said(reply), runId: again.runId }, again);
+  }
+  // A bot that chose to say nothing alerts nobody with the words for that.
+  const quiet = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "Plan the week", messages: [] }, quiet);
+  await p.hooks.agent_end({ success: true, messages: said(""), runId: quiet.runId }, quiet);
+  p.settled(quiet.runId, { terminalReply: { disposition: "silent", text: "NO_REPLY" } });
+  await worker.arrived(7);
+  await p.request("context");
+  assert.deepEqual((await worker.events()).map(({ name, text }) => [name, text]), [
+    ["end", "The build is done."],
+    ["start", "Plan the week"], ["end", "Here is your week."], ["start", "Plan the week"], ["end", "Here is your month."],
+    ["start", "Plan the week"], ["end", ""],
+  ]);
+});
+
 // What OpenClaw 2026.12.22 gave the tool factory and the hooks for a scheduled task's run.
 function cronRun() {
   const jobId = randomUUID();

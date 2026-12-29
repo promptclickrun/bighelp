@@ -169,7 +169,7 @@ function start(api, sdk, { stateDir, config }) {
     }
   }
   const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
-    runs: new Map(), ended: new Set(), turns: new Map(), models: new Map(), helpers: new Map(),
+    runs: new Map(), ended: new Set(), settled: new Map(), turns: new Map(), models: new Map(), helpers: new Map(),
     children: new Map(), approvals: new Map(), telling: new Map(), speaking: new Map() };
   // An alert is titled with the agent's own name. The primary agent's profile is always "default".
   const names = Object.fromEntries([...profiles].map(([agentId, profile]) =>
@@ -508,6 +508,7 @@ export function register(api, sdk) {
     const run = runtime.runs.get(runId);
     if (!run) return;
     runtime.runs.delete(runId);
+    runtime.settled.delete(runId);
     runtime.models.delete(runId);
     runtime.helpers.delete(runId);
     if (runtime.turns.get(run.sessionKey) === runId) runtime.turns.delete(run.sessionKey);
@@ -519,11 +520,29 @@ export function register(api, sdk) {
     tell(runtime, run.binding, runId, name, text === undefined ? {} : { text }, check);
   }
 
+  // Every attempt of the run is over. Until then a refused request is only one that may be tried
+  // again, on this model or another: agent_end calls it a success with no reply, and "finishing"
+  // names its error.
+  function settle(runtime, runId, { phase, data }) {
+    const { reason } = sdk.outcome({ phase, data });
+    const { disposition, text } = data.terminalReply ?? {};
+    // The reply is agent_end's, or the Gateway's own when that attempt's agent_end is still to come.
+    if (reason === "completed") {
+      finish(runtime, runId, "end", runtime.runs.get(runId)?.reply || (disposition === "visible" ? String(text ?? "") : ""));
+    } else if (cancelled.has(reason)) finish(runtime, runId, "cancel");
+    // The notice is written for the person. The error can list every provider that was tried.
+    else finish(runtime, runId, "error", String(data.errorNotice ?? data.error ?? "").slice(0, 300));
+  }
+
   hook("before_prompt_build", async (event, turn) => {
     const { runtime, runId, ctx, isCurrent, tell } = turn;
     if (!await isCurrent().catch(() => false)) return;
     const first = !runtime.runs.has(runId);
-    if (follow(turn)) {
+    const run = follow(turn);
+    if (run) {
+      // Another attempt: what the one before it said is not the reply.
+      delete run.reply;
+      delete run.facts;
       // A helper names the chat that asked for it, never that chat's turn.
       runtime.turns.delete(ctx.sessionKey);
       runtime.turns.set(ctx.sessionKey, runId);
@@ -558,7 +577,7 @@ export function register(api, sdk) {
     });
   }
   hook("agent_end", (event, turn) => {
-    const { runtime, binding, ctx } = turn;
+    const { runtime, binding, runId, ctx } = turn;
     if (!runtime.allowed.has(binding.profile) && ctx.toolNames?.includes(manifest.contracts.tools[0])) {
       runtime.allowed.add(binding.profile);
       // A worker started later is told the same.
@@ -573,6 +592,10 @@ export function register(api, sdk) {
     const last = event.messages.findLast(message => message?.role === "assistant");
     run.reply = finalText(event.messages);
     run.facts = last?.usage ? modelFacts(last, ctx) : undefined;
+    // OpenClaw doesn't wait for this hook: after a nested tool call the run can settle seconds
+    // before it, and a run followed only from here would never be told.
+    const settled = runtime.settled.get(runId);
+    if (settled) settle(runtime, runId, settled);
   });
   // Each model request of a turn names the model and its context window. How much of the
   // window the turn used is only known when the turn ends.
@@ -625,9 +648,16 @@ export function register(api, sdk) {
   api.on("subagent_ended", event => helperEnded(event.targetSessionKey, event.outcome));
   const unsubscribe = api.runtime.events?.onAgentEvent?.(event => {
     const runtime = current();
-    const run = event?.stream === "lifecycle" ? runtime?.runs.get(event.runId) : undefined;
-    if (!run) return;
+    if (!runtime || event?.stream !== "lifecycle") return;
     const { runId, data = {} } = event;
+    const run = runtime.runs.get(runId);
+    if (!run) {
+      if (data.executionSettled === true && !runtime.ended.has(runId)) {
+        runtime.settled.set(runId, { phase: data.phase, data });
+        bounded(runtime.settled);
+      }
+      return;
+    }
     const { phase, approvalId, toolCallId, command } = data;
     // A command waits for the person's yes. OpenClaw says so for commands on the Gateway's own
     // host, and says when the wait is over however it ended.
@@ -645,15 +675,7 @@ export function register(api, sdk) {
       }
       return;
     }
-    // Every attempt of the run is over. Until then a refused request is only one that may be tried
-    // again, on this model or another: agent_end calls it a success with no reply, and "finishing"
-    // names its error.
-    if (data.executionSettled !== true) return;
-    const { reason } = sdk.outcome({ phase, data });
-    if (reason === "completed") finish(runtime, runId, "end", run.reply ?? String(data.terminalReply?.text ?? ""));
-    else if (cancelled.has(reason)) finish(runtime, runId, "cancel");
-    // The notice is written for the person. The error can list every provider that was tried.
-    else finish(runtime, runId, "error", String(data.errorNotice ?? data.error ?? "").slice(0, 300));
+    if (data.executionSettled === true) settle(runtime, runId, { phase, data });
   });
   if (unsubscribe) api.lifecycle?.onDispose?.(unsubscribe);
   // The person's answer comes before the wait's end, and on a busy Gateway before the wait itself is

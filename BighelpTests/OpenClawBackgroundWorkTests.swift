@@ -12,14 +12,15 @@ final class OpenClawScriptedGateway {
     var calls: [(method: String, params: Object)] = []
     var published: [DirectHermesWire.Message] = []
     var answer: (String, Object) throws -> JSON = { _, _ in throw DirectHermesError.invalidResponse }
+    /// The Gateway's bots, as `agents.list` rows. The first is the default one.
+    var agents: [JSON] = [.object(["id": .string("main")]), .object(["id": .string("helper")])]
     private(set) var gateway: OpenClawGateway!
 
     init(methods: [String], scopes: [String] = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]) throws {
         gateway = OpenClawGateway(scope: "scripted") { [unowned self] method, params in
             calls.append((method, params))
             if method == "agents.list" {
-                return .object(["defaultId": .string("main"),
-                                "agents": .array([.object(["id": .string("main")]), .object(["id": .string("helper")])])])
+                return .object(["defaultId": agents.first?.object?["id"] ?? .null, "agents": .array(agents)])
             }
             return try answer(method, params)
         }

@@ -13,6 +13,7 @@ final class OpenClawWorkspace {
     let call: Call
     var sharedAvailable = false
     var canRenameAgents = false
+    var canDeleteAgents = false
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []
@@ -380,6 +381,29 @@ final class OpenClawWorkspace {
         ])])
     }
 
+    /// Hermes' profile delete. The Gateway stops the bot's work, takes it out of its config and
+    /// moves its files to the Trash. It lets only an admin pairing do that, and never the default bot.
+    private func deleteAgent(_ profile: String) async throws -> JSON {
+        guard canDeleteAgents else {
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "Deleting a bot needs this computer added with Manage this Gateway on", openClaw: true))
+        }
+        let row = try await agent(profile)
+        guard row.profile != "default" else { throw WorkspaceClientError.unavailable(.policyRestricted) }
+        let result = try await call("agents.delete", ["agentId": .string(row.id)]).object
+        guard result?["ok"] == .boolean(true), result?["agentId"] == .string(row.id),
+              try await !roster(refresh: true).contains(where: { $0.id == row.id }) else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        // What this device kept for the bot goes with it, so a later bot of the same name starts clean.
+        canonicalSessions[profile] = nil
+        prefs[row.id] = nil
+        ephemeralAvatars[row.id] = nil
+        if let key = storageKey(row.id) { UserDefaults.standard.removeObject(forKey: key) }
+        if let file = avatarFile(row.id) { try? FileManager.default.removeItem(at: file) }
+        return .object(["ok": .boolean(true)])
+    }
+
     private func soul(_ id: String) async throws -> Object {
         let result = try await call("agents.files.get", ["agentId": .string(id), "name": .string("SOUL.md")])
         guard let row = result.object, row["agentId"] == .string(id),
@@ -417,6 +441,9 @@ final class OpenClawWorkspace {
         if request.method == .get && request.path == "/api/profiles/active" {
             _ = try await agentID("default")
             return .object(["current": .string("default"), "active": .string("default")])
+        }
+        if request.method == .delete, path.count == 3, let profile = path[2].removingPercentEncoding {
+            return try await deleteAgent(profile)
         }
         guard path.count == 4, path[3] == "soul",
               let profile = path[2].removingPercentEncoding else { return nil }

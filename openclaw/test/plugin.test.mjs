@@ -693,6 +693,11 @@ test("a scheduled task's result is told once, when the Gateway says the run ende
     runId: "cron-request." + randomUUID(), model: "fake-model", provider: "fake", summary: "The evening news is in your Feed." };
   p.hooks.cron_changed({ action: "started", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now() }, {});
   p.hooks.cron_changed(finished, {});
+  // A task made without an agent runs on the default one. Neither the event nor its job names it.
+  const { agentId: _, ...unowned } = job;
+  const bare = randomUUID();
+  p.hooks.cron_changed({ ...finished, agentId: undefined, job: unowned, sessionId: bare,
+    sessionKey: "agent:main:cron:" + jobId + ":run:" + bare }, {});
   const failed = randomUUID();
   p.hooks.cron_changed({ ...finished, status: "error", completionStatus: "failed", summary: undefined, sessionId: failed,
     sessionKey: "agent:main:cron:" + jobId + ":run:" + failed, error: "The model could not be reached." }, {});
@@ -701,13 +706,15 @@ test("a scheduled task's result is told once, when the Gateway says the run ende
   p.hooks.cron_changed({ ...finished, status: "skipped", summary: undefined }, {});
   p.hooks.cron_changed({ ...finished, agentId: "unknown", job: { ...job, agentId: "unknown" } }, {});
   p.hooks.cron_changed({ ...finished, sessionKey: "agent:main:main" }, {});
-  const told = (await worker.arrived(2)).map(({ id, op, ...event }) => event);
+  p.hooks.cron_changed({ ...finished, agentId: undefined, job: unowned, sessionKey: key + ":extra" }, {});
+  const told = (await worker.arrived(3)).map(({ id, op, ...event }) => event);
   await p.request("context");
   assert.deepEqual(told, [
     { profile: "default", sessionId: run, source: "cron", name: "scheduled", runId: run, jobId, failed: false, text: "The evening news is in your Feed." },
+    { profile: "default", sessionId: bare, source: "cron", name: "scheduled", runId: bare, jobId, failed: false, text: "The evening news is in your Feed." },
     { profile: "default", sessionId: failed, source: "cron", name: "scheduled", runId: failed, jobId, failed: true, text: "The model could not be reached." },
   ]);
-  assert.equal((await worker.events()).length, 2);
+  assert.equal((await worker.events()).length, 3);
 });
 
 // Stands between the plugin and its real worker, and keeps what the plugin sends.

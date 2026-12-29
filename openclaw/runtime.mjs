@@ -587,7 +587,8 @@ export function register(api, sdk) {
   // turn in the job's session, never a command or a main-chat reminder.
   api.on("cron_changed", event => {
     const runtime = current();
-    const agentId = event.agentId ?? event.job?.agentId;
+    // A task made without an agent runs on the default one, and only the run's key says which.
+    const agentId = event.agentId ?? event.job?.agentId ?? /^agent:([^:]+):cron:/.exec(event.sessionKey)?.[1];
     const profile = runtime?.profiles.get(agentId);
     if (event.action !== "finished" || !profile || event.job?.payload?.kind !== "agentTurn" ||
         runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true ||

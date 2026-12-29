@@ -407,6 +407,14 @@ change in both repos.
 - **A turn stays pending while it streams:** after `prompt.submit` returns `streaming`, the chat isn't "ready for a
   new turn" until the turn ends. A mid-turn Send must go through the steer/queue path (`sendMidSession`). Steer is
   the default.
+- **OpenClaw gives each message sent into a busy chat a run of its own:** a steer, a queued message or a command
+  gets its own run ID (its idempotency key) beside the working run. That run ends with a bare `final` when the bot
+  takes the message, a bare `aborted` when it is withdrawn, or, for a command, a `final` with the answer in the
+  middle of the reply. None of them is a turn: a second `message.start` while a send is pending leaves Send off
+  until the chat is reopened. The adapter keeps them in `OpenClawSession.waiting` (`OpenClawSteering.swift`), and
+  Stop withdraws them first, as Hermes clears its queue. The chat stream's deltas are throttled and can stop short
+  ("QUEUE" for "QUEUED_OK"); a model call's whole text is in the agent stream (`OpenClawRunText`). Frames recorded
+  from a real Gateway are in `BighelpTests/Fixtures/OpenClawSteering` (`OpenClawBusySendTests` plays them back).
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
   the saved history after this device's own turn. A reply segment Hermes completes live takes the time it
   arrived (`DirectHermesProjection.accept(_:arrivedAt:)`); a replay takes none, since it ended at a time the

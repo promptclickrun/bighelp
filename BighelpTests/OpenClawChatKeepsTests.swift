@@ -94,6 +94,48 @@ struct OpenClawChatKeepsTests {
         #expect(text(rows, role: "assistant") == ["[chat.history omitted: message too large]"])
     }
 
+    // MARK: - Files and steps
+
+    /// The Gateway takes a `MEDIA:` line out of the live answer and names the file in none of its parts, so
+    /// the file showed only after the chat was opened again; and once the Gateway listed it as an
+    /// attachment, a document did not show then either. The Gateway's own list of the run's files has it
+    /// each time.
+    @Test func aFileTheBotSendsIsUnderTheLiveAnswerAndTheSavedOne() async throws {
+        let recording = try await recording("media", ordered: false)
+        let gateway = recording.gateway
+        let id = try #require(recording.session?.id)
+        gateway.downloadArtifact = { address, size in
+            #expect(address.contains("/api/chat/media/outgoing/") && size == 26)
+            return Data("made-up quarterly numbers\n".utf8)
+        }
+        func files(_ text: String) async throws -> (words: String, files: [Object]) {
+            let answer = try #require(try await gateway.artifactRPC("attachments.resolve", ["agentId": .string("default"),
+                "storedId": .string(id), "items": .array([.object(["itemId": .string("m"), "text": .string(text)])])]))
+            let item = try #require(answer["items"]?.array?.first?.object)
+            return (item["text"]?.string ?? "", (item["attachments"]?.array ?? []).compactMap(\.object))
+        }
+        let live = try #require(recording.completions.last?["text"]?.string)
+        let sent = try await files(live)
+        #expect(sent.words == "Here is the file.")
+        #expect(sent.files.map { $0["fileName"] } == [.string("report.txt")])
+        #expect(sent.files.first?["byteCount"] == .integer(26))
+        // Read again at once, the Gateway still lists the answer as the bot wrote it; a little later, as an
+        // answer with an attachment. Either way it is the same file, and no path in the text is followed.
+        let first = (recording.results.last?["messages"]?.array ?? []).compactMap(\.object)
+        let second = try await history(recording)
+        let early = try #require(text(first, role: "assistant").last), later = try #require(text(second, role: "assistant").last)
+        for saved in [early, later] {
+            #expect(!saved.contains("MEDIA:/"))
+            let read = try await files(saved)
+            #expect(read.words.trimmingCharacters(in: .whitespacesAndNewlines) == "Here is the file.")
+            #expect(read.files.map { $0["fileName"] } == [.string("report.txt")])
+        }
+        let handle = try #require(sent.files.first?["id"]?.string)
+        let bytes = try #require(try await gateway.artifactRPC("attachments.fetch", ["agentId": .string("default"),
+            "attachmentId": .string(handle), "offset": .integer(0)]))
+        #expect(bytes["data"] == .string(Data("made-up quarterly numbers\n".utf8).base64EncodedString()))
+    }
+
     // MARK: - Context
 
     /// The meter reads `usage` on what the computer sends about a chat. The adapter sent none, so Context

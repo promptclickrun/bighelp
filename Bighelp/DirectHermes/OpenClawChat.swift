@@ -37,6 +37,9 @@ extension OpenClawSession {
 struct OpenClawRunText {
     private var item: String?
     private var heard = ""
+    /// The run sent a file with its words (the Gateway's `mediaUrls`). Its `MEDIA:` line is in none of
+    /// the text that streams, and the final names no file either.
+    var sentFiles = false
     /// A finished call's text that has gone to the app only as deltas so far.
     var ended: String?
     /// Finished calls' texts the app has as messages of their own.
@@ -52,6 +55,7 @@ struct OpenClawRunText {
             heard = ""
         }
         if heard.utf8.count + delta.utf8.count <= 1_048_576 { heard += delta }
+        if data["mediaUrls"]?.array?.isEmpty == false { sentFiles = true }
     }
 
     mutating func end(streamed: String) {
@@ -200,11 +204,12 @@ extension OpenClawGateway {
             finished(run)
             session.runs.remove(run)
             session.partial[run] = nil
-            let answer = (session.said.removeValue(forKey: run) ?? .init())
-                .answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")
+            let said = session.said.removeValue(forKey: run) ?? .init()
+            let answer = said.answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")
             var text = answer.isShown ? "" : answer.text
             if state == "final" {
-                text = artifactText(text, message: payload["message"]?.object, session: session, run: run)
+                text = artifactText(text, message: payload["message"]?.object, session: session, run: run,
+                                    sent: said.sentFiles && !answer.isShown)
             }
             var result: Object = ["text": .string(text)]
             // The last call said nothing new: the answer is the message the app already has.

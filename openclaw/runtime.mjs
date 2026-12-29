@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { brief } from "./brief.mjs";
 import { Worker } from "./companion/client.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url)));
@@ -351,7 +352,7 @@ export function register(api, sdk) {
         return { content: [{ type: "text", text }], details: details(text) };
       },
     }));
-  }, { names: manifest.contracts.tools, optional: true });
+  }, { names: manifest.contracts.tools, optional: true, promptGuidance: brief });
 
   // These observations must not fail a chat or an unrelated tool when the optional
   // companion is offline. Never pass arbitrary tool arguments or results to observers.

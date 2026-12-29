@@ -9,6 +9,18 @@ from loopdy_plugin import agent_board, device_tools, html_apps, image_drafts, no
 from loopdy_plugin.store import BighelpStore
 
 
+# How Hermes reaches a tool it disclosed late, and a Hermes skill. OpenClaw's own
+# Tool Search is described once, in the plugin's prompt guidance.
+HERMES_WORDING = (
+    r"When Hermes has progressively disclosed .*?another tool\.",
+    r"(?:When Hermes has progressively disclosed this tool|When progressively disclosed|"
+    r"If Hermes has progressively disclosed this tool), (?:use|run it through) tool_search, "
+    r"tool_describe,? and tool_call[^.]*\.",
+    r"Call this tool directly; it must not be routed through[^.]*\.",
+    r"; see the bighelp-feed-and-ideas skill",
+)
+
+
 class Registry:
     def __init__(self, profile, store=BighelpStore):
         self.profile_name = profile
@@ -21,10 +33,15 @@ class Registry:
             module.register(self)
 
     def register_tool(self, *, name, schema, handler, **kwargs):
-        # Hermes-specific progressive disclosure isn't part of OpenClaw.
-        description = re.sub(r"When Hermes has progressively disclosed .*?another tool\.", "",
-                             schema["description"], flags=re.S)
-        self.tools[name] = {**schema, "description": description.strip()}
+        description = schema["description"]
+        for pattern in HERMES_WORDING:
+            description = re.sub(pattern, "", description, flags=re.S)
+        tool = {**schema, "description": re.sub(r"  +", " ", description).strip()}
+        if name == "bighelp_board":
+            # invoke() refuses a local path here, so the tool must not offer one.
+            tool = json.loads(json.dumps(tool))
+            tool["parameters"]["properties"]["images"]["description"] = "https URLs of pictures."
+        self.tools[name] = tool
         self.handlers[name] = handler
 
     def register_hook(self, name, observer):
@@ -35,12 +52,11 @@ class Registry:
         pass
 
     def brief(self, session_id):
+        # What holds with or without the tools. The tools' own guidance is in the system
+        # prompt (brief.mjs), only for a run that can call them.
         notes = [
-            "This conversation is in Bighelp on OpenClaw. Use Markdown. Return a card tool's "
-            "display_markdown exactly once. Wait for form answers in the user's next message. "
-            "Share a workspace file using MEDIA:/absolute/path on "
-            "its own line. Use only tools available in this chat. Ask before making changes on a "
-            "person's device. Never ask for passwords or keys in chat.",
+            "This conversation is in Bighelp on OpenClaw. Use Markdown. Share a workspace file using "
+            "MEDIA:/absolute/path on its own line. Never ask for passwords or keys in chat.",
             people.brief_line({"session_id": session_id, "profile_name": self.profile_name}),
         ]
         for observer in self.hooks["pre_llm_call"]:

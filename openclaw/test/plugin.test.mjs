@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmod } from "node:fs/promises";
 import { Companion, timing } from "../companion/client.mjs";
+import { brief } from "../brief.mjs";
 import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
@@ -197,6 +198,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   await p.post("people/speaking", { ...agent, sessionId, name: "Sam", personId });
   const { prependContext } = await p.hooks.before_prompt_build({ currentUserMessage: "Test" }, ctx);
   assert.match(prependContext, /Sam/);
+  // What the tools are for is said only to a run that can call them (promptGuidance).
+  assert.doesNotMatch(prependContext, /display_markdown|card/);
   const idea = await p.tool("bighelp_board", { action: "idea", title: "Title", body: "An idea." });
   const { items } = await p.post("board/list", agent);
   assert.equal(items[0].id, idea.id);
@@ -428,6 +431,37 @@ test("the Gateway's tool lists decide which agents can have the tools", () => {
   assert.equal(allowed({ alsoAllow: ["bighelp"] }, { allow: ["read"] }), false);
   assert.equal(allowed({ alsoAllow: ["bighelp"] }, { deny: ["group:plugins"] }), false);
   assert.equal(allowed(undefined, { alsoAllow: ["bighelp"] }), true);
+});
+
+test("the bot is told what the tools are for, in OpenClaw's own terms", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const names = new Set(p.options.names);
+  assert.equal(p.options.promptGuidance, brief);
+  for (const [name] of brief.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) {
+    assert.ok(names.has(name) || name === "bighelp_render_", name);
+  }
+  assert.match(brief, /dispatch_action with the name in id and the parameters in args/);
+  assert.doesNotMatch(brief, /Hermes|tool_call|cron|skill_view/);
+  const tools = p.factory(ctx);
+  for (const tool of tools) assert.doesNotMatch(JSON.stringify(tool), /Hermes|tool_call|skill\b/, tool.name);
+  assert.equal(tools.find(tool => tool.name === "bighelp_board").parameters.properties.images.description, "https URLs of pictures.");
+  // The tools a bot uses most keep their schemas loaded. OpenClaw loads them in contracts order
+  // while they fit a 13,000-byte share.
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url)));
+  const loaded = manifest.contracts.tools.filter(name => manifest.toolMetadata[name].loading === "always");
+  assert.deepEqual(loaded, manifest.contracts.tools.slice(0, loaded.length));
+  const size = loaded.reduce((sum, name) => sum + JSON.stringify(
+    (({ name, description, parameters }) => ({ name, description, parameters }))(tools.find(tool => tool.name === name))).length, 0);
+  assert.ok(loaded.length >= 7 && size < 10000, String(size));
+  // Every example in the skill is a call the tools take.
+  const skill = await readFile(new URL("../skills/bighelp/SKILL.md", import.meta.url), "utf8");
+  assert.deepEqual(manifest.skills, ["skills"]);
+  const examples = [...skill.matchAll(/^`((?:bighelp|iphone)_[a-z_]+)`\n\n```json\n(.*?)\n```/gms)];
+  assert.ok(examples.length >= 8);
+  for (const [, name, body] of examples) {
+    assert.equal((await p.tool(name, JSON.parse(body))).error, undefined, name);
+  }
+  for (const [name] of skill.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) assert.ok(names.has(name), name);
 });
 
 // The worker of one test Gateway: its state folder is in its arguments.

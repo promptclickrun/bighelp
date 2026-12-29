@@ -77,6 +77,8 @@ enum CodeLaunchError: LocalizedError, Equatable {
     case destinationChanged
     /// OpenClaw switches a folder's branch only for the plugin's trusted checkouts.
     case branchStays(String)
+    /// OpenClaw has not listed the project's branches yet, so nobody knows which one the folder has.
+    case branchesUnread
     case yoloNeedsManagement
 
     var errorDescription: String? {
@@ -88,6 +90,8 @@ enum CodeLaunchError: LocalizedError, Equatable {
         case .branchStays(let name):
             "This computer can't switch the project to \(name) from here, so nothing was started. Use a new "
                 + "worktree, or the branch the project is on."
+        case .branchesUnread:
+            "This computer couldn't read the project's branches just now, so nothing was started. Try again in a moment."
         case .yoloNeedsManagement:
             "YOLO needs this computer added with Manage this Gateway on, so nothing was started."
         }
@@ -190,10 +194,11 @@ struct CodeLauncher {
             name = free
             onDestination(CodeLaunchDestination(folder: folder, branch: prefix + name, placement: .newWorktree))
         }
-        let base = request.branch.flatMap { name in snapshot.baseBranches.contains { $0.name == name } ? name : nil }
+        // The picked branch goes out as it is, whatever the list says: a Gateway that just started has none to
+        // list yet, and it refuses a branch that is gone.
         let title = CodeSessionTitle.from(request.message)
         let started = try await sessions.startSession(
-            agentID: request.agentID, projectFolder: folder, worktree: SessionStartWorktree(name: name, base: base),
+            agentID: request.agentID, projectFolder: folder, worktree: SessionStartWorktree(name: name, base: request.branch),
             title: title, runtime: request.runtime, creationID: creationID
         )
         return CodeSessionRecord(id: started.id, agentID: request.agentID, projectID: request.project.id,
@@ -274,7 +279,10 @@ struct CodeLauncher {
         guard branch != snapshot.status.branch else {
             return CodeLaunchDestination(folder: main.cwd, branch: branch, placement: .local)
         }
-        guard snapshot.canEditIndex else { throw CodeLaunchError.branchStays(branch) }
+        guard snapshot.canEditIndex else {
+            let unread = snapshot.status.branch == nil && snapshot.branches.isEmpty
+            throw unread ? CodeLaunchError.branchesUnread : .branchStays(branch)
+        }
         progress(.switchingBranch)
         let prepared = try git.prepare(.switchBranch(branch), target: main)
         let result = try await git.execute(prepared, confirmationToken: prepared.confirmationToken)

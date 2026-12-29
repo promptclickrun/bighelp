@@ -22,13 +22,16 @@ struct OpenClawCodingSessionTests {
     {"worktrees":[{"id":"f6d900d0-2b02-4f05-b939-28462401f4bf","name":"add-plums","repoFingerprint":"8293b8b9caa3b9a0","repoRoot":"/home/sample/orchard","path":"/home/sample/state/worktrees/8293b8b9caa3b9a0/add-plums","branch":"openclaw/add-plums","baseRef":"HEAD","ownerKind":"session","ownerId":"agent:main:bighelp:d7cdb033-e939-4c98-9e0d-fdb6577c3aca","snapshotRef":"refs/openclaw/snapshots/clean-v1/f6d900d0-2b02-4f05-b939-28462401f4bf","createdAt":1798519732515,"lastActiveAt":1798519732515,"removedAt":1798519768433,"runEndCleanup":{"outcome":"removed-lossless","at":1798519759223}},{"id":"f46a3d74-6972-4161-9713-7b0bdec50c45","name":"fix-pears","repoFingerprint":"8293b8b9caa3b9a0","repoRoot":"/home/sample/orchard","path":"/home/sample/state/worktrees/8293b8b9caa3b9a0/fix-pears","branch":"openclaw/fix-pears","baseRef":"HEAD","ownerKind":"manual","createdAt":1798519457073,"lastActiveAt":1798519457073}]}
     """#
     /// The first read of a repository's branches, and the next one a moment later.
-    static let looking = #"{"branches":[],"refreshing":true}"#
+    nonisolated static let looking = #"{"branches":[],"refreshing":true}"#
+    /// Every read while the Gateway's own two seconds of looking run out, and what it says for the next five.
+    nonisolated static let unread = #"{"branches":[],"repositoryStatus":"unavailable","branchesUnavailable":true}"#
+    static let goneBase = #"{"code":"INVALID_REQUEST","message":"Worktree base ref does not resolve to a commit. Choose a local or remote branch and retry. | git rev-parse --verify failed (exit code 128):\nfatal: Needed a single revision"}"#
     static let branches = #"{"branches":[{"name":"main","kind":"local"},{"name":"openclaw/fix-pears","kind":"local"},{"name":"pears","kind":"local"}],"headBranch":"main","repositoryStatus":"git"}"#
 
     /// A Gateway with one registered project. It answers `sessions.create` the way the real one did: a folder
     /// by path is refused without management, and one asked for by project is echoed in the chat's entry.
-    private func gateway(scopes: [String] = ordinary, clones: Bool = false,
-                         refusal: String? = nil) throws -> OpenClawScriptedGateway {
+    private func gateway(scopes: [String] = ordinary, clones: Bool = false, refusal: String? = nil,
+                         trees: String = worktrees, always read: String? = nil) throws -> OpenClawScriptedGateway {
         let scripted = try OpenClawScriptedGateway(methods: [
             "sessions.create", "sessions.describe", "chat.send", "projects.list", "worktrees.list", "worktrees.create",
             "worktrees.branches", "worktrees.remove"
@@ -37,10 +40,10 @@ struct OpenClawCodingSessionTests {
         scripted.answer = { [unowned scripted] method, params in
             switch method {
             case "projects.list": return try OpenClawScriptedGateway.json(Self.projects)
-            case "worktrees.list": return try OpenClawScriptedGateway.json(Self.worktrees)
+            case "worktrees.list": return try OpenClawScriptedGateway.json(trees)
             case "worktrees.branches":
                 asked += 1
-                return try OpenClawScriptedGateway.json(asked == 1 ? Self.looking : Self.branches)
+                return try OpenClawScriptedGateway.json(read ?? (asked == 1 ? Self.looking : Self.branches))
             case "sessions.list": return .object(["sessions": .array([]), "hasMore": .boolean(false), "nextOffset": .null])
             case "sessions.create":
                 if params["cwd"] != nil, !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
@@ -220,6 +223,60 @@ struct OpenClawCodingSessionTests {
         #expect(store.launches.first?.step == .failed("This computer can't switch the project to pears from here, so "
             + "nothing was started. Use a new worktree, or the branch the project is on."))
         #expect(creates(scripted).count == 1)
+    }
+
+    /// A Gateway that has just started, or is slow, has no branches to list yet. The pick is saved across
+    /// launches, so it can go out before the list is there: the worktree started from the default branch.
+    @Test(arguments: [looking, unread])
+    func aPickedBranchIsKeptWhileTheListIsNotThere(read: String) async throws {
+        let scripted = try gateway(always: read)
+        let (store, starter) = try await store(scripted)
+        #expect(store.git?.branches.isEmpty == true)
+        store.branch = "pears"
+        #expect(store.send("Fix the pears"))
+        try await settle(store)
+        #expect(store.launches.isEmpty && starter.sent.map(\.message) == ["Fix the pears"])
+        #expect(creates(scripted).map { $0["worktreeBaseRef"] } == [.string("pears")])
+    }
+
+    @Test func aPickedBranchThatIsGoneIsRefusedInPlainWords() async throws {
+        let scripted = try gateway(refusal: Self.goneBase)
+        let (store, starter) = try await store(scripted)
+        store.branch = "cherries"
+        #expect(store.send("Fix the pears"))
+        try await settle(store)
+        #expect(store.launches.first?.step == .failed("OpenClaw said: The branch cherries is not in this project on the "
+            + "computer. Pick another branch"))
+        #expect(store.launches.first?.job.message == "Fix the pears")
+        #expect(creates(scripted).map { $0["worktreeBaseRef"] } == [.string("cherries")] && starter.sent.isEmpty)
+    }
+
+    @Test(arguments: [looking, unread])
+    func localSaysTheBranchesCouldNotBeRead(read: String) async throws {
+        let scripted = try gateway(always: read)
+        let (store, _) = try await store(scripted)
+        store.placement = .local
+        store.branch = "main"
+        #expect(store.send("Fix the pears"))
+        try await settle(store)
+        // Nobody knows which branch the folder has: it may be this one.
+        #expect(store.launches.first?.step == .failed("This computer couldn't read the project's branches just now, so "
+            + "nothing was started. Try again in a moment."))
+        #expect(creates(scripted).isEmpty)
+        // With no branch picked, the folder's own is the one that was asked for.
+        store.branch = nil
+        #expect(store.send("Fix the pears"))
+        try await settle(store)
+        #expect(creates(scripted).count == 1 && store.sessions.map(\.folder) == [Self.folder])
+    }
+
+    @Test func theBranchListIsWaitedForLongerThanTheGatewayLooks() async throws {
+        let scripted = try gateway(always: Self.looking)
+        let usual = scripted.gateway.branchesWait
+        scripted.gateway.branchesWait = .milliseconds(1)
+        _ = try await scripted.gateway.projectGit(profile: "default", id: "orchard", root: Self.folder, branch: false) { _ in nil }
+        let waits = scripted.methods.filter { $0 == "worktrees.branches" }.count - 1
+        #expect(usual * waits > .seconds(2) && usual * waits < .seconds(4))
     }
 
     @Test func aWorktreeTakesANameTheGatewayHasFree() async throws {

@@ -216,6 +216,11 @@ extension OpenClawGateway {
             // The chat began to work after the app last heard of it. Nothing was made.
             request["forkFrom"] = .string("last-completed")
             reply = try await untilStarted("sessions.create", request)
+        } catch DirectHermesError.rpcRejected(_, let message) where message.text?.hasPrefix("Worktree base ref does not resolve") == true {
+            // The Gateway's own words go on with Git's.
+            let base = request["worktreeBaseRef"]?.string ?? ""
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "The branch \(base) is not in this project on the computer. Pick another branch", openClaw: true))
         } catch DirectHermesError.rpcRejected(code: 4030, _) where request["cwd"] != nil {
             // The Gateway takes any folder only from an admin pairing. Nothing was made.
             throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(

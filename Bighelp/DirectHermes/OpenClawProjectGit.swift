@@ -69,8 +69,9 @@ extension OpenClawGateway {
 
         var refs: Object = [:]
         if methods.contains("worktrees.branches"), canWrite {
-            // The first read of a repository can answer empty while the Gateway looks ("refreshing").
-            for attempt in 0..<8 {
+            // The first read of a repository can answer empty while the Gateway looks ("refreshing"). It
+            // gives up after two seconds and says so, so these reads go on a little longer than that.
+            for attempt in 0..<12 {
                 if attempt > 0 { try await Task.sleep(for: branchesWait) }
                 let value = try await call("worktrees.branches", ["repoRoot": .string(primary),
                                                                    "includeRepositoryStatus": .boolean(true)])

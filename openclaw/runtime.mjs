@@ -564,7 +564,9 @@ export function register(api, sdk) {
   });
   for (const [name, action] of [["before_tool_call", "tool_start"], ["after_tool_call", "tool_end"]]) {
     hook(name, (event, { runtime, runId, tell }) => {
-      const fields = { tool: event.toolName, toolCallId: event.toolCallId };
+      // Code Mode's exec runs a JavaScript program. The worker gets no arguments to tell it from a command by.
+      const program = event.toolName === "exec" && typeof event.params?.code === "string";
+      const fields = { tool: program ? "execute_code" : event.toolName, toolCallId: event.toolCallId };
       // A question waits for the person: its words are what the alert and the Live Activity show.
       if (event.toolName === "ask_user") fields.questions = asked(event.params);
       if (event.toolName === "sessions_spawn" && name === "before_tool_call") {

@@ -42,6 +42,15 @@ OBSERVED = {
     "approval_request": ("pre_approval_request",), "approval_response": ("post_approval_response",),
     "helper_start": ("subagent_start",), "helper_end": ("subagent_stop",), "model": ("post_api_request",),
 }
+# OpenClaw's own tools under the names Hermes gives the same work: the card and the board word a step by those.
+# The app's `OpenClawTool` does the same for a chat's steps. Any other tool keeps its name.
+TOOL_NAMES = {
+    "read": "read_file", "write": "write_file", "edit": "patch", "apply_patch": "patch", "ls": "search_files",
+    "exec": "terminal", "web_fetch": "web_extract", "view_image": "vision_analyze", "tts": "text_to_speech",
+    "sessions_search": "session_search", "sessions_list": "session_search", "sessions_history": "session_search",
+    "sessions_spawn": "delegate_task", "conversations_send": "send_message", "conversations_turn": "send_message",
+    "skills_read": "skill_view", "automations": "cronjob_manage", "ask_user": "clarify",
+}
 # OpenClaw's decisions, in the words the board's Approvals list keeps. No decision is a timeout.
 APPROVAL_CHOICES = {"allow-once": "once", "allow-always": "always", "deny": "deny"}
 
@@ -464,11 +473,12 @@ class Host:
                 # The notifier skips a failure that has no words.
                 payload["error"] = text or "The reply could not be finished."
         elif name in ("tool_start", "tool_end"):
-            payload.update(tool_name=data.get("tool", ""), tool_call_id=call_id(data.get("toolCallId")), args={})
-            if data.get("tool") == "ask_user":
-                # OpenClaw's question tool, under the name the notifier and the phone know a question by.
-                payload.update(tool_name="clarify", args={"questions": [
-                    {"question": row} for row in data.get("questions", ())[:8] if isinstance(row, str)]})
+            tool = data.get("tool", "")
+            payload.update(tool_name=TOOL_NAMES.get(tool, tool), tool_call_id=call_id(data.get("toolCallId")), args={})
+            if tool == "ask_user":
+                # The words the person is asked, for the alert and the card.
+                payload["args"] = {"questions": [
+                    {"question": row} for row in data.get("questions", ())[:8] if isinstance(row, str)]}
         elif name in ("approval_request", "approval_response"):
             # OpenClaw's own approval wait for a command on the Gateway's host: one request, never coalesced.
             payload.update(tool_call_id=call_id(data.get("toolCallId")), surface="gateway", coalesced=False,

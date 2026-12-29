@@ -822,6 +822,9 @@ test("an approval wait, a question, a helper and the model are told as they happ
     question: "Which color should the report use?", options: [{ label: "Red" }, { label: "Blue" }] }] } };
   await p.hooks.before_tool_call(question, run);
   await p.hooks.after_tool_call({ ...question, result: { status: "answered" } }, run);
+  // Code Mode's exec runs a JavaScript program, not a shell command.
+  await p.hooks.before_tool_call({ toolName: "exec", toolKind: "code_mode_exec", toolCallId: "call_fake_13", runId,
+    params: { title: "Read the notes", code: "return await read({path: 'notes.md'});" } }, run);
   const child = "agent:main:subagent:" + randomUUID();
   const childRun = randomUUID();
   const requester = { channel: "webchat", to: sessionKey };
@@ -830,7 +833,7 @@ test("an approval wait, a question, a helper and the model are told as they happ
     params: { task: "Count the files in the folder and say how many there are." } }, run);
   p.hooks.subagent_spawned({ runId: childRun, childSessionKey: child, agentId, requester, threadRequested: false, mode: "run",
     resolvedModel: "fake/fake-model", resolvedProvider: "fake" }, childCtx);
-  await worker.arrived(13);
+  await worker.arrived(14);
   const reply = { role: "assistant", content: [{ type: "text", text: "The helper is counting." }], model: "fake-model",
     usage: { input: 4200, output: 6, contextUsage: { state: "available", promptTokens: 4200, totalTokens: 4206 }, totalTokens: 4206 } };
   // The run's end names its model and not the context window.
@@ -844,7 +847,7 @@ test("an approval wait, a question, a helper and the model are told as they happ
   // A helper of a chat this plugin doesn't follow is nobody's here.
   p.hooks.subagent_spawned({ runId: randomUUID(), childSessionKey: "agent:main:subagent:" + randomUUID(), agentId, label: "elsewhere",
     requester: { channel: "webchat", to: "agent:main:main" }, threadRequested: false, mode: "run" }, { requesterSessionKey: "agent:main:main" });
-  const told = (await worker.arrived(16)).map(({ id, op, profile, sessionId: chat, ...event }) => {
+  const told = (await worker.arrived(17)).map(({ id, op, profile, sessionId: chat, ...event }) => {
     assert.deepEqual([profile, chat, event.runId], ["default", sessionId, runId]);
     delete event.runId;
     return event;
@@ -861,6 +864,7 @@ test("an approval wait, a question, a helper and the model are told as they happ
     { name: "approval_response", toolCallId: "call_fake_6", command: "rm -r build" },
     { name: "tool_start", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
     { name: "tool_end", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
+    { name: "tool_start", tool: "execute_code", toolCallId: "call_fake_13" },
     { name: "tool_start", tool: "sessions_spawn", toolCallId: "tool_call:call_fake_9:sessions_spawn:1" },
     { name: "helper_start", child, goal: "Count the files in the folder and say how many there are." },
     { name: "model", model: "fake-model", used: 4200 },

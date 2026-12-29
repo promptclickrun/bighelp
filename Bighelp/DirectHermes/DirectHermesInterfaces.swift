@@ -320,7 +320,8 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     let text: String?
 
-    private let openClaw: Bool
+    /// The refusal came from an OpenClaw computer, or from the adapter in front of it.
+    let openClaw: Bool
 
     init(_ raw: String?, openClaw: Bool = false) {
         self.openClaw = openClaw
@@ -337,9 +338,6 @@ struct HermesRefusalMessage: Equatable, Sendable {
     static func == (_: Self, _: Self) -> Bool { true }
 
     var sentence: String? { text.map { (openClaw ? "OpenClaw said: " : "Hermes said: ") + $0 } }
-
-    /// Whether an OpenClaw Gateway is the computer that refused.
-    var fromOpenClaw: Bool { openClaw }
 
     /// The refusal from either layer. Nil for any other failure.
     static func refusal(in error: any Error) -> HermesRefusalMessage? {

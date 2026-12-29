@@ -247,7 +247,7 @@ struct CodeChatSessionStarter: CodeSessionStarting {
         } catch {
             NSLog("Bighelp: YOLO for a new IDE session failed: %@", String(describing: error))
             // OpenClaw gives a chat full access only on a pairing with Manage this Gateway, and says so.
-            if let refusal = HermesRefusalMessage.refusal(in: error), refusal.fromOpenClaw, let words = refusal.sentence {
+            if let refusal = HermesRefusalMessage.refusal(in: error), refusal.openClaw, let words = refusal.sentence {
                 throw CodeStartError.yoloRefusedSaying(words)
             }
             throw CodeStartError.yoloRefused

@@ -36,7 +36,13 @@ def observed(names):
                 "names": [profile_display_name("default"), profile_display_name("night-shift")]}
 
 
-def alerted(observes):
+# What a model's tool calls are named. Through OpenAI's Responses API, OpenClaw 2026.12.22 joins the call's ID
+# and its item's ID with a bar.
+CALLS = {"completions": ("call_fake_5", "call_fake_8"),
+         "responses": ("call_Zk3x9QpT2|fc_0a1b2c3d4e5f2", "call_Zk3x9QpT4|fc_0a1b2c3d4e5f4")}
+
+
+def alerted(observes, calls="completions"):
     """What an enrolled phone is queued, and what its Live Activity would show, as a turn asks, waits and delegates.
 
     The notification service is a stand-in that grants what the phone asked for; everything else is the
@@ -63,6 +69,7 @@ def alerted(observes):
                                  "scheduled.completed", "scheduled.failed"])
         notifier.transport = lambda method, path, raw, headers: {"version": 1, "grant": grant}
         chat = {"profile": "default", "sessionId": "chat1"}
+        command, question = CALLS[calls]
         steps = {}
 
         def queued():
@@ -89,18 +96,18 @@ def alerted(observes):
             # A command that waits for a yes, as OpenClaw 2026.12.22 named it in the run's lifecycle.
             await send("start", runId="run1", text="Tidy the folder")
             await send("model", runId="run1", model="fake-model", window=120000)
-            await send("tool_start", runId="run1", tool="exec", toolCallId="call_fake_5")
-            await send("approval_request", runId="run1", toolCallId="call_fake_5", command="touch observed-approval.txt")
+            await send("tool_start", runId="run1", tool="exec", toolCallId=command)
+            await send("approval_request", runId="run1", toolCallId=command, command="touch observed-approval.txt")
             steps["approval"] = card()
-            await send("approval_response", runId="run1", toolCallId="call_fake_5",
+            await send("approval_response", runId="run1", toolCallId=command,
                        command="touch observed-approval.txt", decision="allow-once")
             steps["approved"] = card()
-            await send("tool_end", runId="run1", tool="exec", toolCallId="call_fake_5")
+            await send("tool_end", runId="run1", tool="exec", toolCallId=command)
             # A question: OpenClaw's ask_user, with the words the person is asked.
-            await send("tool_start", runId="run1", tool="ask_user", toolCallId="call_fake_8",
+            await send("tool_start", runId="run1", tool="ask_user", toolCallId=question,
                        questions=["Which color should the report use?"])
             steps["question"] = card()
-            await send("tool_end", runId="run1", tool="ask_user", toolCallId="call_fake_8", questions=[])
+            await send("tool_end", runId="run1", tool="ask_user", toolCallId=question, questions=[])
             steps["answered"] = card()
             # A helper that outlives the turn that started it.
             child = "agent:main:subagent:fc6758a1-5922-4b8c-a2ec-7f238e9498aa"
@@ -239,7 +246,12 @@ class HostTests(unittest.TestCase):
         return json.loads(result.stdout.splitlines()[-1])
 
     def test_a_waiting_approval_a_question_and_a_helper_reach_the_phone(self):
-        seen = self.run_case({"alerted": True})
+        self.reach_the_phone(self.run_case({"alerted": True}))
+
+    def test_they_reach_it_from_a_model_on_the_responses_api_too(self):
+        self.reach_the_phone(self.run_case({"alerted": True, "calls": "responses"}))
+
+    def reach_the_phone(self, seen):
         self.assertEqual(seen["capabilities"], {
             "sessionCompletion": True, "sessionFailure": True, "richLiveActivity": True,
             "nativeApproval": True, "nativeClarification": True})
@@ -317,6 +329,6 @@ if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1].startswith("{"):
         case = json.loads(sys.argv[1])
         print(json.dumps(templated() if "templated" in case else called() if "called" in case
-                         else alerted(case["alerted"]) if "alerted" in case else observed(case)))
+                         else alerted(case["alerted"], case.get("calls", "completions")) if "alerted" in case else observed(case)))
     else:
         unittest.main()

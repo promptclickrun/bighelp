@@ -9,6 +9,7 @@ import base64
 from collections import OrderedDict, deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ from loopdy_plugin import native_context as context
 
 PREFIX = "/api/plugins/loopdy"
 SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+CALL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 HEADERS = frozenset({
     "if-match", "content-type", "accept-language", "x-loopdy-request-id", "x-bighelp-features",
     "x-loopdy-upload-id", "x-loopdy-upload-offset", "x-loopdy-chunk-sha256",
@@ -42,6 +44,13 @@ OBSERVED = {
 }
 # OpenClaw's decisions, in the words the board's Approvals list keeps. No decision is a timeout.
 APPROVAL_CHOICES = {"allow-once": "once", "allow-always": "always", "deny": "deny"}
+
+
+def call_id(value):
+    """A tool call's ID as the notifier takes it. OpenAI's Responses API gives OpenClaw "call_…|fc_…", and the
+    notifier drops what a refused ID names: the approval's alert, the question's. One ID always gives the same name."""
+    value = str(value or "")
+    return value if not value or CALL.fullmatch(value) else "call." + hashlib.sha256(value.encode()).hexdigest()
 
 
 def module(name, **members):
@@ -457,14 +466,14 @@ class Host:
                 # The notifier skips a failure that has no words.
                 payload["error"] = text or "The reply could not be finished."
         elif name in ("tool_start", "tool_end"):
-            payload.update(tool_name=data.get("tool", ""), tool_call_id=data.get("toolCallId", ""), args={})
+            payload.update(tool_name=data.get("tool", ""), tool_call_id=call_id(data.get("toolCallId")), args={})
             if data.get("tool") == "ask_user":
                 # OpenClaw's question tool, under the name the notifier and the phone know a question by.
                 payload.update(tool_name="clarify", args={"questions": [
                     {"question": row} for row in data.get("questions", ())[:8] if isinstance(row, str)]})
         elif name in ("approval_request", "approval_response"):
             # OpenClaw's own approval wait for a command on the Gateway's host: one request, never coalesced.
-            payload.update(tool_call_id=data.get("toolCallId", ""), surface="gateway", coalesced=False,
+            payload.update(tool_call_id=call_id(data.get("toolCallId")), surface="gateway", coalesced=False,
                            command=str(data.get("command") or "")[:2000], description="")
             if name == "approval_response":
                 payload["choice"] = APPROVAL_CHOICES.get(data.get("decision"), "timeout")

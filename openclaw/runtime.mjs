@@ -226,7 +226,39 @@ async function bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
   await runtime.worker.call(binding);
-  return true;
+  return { ...lookup, sessionKey: row.sessionKey };
+}
+
+// A call's finished lines, as ordinary messages of its chat. Each has its own key, so the
+// Gateway keeps one copy however often a line is written.
+function spokenMessages(voiceId, lines) {
+  const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  return lines.map(({ id, role, text, at }) => ({ message: { role, content: [{ type: "text", text }],
+    timestamp: Math.round(at * 1000), idempotencyKey: "bighelp-voice:" + voiceId + ":" + id,
+    // Said by the voice model: no agent model wrote it.
+    ...(role === "assistant" ? { api: "openai-responses", provider: "bighelp", model: "live-voice", usage: none,
+      stopReason: "stop" } : {}) } }));
+}
+
+// The worker said which lines are new. They are written here, only while no turn runs in the
+// chat: a line must never land between a turn's tool call and its result.
+async function saveSpoken(runtime, sdk, chat, profile, reply) {
+  const value = JSON.parse(Buffer.from(reply.body, "base64").toString("utf8"));
+  const { lines = [], ...answer } = value;
+  if (lines.length) {
+    try {
+      const busy = await sdk.dispatch("sessions.describe", { key: chat.sessionKey }, { timeoutMs: 10000 });
+      if (!busy?.ok || busy.payload?.session?.sessionId !== chat.sessionId || busy.payload.session.hasActiveRun) throw new Error();
+      const saved = await sdk.append({ ...chat, messages: spokenMessages(answer.voiceId, lines) });
+      if (saved.length !== lines.length) throw new Error();
+    } catch {
+      await runtime.worker.call({ op: "voice_release", profile, sessionId: chat.sessionId, voiceId: answer.voiceId,
+        ids: lines.map(line => line.id) }, 3000).catch(() => {});
+      return;
+    }
+  }
+  return Buffer.from(JSON.stringify(answer));
 }
 
 async function http(api, sdk, runtime, req, res) {
@@ -264,20 +296,26 @@ async function http(api, sdk, runtime, req, res) {
   await runtime.worker.ready();
   await authority.revalidate(authority.requiredGrantPluginId);
   const sessionPost = req.method === "POST" &&
-    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/offer|image-drafts\/[^/]+)$/.test(path);
+    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/(?:offer|transcript)|image-drafts\/[^/]+)$/.test(path);
   const sessionNotice = ["PUT", "POST"].includes(req.method) &&
     /\/notifications\/enrollments\/[^/]+\/(?:sessions|work|live-activities\/[^/]+)$/.test(path);
+  let chat;
   if (sessionPost || sessionNotice) {
     const profiles = new URL(req.url, "http://bighelp.invalid").searchParams.getAll("profile");
     const noticeProfile = sessionNotice ? profiles[0] ?? "default" : undefined;
-    if (profiles.length > 1 || !await bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)) {
-      return fail(res, 404, "session_not_found");
-    }
+    chat = profiles.length > 1 ? undefined : await bindHttp(runtime, api, sdk, path, body, authority, noticeProfile);
+    if (!chat) return fail(res, 404, "session_not_found");
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
   const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
     headers: forwarded, body: body.toString("base64") });
   authority.assertCurrent(authority.requiredGrantPluginId);
+  if (reply.status === 200 && path.endsWith("/voice/transcript")) {
+    const answer = await saveSpoken(runtime, sdk, chat, runtime.profiles.get(chat.agentId), reply);
+    // The app sends the lines again when the turn has ended.
+    if (!answer) return fail(res, 409, "voice_chat_busy");
+    reply.body = answer.toString("base64");
+  }
   res.setHeader("cache-control", "no-store");
   for (const key of ["content-type", "etag", "x-loopdy-request-id"]) {
     if (reply.headers[key]) res.setHeader(key, reply.headers[key]);

@@ -134,6 +134,67 @@ def alerted(observes):
         return {"capabilities": capabilities, **steps}
 
 
+def called():
+    """A Gemini call offered through the worker: what the voice model is told, and which lines its chat takes.
+
+    Google's token mint is a stand-in that keeps the instructions it was given. The brief, the chat's
+    history and the ledger are the companion's own."""
+    import base64
+    import os
+    import uuid
+    os.environ["GEMINI_API_KEY"] = "local-test-only"
+    from host import Host, PREFIX
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        (root / "workspace").mkdir()
+        host = Host(root / "state", {"defaultProfile": "default", "profiles": {"default": str(root / "workspace")},
+                                     "names": {"default": "Juniper"}, "observes": True})
+        # The host binds the routes' owner as it loads them, so the companion's modules come after it.
+        from loopdy_plugin import native_voice
+        minted = {}
+
+        async def mint(instructions, voice, *, key):
+            minted.update(instructions=instructions, voice=voice)
+            return {"token": "single-use", "model": "gemini-live"}
+
+        native_voice._HUB.gemini_mint, native_voice._HUB.gemini_key = mint, lambda: "local-test-only"
+        chat = {"profile": "default", "sessionId": "chat1"}
+        seen = {"features": [name for name in host.features if name.startswith("native-voice")]}
+
+        async def run():
+            context = await host.http({"method": "GET", "path": PREFIX + "/native/context", "headers": {}})
+
+            async def post(path, body):
+                reply = await host.http({"method": "POST", "path": PREFIX + "/native/voice/" + path, "headers": {
+                    "if-match": context["headers"]["etag"], "x-loopdy-request-id": str(uuid.uuid4()),
+                    "content-type": "application/json", "accept-language": "en"},
+                    "body": base64.b64encode(json.dumps({"agentId": "default", "sessionId": "chat1", **body}).encode()).decode()})
+                return reply["status"], json.loads(base64.b64decode(reply["body"]) or b"{}")
+
+            # The chat as the Gateway side hands it over with an offer, with a turn still running.
+            await host.dispatch({"op": "session", "id": "1", **chat})
+            await host.dispatch({"op": "event", "id": "2", "name": "start", "runId": "run1", "text": "Book the hotel", **chat})
+            await host.dispatch({"op": "session", "id": "3", **chat, "history": [
+                {"role": "user", "content": "Plan a trip to Lisbon"}, {"role": "assistant", "content": "Three days is enough."},
+                {"role": "user", "content": "Book the hotel"}]})
+            call = {"voiceId": "call-1", "provider": "gemini", "voice": "Puck", "agentName": "Juniper",
+                    "personName": "Sam", "place": "Lisbon, Portugal", "timeZone": "Europe/Lisbon"}
+            lines = [{"id": "u1", "role": "user", "text": "What about the weather?", "interrupted": False, "at": 1.0},
+                     {"id": "a2", "role": "assistant", "text": "Sunny and", "interrupted": True},
+                     {"id": "u3", "role": "user", "text": "\u0000 ", "interrupted": False}]
+            seen["before_offer"] = await post("transcript", {"voiceId": "call-1", "items": lines})
+            seen["offer"] = await post("offer", call)
+            seen["first"] = await post("transcript", {"voiceId": "call-1", "items": lines})
+            seen["again"] = await post("transcript", {"voiceId": "call-1", "items": lines})
+            seen["other_call"] = await post("transcript", {"voiceId": "call-2", "items": lines})
+            await host.dispatch({"op": "voice_release", "id": "4", "voiceId": "call-1", "ids": ["a2"], **chat})
+            seen["after_release"] = await post("transcript", {"voiceId": "call-1", "items": lines})
+
+        asyncio.run(run())
+        host.close()
+        return {**seen, "instructions": minted.get("instructions", "")}
+
+
 class HostTests(unittest.TestCase):
     def run_case(self, names):
         result = subprocess.run([sys.executable, "-B", __file__, json.dumps(names)], capture_output=True, text=True,
@@ -170,6 +231,26 @@ class HostTests(unittest.TestCase):
         # The bot page's Approvals list keeps the answer in the words it shows.
         self.assertEqual(seen["approvals"], [["touch observed-approval.txt", "once"]])
 
+    def test_a_call_continues_its_chat_and_its_lines_are_claimed_once(self):
+        seen = self.run_case({"called": True})
+        self.assertEqual(seen["features"], ["native-voice-v1", "native-voice-context-v1", "native-voice-gemini-v1",
+                                            "native-voice-history-v1"])
+        # A call nobody offered here keeps its own words: native Talk writes them itself.
+        self.assertEqual((seen["before_offer"][0], seen["before_offer"][1]["error"]["code"]), (409, "voice_call_unknown"))
+        self.assertEqual(seen["offer"], [200, {"voiceId": "call-1", "token": "single-use", "model": "gemini-live"}])
+        # The voice model knows the chat, the request still running, and who is talking and where.
+        for words in ("Three days is enough.", "Book the hotel", "Juniper", "Sam", "Lisbon, Portugal", "Europe/Lisbon"):
+            self.assertIn(words, seen["instructions"])
+        status, first = seen["first"]
+        self.assertEqual((status, first["saved"], first["known"]), (200, ["u1", "a2"], ["u3"]))
+        self.assertEqual([(line["role"], line["text"]) for line in first["lines"]],
+                         [("user", "What about the weather?"), ("assistant", "Sunny and…")])
+        self.assertEqual((seen["again"][1]["saved"], seen["again"][1]["known"], seen["again"][1]["lines"]),
+                         ([], ["u1", "a2", "u3"], []))
+        self.assertEqual(seen["other_call"][1]["error"]["code"], "voice_call_unknown")
+        # A line the Gateway could not write is given back, and taken at the next send.
+        self.assertEqual(seen["after_release"][1]["saved"], ["a2"])
+
     def test_without_conversation_access_no_alert_is_promised(self):
         seen = self.run_case({"alerted": False})
         self.assertEqual({seen["capabilities"][key] for key in
@@ -192,6 +273,7 @@ class HostTests(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1].startswith("{"):
         case = json.loads(sys.argv[1])
-        print(json.dumps(alerted(case["alerted"]) if "alerted" in case else observed(case)))
+        print(json.dumps(called() if "called" in case else alerted(case["alerted"]) if "alerted" in case
+                         else observed(case)))
     else:
         unittest.main()

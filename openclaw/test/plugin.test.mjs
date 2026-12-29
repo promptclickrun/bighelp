@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { chmod } from "node:fs/promises";
 import { Companion, timing } from "../companion/client.mjs";
 import { brief, chatBrief, unattendedTools } from "../brief.mjs";
@@ -21,7 +22,7 @@ const guest = { scopes: ["operator.read"] };
 const owner = { scopes: ["operator.write"], assertCurrent() {}, async revalidate() {} };
 
 function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
-  const plugin = { hooks: {}, chats: {}, registrations: [], entry: { sessionId, createdVia: "operator", chatType: "direct",
+  const plugin = { hooks: {}, chats: {}, registrations: [], transcript: [], entry: { sessionId, createdVia: "operator", chatType: "direct",
     participants: [{ identity: { type: "profile", id: "gateway-owner" } }], participantCount: 1,
     createdActor: { type: "human", source: "profile", id: "gateway-owner" } } };
   const config = { gateway: { auth: { mode: "token" } } };
@@ -57,6 +58,17 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
     resolveDefaultAgentId: () => agentId,
     listAgentIds: () => [agentId, "other"],
     history: () => plugin.history ?? [],
+    // sessions.describe and the transcript append, with the answers OpenClaw 2026.12.22 gave the plugin.
+    dispatch: async (method, params) => {
+      assert.deepEqual([method, params], ["sessions.describe", { key: sessionKey }]);
+      return { ok: true, payload: { session: { key: sessionKey, sessionId, hasActiveRun: plugin.running === true } } };
+    },
+    append: async ({ messages, ...chat }) => {
+      assert.deepEqual(chat, { agentId, sessionKey, sessionId, storePath: undefined });
+      if (plugin.appendFails) throw new Error("Transcript session changed before batch append");
+      plugin.transcript.push(...messages.map(({ message }) => message));
+      return messages.map(() => ({ appended: true }));
+    },
   };
   register(api, sdk);
   plugin.api = api;
@@ -828,6 +840,67 @@ test("voice is opt-in with API keys, without a Hermes credential source", real, 
   assert.equal((await p.request("voice/offer", offer)).statusCode, 409);
   assert.equal((await p.request("core-files/write", {})).statusCode, 404);
   assert.equal((await p.request("uploads/start", {})).statusCode, 503);
+});
+
+test("a call's spoken lines are written into its chat once, and never while a turn runs", real, async t => {
+  const saved = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "local-status-only";
+  t.after(() => {
+    if (saved === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = saved;
+  });
+  const { plugin: p } = await launch(t, false, true);
+  assert.ok((await p.request("context")).body.features.includes("native-voice-history-v1"));
+  const voiceId = randomUUID();
+  const at = Date.now() / 1000 - 10;
+  const lines = [{ id: "u1", role: "user", text: "What about the weather in Lisbon?", interrupted: false, at },
+    { id: "a2", role: "assistant", text: "Sunny and warm, about", interrupted: true, at: at + 5 }];
+  const send = items => p.request("voice/transcript", { agentId: "default", sessionId, voiceId, items });
+  // A call this plugin never offered: the Gateway's own Talk keeps its words itself.
+  assert.equal((await send(lines)).body.error.code, "voice_call_unknown");
+  assert.equal((await p.request("voice/transcript", { agentId: "default", sessionId: randomUUID(), voiceId, items: lines })).statusCode, 404);
+  // No provider key reaches a provider here, so no offer can finish. The worker marks a finished one so.
+  const calls = new DatabaseSync(join(p.stateDir, "bighelp", "main", "voice.sqlite3"));
+  calls.prepare("INSERT INTO offered VALUES (?, ?, ?)").run("default:" + sessionId, voiceId, Date.now() / 1000);
+  calls.close();
+  p.running = true;
+  const busy = await send(lines);
+  assert.deepEqual([busy.statusCode, busy.body.error.code, p.transcript.length], [409, "voice_chat_busy", 0]);
+  p.running = false;
+  // A write the Gateway refused gives the lines back to the next send.
+  p.appendFails = true;
+  assert.equal((await send(lines)).body.error.code, "voice_chat_busy");
+  p.appendFails = false;
+  assert.deepEqual(await p.post("voice/transcript", { agentId: "default", sessionId, voiceId, items: lines }),
+    { voiceId, saved: ["u1", "a2"], known: [] });
+  assert.deepEqual((await send([...lines, { id: "u3", role: "user", text: "Thanks.", interrupted: false, at: at + 9 }])).body,
+    { voiceId, saved: ["u3"], known: ["u1", "a2"] });
+  assert.deepEqual(p.transcript.map(({ role, content, timestamp, idempotencyKey }) => [role, content[0].text, timestamp, idempotencyKey]), [
+    ["user", "What about the weather in Lisbon?", Math.round(at * 1000), "bighelp-voice:" + voiceId + ":u1"],
+    ["assistant", "Sunny and warm, about…", Math.round((at + 5) * 1000), "bighelp-voice:" + voiceId + ":a2"],
+    ["user", "Thanks.", Math.round((at + 9) * 1000), "bighelp-voice:" + voiceId + ":u3"],
+  ]);
+  assert.equal(p.transcript[1].model, "live-voice");
+});
+
+test("a call's lines are not offered where the plugin may not write conversations", real, async t => {
+  const saved = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "local-status-only";
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  await mkdir(join(stateDir, "main"));
+  await mkdir(join(stateDir, "other"));
+  const plugin = setup(stateDir, false, true);
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  t.after(async () => {
+    if (saved === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = saved;
+    await plugin.service.stop();
+    await rm(stateDir, { force: true, recursive: true });
+  });
+  const { features } = (await plugin.request("context")).body;
+  assert.ok(features.includes("native-voice-v1"));
+  assert.ok(!features.includes("native-voice-history-v1"));
 });
 
 test("Wiki roots, revisions, resumable saves and disconnect are scoped to the agent", real, async t => {

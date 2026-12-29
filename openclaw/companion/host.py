@@ -57,6 +57,8 @@ class Chat:
     runtime: str
     history: deque = field(default_factory=lambda: deque(maxlen=50))
     turn: str = ""
+    # A turn runs: it started here and nothing said it ended.
+    running: bool = False
     # "cron" for a scheduled task's own run: nobody opens it as a chat.
     source: str = "bighelp"
 
@@ -104,9 +106,12 @@ class Host:
         self.registries = {}
         self.notifiers = {}
         # An older parent says nothing, and it called the hooks whenever it started the worker.
-        self._install_services(config.get("observes", True) is True)
+        self.observes = config.get("observes", True) is True
+        self._install_services(self.observes)
         from project_git import ProjectGit
+        from voice import Calls
         self.project_git = ProjectGit(config.get("gitRoots", []), config.get("gitPushTargets", []))
+        self.calls = Calls(self.root / "voice.sqlite3")
         self._install_api()
 
     def _install_services(self, observes):
@@ -184,6 +189,9 @@ class Host:
             features.extend(("native-voice-v1", "native-voice-context-v1"))
             if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
                 features.append("native-voice-gemini-v1")
+            # A call's lines go into its chat only where the plugin may read and write conversations.
+            if self.observes:
+                features.append("native-voice-history-v1")
         if self.project_git.enabled:
             features.append("bighelp-openclaw-git-v1")
         self.features = tuple(features)
@@ -208,20 +216,25 @@ class Host:
 
         async def voice(operation: str, request: Request):
             from loopdy_plugin import native_voice
-            if operation in ("status", "offer"):
+            if operation in ("status", "offer", "transcript"):
                 request_id = native_api._precondition(request, self.owner)
                 await request.body()  # Cache for the upstream route's second validation.
-                model = native_voice._Status if operation == "status" else native_voice._Offer
+                model = {"status": native_voice._Status, "offer": native_voice._Offer}.get(operation, native_voice._Transcript)
                 fields = await native_api._body(request, model)
                 if fields.agentId not in self.homes:
                     raise native_voice._reject("profile_not_found", 404)
+                if operation == "transcript":
+                    return native_api._response(self.spoken(fields), self.owner, request_id)
                 if fields.provider == "codex_subscription":
                     if operation == "offer":
                         raise native_voice._reject("voice_provider_unavailable", 409)
                     value = {"available": False, "enabled": False, "provider": fields.provider,
                              "interruptSupported": False}
                     return native_api._response(value, self.owner, request_id)
-            return await native_voice.request(operation, request)
+            response = await native_voice.request(operation, request)
+            if operation == "offer":
+                self.calls.offered(fields.agentId + ":" + fields.sessionId, fields.voiceId)
+            return response
 
         patterns = (
             "/native/board/", "/native/cards/templates/", "/native/people/speaking",
@@ -299,7 +312,27 @@ class Host:
         chat = self.chats.get((profile, session))
         if not chat:
             return voice_history.Snapshot()
-        return voice_history.Snapshot(voice_history.fit(reversed(tuple(chat.history))))
+        rows = tuple(chat.history)
+        # The request a turn still works on, so the voice model knows not to ask for it again.
+        working = rows[-1]["text"] if chat.running and rows and rows[-1]["role"] == "user" else ""
+        return voice_history.Snapshot(voice_history.fit(reversed(rows)),
+                                      working=" ".join(working.split())[:voice_history.MAX_WORKING_CHARS])
+
+    def spoken(self, fields):
+        """Which of a call's finished lines its chat takes now. The Gateway side writes them: "lines" is for it."""
+        from loopdy_plugin import native_voice, voice_history
+        from voice import UnknownCall
+        if voice_history.CAPABILITY not in self.features:
+            raise native_voice._reject("voice_history_unavailable", 503)
+        if not self.owns_session(fields.agentId, fields.sessionId):
+            raise context.NativeAPIError(409, "voice_chat_unavailable", "The chat can't take the call's words right now.")
+        try:
+            lines, known = self.calls.claim(fields.agentId + ":" + fields.sessionId, fields.voiceId,
+                                            [item.model_dump() for item in fields.items])
+        except UnknownCall:
+            # A call the Gateway runs itself keeps its own words.
+            raise context.NativeAPIError(409, "voice_call_unknown", "This call's words aren't saved here.") from None
+        return {"voiceId": fields.voiceId, "saved": [line["id"] for line in lines], "known": known, "lines": lines}
 
     def registry(self, profile):
         from registry import Registry
@@ -371,6 +404,10 @@ class Host:
             if len(self.chats) > 256:
                 self.chats.popitem(last=False)
             return True
+        if op == "voice_release":
+            # The Gateway could not write these lines: the app's next send may claim them again.
+            self.calls.release(profile + ":" + session, data["voiceId"], [str(item) for item in data["ids"]][:32])
+            return True
         chat = self.chats[key]
         self.chats.move_to_end(key)
         token = self.current.set(self.homes[profile])
@@ -408,6 +445,8 @@ class Host:
             chat.append("user", text)
         elif name == "end":
             chat.append("assistant", text)
+        if name in ("start", "end", "error", "cancel"):
+            chat.running = name == "start"
         turn = data.get("runId") or chat.turn
         payload = dict(platform="bighelp", profile_name=profile, session_id=session, turn_id=turn)
         hooks = OBSERVED.get(name, ())

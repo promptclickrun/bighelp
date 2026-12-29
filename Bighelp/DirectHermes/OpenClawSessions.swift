@@ -49,7 +49,10 @@ final class OpenClawSession {
         Self.isBotChatKey(key) && row["archived"] != .boolean(true) &&
             !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
     }
-    var hidden: Bool { canonical || row["category"] == .string("bighelp-hidden") }
+    /// A Bot Chat stays out of the list until someone shows it there. It is the bot's either way, as on Hermes.
+    var hidden: Bool {
+        canonical ? row["category"] != .string("bighelp-shown") : row["category"] == .string("bighelp-hidden")
+    }
     var title: String {
         if canonical { return "Bot Chat" }
         return row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string ?? "New chat"
@@ -337,25 +340,28 @@ extension OpenClawGateway {
             if session.canonical { workspace.canonicalSessions[session.profile] = nil }
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
         }
-        if fields["hidden"] != nil || fields["archived"] != nil {
+        let title = fields["title"]?.string
+        if fields["hidden"] != nil || fields["archived"] != nil || (title != nil && session.canonical) {
             try await refresh(session)
-            let requested = fields["hidden"]?.boolean
-            let restoring = fields["archived"] == .boolean(false)
-            let retiring = session.canonical && (requested == false || fields["archived"] == .boolean(true))
-            let retiredKey = OpenClawSession.isBotChatKey(session.key) && (!session.canonical || retiring)
-            let hide = requested == true && !session.canonical && !retiredKey
-            if retiring || (requested != nil && requested != session.hidden) || (restoring && retiredKey) {
-                // Preserve categories managed by other clients.
-                if let category = session.row["category"]?.string,
-                   !["bighelp-hidden", "bighelp-retired"].contains(category) {
-                    throw DirectHermesError.rpcRejected(code: 4090)
-                }
-                patch["category"] = hide ? .string("bighelp-hidden") : retiredKey ? .string("bighelp-retired") : .null
-            }
         }
-        if let title = fields["title"]?.string, title != session.title {
-            guard !session.canonical else { throw DirectHermesError.rpcRejected(code: 4030) }
-            patch["label"] = .string(title)
+        // Hermes takes a new name only for a Bot Chat that was shown in the list first.
+        let renames = title != nil && title != session.title
+        guard !renames || !session.canonical || !session.hidden else { throw DirectHermesError.rpcRejected(code: 4030) }
+        if renames { patch["label"] = title.map(JSON.string) }
+        // Archiving or renaming the Bot Chat retires it: the bot's next one is new. Showing it does not.
+        let isBotChat = OpenClawSession.isBotChatKey(session.key)
+        let retires = session.canonical && (fields["archived"] == .boolean(true) || renames)
+        let staysTheBots = session.canonical && !retires
+        let hides = fields["hidden"]?.boolean ?? false
+        let restores = fields["archived"] == .boolean(false) && isBotChat && !session.canonical
+        if retires || restores || (fields["hidden"] != nil && hides != session.hidden) {
+            // Preserve categories managed by other clients.
+            if let category = session.row["category"]?.string,
+               !["bighelp-hidden", "bighelp-retired", "bighelp-shown"].contains(category) {
+                throw DirectHermesError.rpcRejected(code: 4090)
+            }
+            patch["category"] = staysTheBots ? (hides ? .null : .string("bighelp-shown"))
+                : hides ? .string("bighelp-hidden") : isBotChat ? .string("bighelp-retired") : .null
         }
         for key in ["pinned", "unread", "archived"] { patch[key] = fields[key] }
         if patch.count > 2 {
@@ -499,8 +505,10 @@ extension OpenClawGateway {
                 default: if archived { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
-                if session.hidden { hidden += 1 }
-                return !session.hidden
+                // Archiving a Bot Chat hides it too. Archived Chats is the one place it can come back from.
+                let listed = !session.hidden || (q["archived"] == .string("only") && OpenClawSession.isBotChatKey(session.key))
+                if !listed { hidden += 1 }
+                return listed
             }.sorted { lhs, rhs in
                 let date = q["order"]?.string == "created" ? "createdAt" : "updatedAt"
                 return (lhs.row[date]?.number ?? 0) > (rhs.row[date]?.number ?? 0)

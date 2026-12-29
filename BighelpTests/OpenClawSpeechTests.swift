@@ -324,6 +324,60 @@ struct OpenClawSpeechTests {
         #expect(clip.object?["data_url"] == .string("data:audio/flac;base64," + expected.base64EncodedString()))
     }
 
+    /// tts.speak tries the Gateway's next provider when the chosen one fails, and says only which
+    /// one spoke. Here the chosen provider fails on the third piece.
+    private func voiceThatFallsBack(to other: @escaping @MainActor (String) -> Data, heard: @escaping @MainActor (String, Data) -> Void)
+    -> OpenClawWorkspace.Call {
+        var asked = 0
+        return { method, params in
+            if method == "agents.list" { return self.directory }
+            let text = try #require(params["text"]?.string)
+            #expect(text.utf16.count <= 4_096)
+            asked += 1
+            let fallen = asked == 3
+            let clip = fallen ? other(text) : self.wav(text.utf16.count * 100, fill: 1)
+            heard(text, clip)
+            return .object(["audioBase64": .string(clip.base64EncodedString()),
+                            "provider": .string(fallen ? "microsoft" : "openai")])
+        }
+    }
+
+    @Test func aPieceAnotherProviderMadeIsReadWithTheRest() async throws {
+        var heard = [(text: String, clip: Data)]()
+        let workspace = OpenClawWorkspace(call: voiceThatFallsBack { self.wav($0.utf16.count * 50, fill: 2) } heard: {
+            heard.append(($0, $1))
+        })
+        let text = String(repeating: sentence, count: 60).trimmingCharacters(in: .whitespaces)
+        let audio = try samples(try await workspace.speech(speakRequest(text)))
+        // The voice changes for one piece; nothing of the reply is left out.
+        #expect(heard.map(\.text).joined(separator: " ") == text)
+        #expect(audio == heard.map { $0.clip.dropFirst(44) }.reduce(Data(), +))
+        #expect(audio.contains(2))
+    }
+
+    @Test func aReplyWhoseClipsCannotBeJoinedAnyMoreIsReadInOneRequestOrFails() async throws {
+        // The other provider writes MP3, which can't follow WAV samples in one clip.
+        for (sentences, whole) in [(60, true), (150, false)] {
+            var heard = [(text: String, clip: Data)]()
+            let workspace = OpenClawWorkspace(call: voiceThatFallsBack { _ in self.mp3(frames: 4, fill: 2) } heard: {
+                heard.append(($0, $1))
+            })
+            let text = String(repeating: sentence, count: sentences).trimmingCharacters(in: .whitespaces)
+            if whole {
+                let clip = try await workspace.speech(speakRequest(text))
+                #expect(heard.count == 4)
+                #expect(heard.last?.text == text)
+                #expect(try samples(clip) == heard.last?.clip.dropFirst(44))
+            } else {
+                // Longer than the Gateway takes at once: whoever asked is told, and never plays a part as the whole.
+                await #expect(throws: WorkspaceClientError.rejected(code: "speech_incomplete")) {
+                    try await workspace.speech(speakRequest(text))
+                }
+                #expect(heard.count == 3)
+            }
+        }
+    }
+
     @Test func piecesEndAtSentencesAndNeverPassTheLimit() {
         let pieces = OpenClawWorkspace.speechPieces(String(repeating: sentence, count: 40))
         #expect(pieces.allSatisfy { $0.utf16.count <= 600 })

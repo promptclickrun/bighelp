@@ -37,6 +37,10 @@ final class OpenClawSession {
     /// The tool calls under way, each with the name its first frame gave it: the later ones carry no arguments
     /// to tell it by. Tool Search's `dispatch_action` has the name of the tool it runs.
     var calls: [String: (name: String, isDispatched: Bool)] = [:]
+    /// Steps whose row says that another device is asked for a yes, by tool call (`noteApprovalElsewhere`), and
+    /// the approvals the Gateway said were answered.
+    var waitingElsewhere: [String: Object] = [:]
+    var answeredApprovals = Set<String>()
     /// A name is being found for the chat.
     var naming = false
     var usageCheck: Task<Void, Never>?

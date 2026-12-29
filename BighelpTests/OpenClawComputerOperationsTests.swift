@@ -725,4 +725,53 @@ struct OpenClawComputerOperationsTests {
         #expect(AgentTalkReply.parse(hermes, result: #"{"output":"Rent, on the first.","exit_code":0}"#, lifecycle: .succeeded)?.text == "Rent, on the first.")
         #expect(AgentTalkReply.parse(hermes, result: #"{"output":"","exit_code":1}"#, lifecycle: .succeeded)?.outcome == .failed)
     }
+
+    // MARK: The computer's page
+
+    /// `update.status` for an admin pairing on a Gateway that found nothing newer.
+    static let upToDate = #"{"sentinel":null,"updateAvailable":null,"effectiveChannel":"stable","schedule":{"channel":"stable","autoEnabled":false,"install":{"kind":"package"}}}"#
+    /// The same with a newer version. This Gateway never had one, so the `updateAvailable` part is
+    /// written from its schema (`currentVersion`, `latestVersion`, `channel`), not recorded.
+    static let updateFound = #"{"sentinel":null,"updateAvailable":{"currentVersion":"2026.12.22","latestVersion":"2027.1.4","channel":"stable"},"effectiveChannel":"stable"}"#
+    static let restartScheduled = #"{"ok":true,"status":"scheduled","preflight":{"safe":true,"counts":{"queueSize":0,"pendingReplies":0,"embeddedRuns":0,"backgroundExecSessions":0,"agentRuns":0,"acpRuns":0,"mediaRuns":0,"sessionAdmissions":0,"chatRuns":0,"queuedTurns":0,"terminalSessions":0,"rootRequests":0,"cronRuns":0,"sessionMutations":0,"terminalPersistence":0,"lifecycleWrites":0,"totalActive":0},"blockers":[],"summary":"safe to restart now"},"restart":{"ok":true,"pid":24570,"signal":"SIGUSR2","reason":"bighelp","mode":"emit","cooldownMsApplied":0,"delayMs":0,"coalesced":false,"emitHooksQueued":false}}"#
+    /// What every device heard next.
+    static let restarting = #"{"type":"event","event":"shutdown","payload":{"reason":"gateway restarting","restartExpectedMs":1500}}"#
+
+    /// `status` is cut to its version, the one field the page reads.
+    private func computer(scopes: [String] = admin, update: String = upToDate) throws -> (OpenClawScriptedGateway, OpenClawAdministration) {
+        let scripted = try OpenClawScriptedGateway(methods: ["status", "update.status", "gateway.restart.request"], scopes: scopes)
+        scripted.answer = { [unowned scripted] method, params in
+            switch method {
+            case "status": return .object(["runtimeVersion": .string("2026.12.22")])
+            case "update.status":
+                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                return try OpenClawScriptedGateway.json(update)
+            case "gateway.restart.request":
+                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                #expect(params["target"] == nil && params["reason"]?.string?.isEmpty == false)
+                return try OpenClawScriptedGateway.json(Self.restartScheduled)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        return (scripted, OpenClawAdministration(gateway: scripted.gateway, profile: "default") { true })
+    }
+
+    @Test func theComputersPageShowsTheGatewaysVersionAndOffersRestartToAManagePairing() async throws {
+        let (scripted, service) = try computer()
+        #expect(try await service.gatewayFacts() == .init(version: "2026.12.22", updateAvailable: nil, canRestart: true))
+        try await service.restartGateway()
+        #expect(scripted.methods == ["status", "update.status", "gateway.restart.request"])
+        // The Gateway then tells every device it is going, and the app's connection is made again.
+        #expect(throws: DirectHermesError.disconnected(outcomeUnknown: true)) { try scripted.events(Self.restarting) }
+        let (other, newer) = try computer(update: Self.updateFound)
+        #expect(try await newer.gatewayFacts().updateAvailable == "2027.1.4")
+        #expect(other.methods == ["status", "update.status"])
+    }
+
+    @Test func aPairingWithoutManageSeesTheVersionAndNoRestart() async throws {
+        let (scripted, service) = try computer(scopes: Array(Self.admin.dropLast()))
+        #expect(try await service.gatewayFacts() == .init(version: "2026.12.22", updateAvailable: nil, canRestart: false))
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) { try await service.restartGateway() }
+        #expect(scripted.methods == ["status"])
+    }
 }

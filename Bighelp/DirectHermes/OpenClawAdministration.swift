@@ -100,6 +100,41 @@ final class OpenClawAdministration {
     }
 }
 
+// MARK: This Gateway
+
+extension OpenClawAdministration {
+    struct GatewayFacts: Equatable {
+        let version: String
+        /// A newer version the Gateway has found.
+        let updateAvailable: String?
+        let canRestart: Bool
+    }
+
+    /// For the computer's page: the Gateway's version, a newer one it has found, and whether this
+    /// pairing may restart it. The Gateway answers update and restart calls only for an admin pairing.
+    func gatewayFacts() async throws -> GatewayFacts {
+        guard let version = try await request("status", [:])["runtimeVersion"]?.string,
+              !version.isEmpty, version.utf8.count <= 64 else { throw WorkspaceClientError.invalidResponse }
+        let admin = gateway.scopes.contains("operator.admin")
+        var newer: String?
+        if admin, gateway.methods.contains("update.status") {
+            // A check that fails leaves the row out. The version still shows.
+            newer = (try? await request("update.status", [:]))?["updateAvailable"]?.object?["latestVersion"]?.string
+        }
+        return GatewayFacts(version: version,
+                            updateAvailable: newer.flatMap { $0 == version || $0.isEmpty || $0.utf8.count > 64 ? nil : $0 },
+                            canRestart: admin && gateway.methods.contains("gateway.restart.request"))
+    }
+
+    /// Restarts the Gateway process and nothing else on the computer. Every device hears `shutdown`
+    /// next and connects again, this one too.
+    func restartGateway() async throws {
+        let reply = try await request("gateway.restart.request", ["reason": .string("bighelp"),
+            "note": .string("Restarted from Bighelp")], mutation: true)
+        guard reply["ok"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
+    }
+}
+
 // MARK: Provider credentials
 
 extension OpenClawAdministration {

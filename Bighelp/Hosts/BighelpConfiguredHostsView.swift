@@ -162,6 +162,57 @@ private struct HostRenamePrompt: ViewModifier {
     }
 }
 
+/// An OpenClaw Gateway's version and restart, on the page of the computer in use. The Gateway
+/// answers on its own connection, and restarts only for a pairing with Manage this Gateway.
+/// Restart Gateway restarts the Gateway process and nothing else on the computer.
+@MainActor
+private struct OpenClawGatewayRows: View {
+    let registry: BighelpHostRegistry
+    @State private var facts: OpenClawAdministration.GatewayFacts?
+    @State private var showsRestart = false
+    @State private var note: String?
+
+    private var service: OpenClawAdministration? {
+        registry.selectedWorkspace?.nativeClient?.gatewayAdministration(profile: "default", current: { true })
+    }
+
+    var body: some View {
+        Group {
+            if let facts {
+                LabeledContent("Version", value: facts.version)
+                if let update = facts.updateAvailable {
+                    LabeledContent("Update available", value: update)
+                }
+                if facts.canRestart {
+                    Button("Restart Gateway") { showsRestart = true }
+                        .accessibilityIdentifier("hosts.openclaw.restart")
+                }
+            }
+            if let note {
+                Text(note).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: registry.generation) {
+            facts = try? await service?.gatewayFacts()
+        }
+        .alert("Restart the OpenClaw Gateway?", isPresented: $showsRestart) {
+            Button("Restart", role: .destructive) {
+                Task {
+                    do {
+                        try await service?.restartGateway()
+                        note = "The Gateway is restarting. Bighelp connects again by itself."
+                    } catch {
+                        note = "The Gateway did not confirm the restart."
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts.")
+        }
+    }
+}
+
 /// One computer's page: its name and state (Use this computer when it isn't the one in use), its
 /// updates and restarts (the computer in use, while connected), its name, AI providers and
 /// notifications, its address and sign-in, with Advanced options its Messaging, Upkeep and Setup,
@@ -230,6 +281,9 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                         Text("Chat connects directly to the Gateway. The optional Bighelp plugin adds features such as boards and device access.")
                         if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
                             Link("Optional OpenClaw plugin setup", destination: guide)
+                        }
+                        if isInUse {
+                            OpenClawGatewayRows(registry: registry)
                         }
                     }
                 } else if let operations, operations.ownsScope {

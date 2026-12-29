@@ -342,6 +342,7 @@ extension OpenClawGateway {
         if !busy, session.lastCompletedRun != run, receipt.object?["status"]?.string != "ok" {
             session.acceptedRun = run
         }
+        if method == "prompt.submit", !command { name(session, after: text) }
         if method == "session.redirect" { return .object(["status": .string("redirected"), "text": .string(text)]) }
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }

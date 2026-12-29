@@ -134,7 +134,9 @@ struct OpenClawGatewayTests {
     private let key = "agent:main:bighelp:test"
 
     private func attach(_ gateway: OpenClawGateway) throws -> OpenClawSession {
-        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000)]
+        // A chat with a name: one without is given one after its first message (`OpenClawChatKeepsTests`).
+        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000),
+                           "displayName": .string("Test chat")]
         let session = try gateway.remember(row, profile: "default")
         session.attached = true
         return session

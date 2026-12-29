@@ -160,6 +160,51 @@ struct OpenClawChatKeepsTests {
         }
     }
 
+    // MARK: - Titles
+
+    private func title(_ name: String) async throws -> (recording: OpenClawRecording, opener: String) {
+        let recording = try await recording(name, ordered: false)
+        await recording.settle { recording.session?.row["label"] != nil }
+        let titled = recording.notices.filter { $0.type == "session.title" }
+        #expect(titled.count == 1)
+        #expect(titled.first?.payload["title"] == recording.session?.row["label"])
+        #expect(recording.session?.summary["title"] == recording.session?.row["label"])
+        #expect(recording.unasked == ["sessions.describe"])
+        return (recording, try #require(recording.session?.row["label"]?.string))
+    }
+
+    /// Hermes names a new chat from its first message at once. The Gateway names only chats its own apps
+    /// made, so every chat from Bighelp stayed "New chat".
+    @Test func aNewChatIsNamedAfterItsFirstMessage() async throws {
+        let (recording, label) = try await title("title-none")
+        #expect(label.hasPrefix("Tide tables for Harbor Point "))
+        #expect(recording.answers == ["streaming"])
+    }
+
+    /// A Gateway with a small model for such work writes the title itself.
+    @Test func aNewChatTakesTheTitleTheGatewayWrites() async throws {
+        let (_, label) = try await title("title-model")
+        #expect(label.hasPrefix("Harbor ") && label.hasSuffix(" tide tables"))
+    }
+
+    /// A chat's name is its label on the Gateway, which an agent may use once.
+    @Test func aNameAnotherChatHasGetsANumber() async throws {
+        let (_, label) = try await title("title-taken")
+        #expect(label.hasPrefix("Tide tables for Harbor Point ") && label.hasSuffix(" 2"))
+    }
+
+    @Test func aTitleIsTheFirstLineCutAtAWord() {
+        #expect(OpenClawSession.derivedTitle("  Tide tables\nfor the week ") == "Tide tables")
+        #expect(OpenClawSession.derivedTitle("\n\nWhat   is the\ttide at Harbor Point?") == "What is the tide at Harbor Point?")
+        #expect(OpenClawSession.derivedTitle("Please look up the tide tables for Harbor Point and the two bays north of it")
+            == "Please look up the tide tables for Harbor Point…")
+        #expect(OpenClawSession.derivedTitle(String(repeating: "a", count: 80)) == String(repeating: "a", count: 48) + "…")
+        // A command, or a message that is only a file, has no topic to name a chat after.
+        for text in ["", "  \n", "/status", "@file:\"/srv/work/uploads/2026-12-29/a.mov\"\n[File attached: a.mov (12 MB)]"] {
+            #expect(OpenClawSession.derivedTitle(text) == nil)
+        }
+    }
+
     // MARK: - Context
 
     /// The meter reads `usage` on what the computer sends about a chat. The adapter sent none, so Context

@@ -15,6 +15,13 @@ final class OpenClawSession {
     var acceptedRun: String?
     var lastCompletedRun: String?
     var partial: [String: String] = [:]
+    var said: [String: OpenClawRunText] = [:]
+    /// Runs of the messages this adapter sent into a busy chat (steers, queued messages) that the
+    /// Gateway has not taken yet, oldest first. It lists each beside the working run until then.
+    var waiting: [String] = []
+    /// The app was told the next waiting message's turn began, before that run sent a frame.
+    var announced = false
+    var announcedCheck: Task<Void, Never>?
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []
@@ -27,7 +34,7 @@ final class OpenClawSession {
         self.row = row
     }
 
-    var running: Bool { acceptedRun != nil || !runs.isEmpty || row["hasActiveRun"]?.boolean == true }
+    var running: Bool { acceptedRun != nil || !runs.isEmpty || announced || row["hasActiveRun"]?.boolean == true }
     static func isBotChatKey(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
     }

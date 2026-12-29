@@ -8,7 +8,8 @@ extension OpenClawGateway {
         let rejected: JSON = .object(["status": .string("rejected")])
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let ids = session.row["activeRunIds"]?.array ?? []
-        let observed = session.acceptedRun ?? session.runs.first ?? (ids.count == 1 ? ids.first?.string : nil)
+        let observed = session.acceptedRun ?? session.runs.first ?? (session.announced ? session.waiting.first : nil)
+            ?? (ids.count == 1 ? ids.first?.string : nil)
         guard session.attached, session.running, sessions[session.id] === session,
               let run = observed, !run.isEmpty, session.runs.isSubset(of: [run]),
               !trimmed.isEmpty, text.utf8.count <= 65_536 else { return rejected }
@@ -36,8 +37,11 @@ extension OpenClawGateway {
                 guard !trimmed.hasPrefix("/"), !trimmed.hasPrefix("!"),
                       methods.contains("sessions.describe") else { return rejected }
                 try await refresh(session)
-                guard session.row["hasActiveRun"] == .boolean(true),
-                      session.row["activeRunIds"] == .array([.string(run)]) else { return rejected }
+                // A steer or queued message sent from here stays listed as a run until the bot takes
+                // it. Any other run is someone else's: never guess between two.
+                let listed = Set((session.row["activeRunIds"]?.array ?? []).compactMap(\.string))
+                guard session.row["hasActiveRun"] == .boolean(true), listed.contains(run),
+                      listed.subtracting([run]).isSubset(of: session.waiting) else { return rejected }
             }
             try Task.checkCancellation()
         } catch {
@@ -59,7 +63,7 @@ extension OpenClawGateway {
         } else {
             request["expectedSessionId"] = .string(session.id)
             request["queueMode"] = .string("steer")
-            let receipt = try await call("chat.send", request)
+            let receipt = try await send(request, waitingIn: session)
             guard receipt.object?["runId"]?.string?.isEmpty == false,
                   ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
                 throw DirectHermesError.disconnected(outcomeUnknown: true)
@@ -68,3 +72,88 @@ extension OpenClawGateway {
         return .object(["status": .string("queued")])
     }
 }
+
+extension OpenClawSession {
+    /// Whether this run's first frame is the start the app already has.
+    func takeAnnounced() -> Bool {
+        guard announced else { return false }
+        announced = false
+        announcedCheck?.cancel()
+        return true
+    }
+
+    /// The turn the app was told about has nothing left to run: end it.
+    func settleAnnounced(interrupted: Bool) -> [DirectHermesWire.Message] {
+        guard announced, runs.isEmpty, waiting.isEmpty, takeAnnounced() else { return [] }
+        row["hasActiveRun"] = .boolean(false)
+        var result: Object = ["text": .string("")]
+        if interrupted { result["status"] = .string("interrupted") }
+        return [event("message.complete", result), event("session.info", [
+            "running": .boolean(running), "stored_session_id": .string(id), "profile_name": .string(profile)
+        ])]
+    }
+}
+
+/// Messages sent while the bot works. The Gateway gives each a run of its own, named by its idempotency key,
+/// and lists it beside the working run until the bot takes it. Hermes keeps them inside the chat's one turn
+/// and its queue, so the app must see them the same way.
+extension OpenClawGateway {
+    /// `chat.send` into a working chat. The bot can take the message before the Gateway answers, so its
+    /// run waits from the moment it is sent.
+    func send(_ request: Object, waitingIn session: OpenClawSession?) async throws -> JSON {
+        guard let session, let sent = request["idempotencyKey"]?.string else { return try await call("chat.send", request) }
+        session.waiting.append(sent)
+        do {
+            let receipt = try await call("chat.send", request)
+            if receipt.object?["runId"] != .string(sent) || receipt.object?["status"] == .string("ok") {
+                forget(sent, in: session)
+                if let run = receipt.object?["runId"]?.string, receipt.object?["status"] != .string("ok"),
+                   !session.runs.contains(run), session.lastCompletedRun != run {
+                    session.waiting.append(run)
+                }
+            }
+            return receipt
+        } catch {
+            forget(sent, in: session)
+            throw error
+        }
+    }
+
+    func forget(_ run: String, in session: OpenClawSession, interrupted: Bool = false) {
+        session.waiting.removeAll { $0 == run }
+        let ended = session.settleAnnounced(interrupted: interrupted)
+        if !ended.isEmpty { publish?(ended) }
+    }
+
+    /// The Gateway ends a waiting message's run with a bare `final` when the working run takes the message
+    /// and with a bare `aborted` when it is withdrawn. Neither is a turn: Hermes sends nothing when it
+    /// takes a steer. A run that sent frames, or the one the app is waiting on, is never read this way.
+    func taken(_ session: OpenClawSession, run: String, _ payload: Object) -> [Wire]? {
+        guard !session.runs.contains(run), session.acceptedRun != run, payload["message"] == nil,
+              session.waiting.contains(run) || !session.runs.isEmpty || session.acceptedRun != nil else { return nil }
+        session.waiting.removeAll { $0 == run }
+        return session.settleAnnounced(interrupted: payload["state"] == .string("aborted"))
+    }
+
+    /// A message waits behind the reply that just ended, and the Gateway starts on it a second or two
+    /// later. Hermes starts a queued turn as it ends the one before. Start it for the app here too, or the
+    /// chat reads idle in between and the next Send is taken for a new turn.
+    func announce(_ session: OpenClawSession) -> [Wire] {
+        session.announced = true
+        session.announcedCheck?.cancel()
+        let interval = announcedCheckInterval
+        session.announcedCheck = Task { @MainActor [weak self, weak session] in
+            // The run's first frame ends the wait. A message the Gateway no longer lists never will.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                guard !Task.isCancelled, let self, let session, session.announced,
+                      self.sessions[session.id] === session, (try? await self.refresh(session)) != nil,
+                      session.announced else { return }
+                let listed = Set((session.row["activeRunIds"]?.array ?? []).compactMap(\.string))
+                for run in session.waiting where !listed.contains(run) { self.forget(run, in: session) }
+            }
+        }
+        return [session.event("message.start")]
+    }
+}
+

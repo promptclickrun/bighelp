@@ -30,6 +30,73 @@ extension OpenClawSession {
     }
 }
 
+/// What one run said, model call by model call. A call ends with an empty replacement on the chat stream;
+/// its text is the turn's answer or, when the run goes on (a tool, a steer), a message of its own, as
+/// Hermes' `message.interim` is. The chat stream's deltas are throttled and can stop short of a call's
+/// end, so the text is taken from the agent stream, which is not.
+struct OpenClawRunText {
+    private var item: String?
+    private var heard = ""
+    /// A finished call's text that has gone to the app only as deltas so far.
+    var ended: String?
+    /// Finished calls' texts the app has as messages of their own.
+    var shown: [String] = []
+    /// The run's own closing reply, once its lifecycle ended: nil for a silent one.
+    var reply: String?
+    var settled = false
+
+    mutating func hear(_ data: [String: BighelpJSONValue]) {
+        guard let id = data["itemId"]?.string, let delta = data["delta"]?.string else { return }
+        if id != item {
+            item = id
+            heard = ""
+        }
+        if heard.utf8.count + delta.utf8.count <= 1_048_576 { heard += delta }
+    }
+
+    mutating func end(streamed: String) {
+        ended = heard.hasPrefix(streamed) ? heard : streamed
+    }
+
+    /// The answer's text at the run's end. A `final` joins every call's text with blank lines, a queued
+    /// message's `final` has no message at all, and an `aborted` has what streamed. When the last call
+    /// added nothing, the answer is the last message the app already has (`isShown`).
+    func answer(whole: String?, streamed: String, final: Bool) -> (text: String, isShown: Bool) {
+        guard let whole else {
+            let text = final && settled ? reply ?? "" : ended ?? streamed
+            if text.isEmpty, let last = shown.last { return (last, true) }
+            return (text, false)
+        }
+        guard !shown.isEmpty else { return (whole, false) }
+        let earlier = shown.joined(separator: "\n\n")
+        if whole == earlier { return (shown[shown.count - 1], true) }
+        if whole.hasPrefix(earlier + "\n\n") { return (String(whole.dropFirst(earlier.count + 2)), false) }
+        return (reply ?? ended ?? streamed, false)
+    }
+}
+
+extension OpenClawSession {
+    func hear(_ run: String, _ payload: Object) {
+        guard runs.contains(run), let data = payload["data"]?.object else { return }
+        switch payload["stream"]?.string {
+        case "assistant": said[run, default: .init()].hear(data)
+        case "lifecycle" where data["phase"]?.string == "end":
+            let reply = data["terminalReply"]?.object
+            said[run, default: .init()].settled = true
+            said[run]?.reply = reply?["disposition"]?.string == "visible" ? reply?["text"]?.string : nil
+        default: break
+        }
+    }
+
+    /// The run goes on after a model call that said something: that text is a message of its own now.
+    func seal(_ run: String) -> [DirectHermesWire.Message] {
+        guard let text = said[run]?.ended else { return [] }
+        said[run]?.ended = nil
+        said[run]?.shown.append(text)
+        return [event("message.interim", ["text": .string(text), "already_streamed": .boolean(true)])]
+    }
+}
+
 extension OpenClawGateway {
     static func text(_ value: JSON?) -> String {
         if let text = value?.string { return text }
@@ -62,23 +129,39 @@ extension OpenClawGateway {
         var events: [Wire] = []
         if name == "agent" {
             // Assistant text is also sent over chat. Consuming both duplicates it.
+            session.hear(run, payload)
             guard payload["stream"]?.string == "tool", let tool = payload["data"]?.object,
                   let toolID = tool["toolCallId"]?.string, let phase = tool["phase"]?.string else { return [] }
             var p: Object = ["tool_id": .string(toolID)]
             p["name"] = tool["name"]
             p["args"] = tool["args"]
             p["result"] = tool["result"] ?? tool["partialResult"]
-            if tool["isError"]?.boolean == true { p["status"] = .string("failed") }
-            return [session.event(phase == "start" ? "tool.start" : phase == "result" ? "tool.complete" : "tool.progress", p)]
+            if tool["isError"]?.boolean == true {
+                // A steer ends the wait for a running tool so the bot can read it. The tool did not fail.
+                let steered = tool["result"]?.object?["details"]?.object?["reason"] == .string("user_steer")
+                p["status"] = .string(steered ? "interrupted" : "failed")
+            }
+            if phase == "start" { events = session.seal(run) }
+            return events + [session.event(phase == "start" ? "tool.start" : phase == "result" ? "tool.complete" : "tool.progress", p)]
         }
         guard state == "delta" || state == "status" || terminal else { return [] }
-        if session.runs.insert(run).inserted { events.append(session.event("message.start")) }
+        if terminal, let settled = taken(session, run: run, payload) { return settled }
+        if session.runs.insert(run).inserted {
+            session.waiting.removeAll { $0 == run }
+            // A waiting message's turn was announced when the reply before it ended.
+            if !session.takeAnnounced() { events.append(session.event("message.start")) }
+        }
         let snapshot = payload["message"]?.object?["content"]
         let previous = session.partial[run] ?? ""
         if state == "delta" {
             let delta = payload["deltaText"]?.string ?? ""
             let full = snapshot.map { Self.text($0) } ?? (payload["replace"]?.boolean == true ? delta : previous + delta)
             guard full.utf8.count <= 1_048_576 else { throw DirectHermesError.messageTooLarge }
+            if full.isEmpty, !previous.isEmpty {
+                session.said[run, default: .init()].end(streamed: previous)
+            } else if !full.isEmpty {
+                events += session.seal(run)
+            }
             session.partial[run] = full
             // The app's deltas append only. An authoritative replacement is
             // reconciled by the final snapshot and must not append stale text.
@@ -90,11 +173,17 @@ extension OpenClawGateway {
             session.lastCompletedRun = run
             session.runs.remove(run)
             session.partial[run] = nil
-            var text = snapshot.map { Self.text($0) } ?? previous
+            let answer = (session.said.removeValue(forKey: run) ?? .init())
+                .answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")
+            var text = answer.isShown ? "" : answer.text
             if state == "final" {
                 text = artifactText(text, message: payload["message"]?.object, session: session, run: run)
             }
             var result: Object = ["text": .string(text)]
+            // The last call said nothing new: the answer is the message the app already has.
+            if answer.isShown, state == "final", text.isEmpty {
+                result = ["text": .string(answer.text), "response_previewed": .boolean(true)]
+            }
             if state == "error" {
                 result["status"] = .string("failed")
                 result["error"] = .string("OpenClaw could not finish this turn.")
@@ -104,6 +193,7 @@ extension OpenClawGateway {
             events.append(session.event("session.info", [
                 "running": .boolean(session.running), "stored_session_id": .string(id), "profile_name": .string(session.profile)
             ]))
+            if !session.running, !session.waiting.isEmpty { events += announce(session) }
         }
         return events
     }
@@ -187,11 +277,11 @@ extension OpenClawGateway {
             throw DirectHermesError.rpcRejected(code: 4002)
         }
         request["message"] = .string(text)
-        let busy = session.running
+        let busy = session.running || !session.waiting.isEmpty
         // requireIdle requires an anchored leaf and forbids queueMode. Explicit
         // followup also protects an idle send against a concurrent interrupt.
         request["queueMode"] = .string(method == "session.redirect" ? "interrupt" : "followup")
-        let receipt = try await call("chat.send", request)
+        let receipt = try await send(request, waitingIn: busy && !side ? session : nil)
         guard let run = receipt.object?["runId"]?.string,
               ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
             throw DirectHermesError.invalidResponse

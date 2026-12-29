@@ -30,6 +30,7 @@ final class OpenClawGateway {
     var questions = Set<String>()
     var keyIndex: [String: String] = [:]
     var admitting = Set<String>()
+    var announcedCheckInterval: Duration = .seconds(5)
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {

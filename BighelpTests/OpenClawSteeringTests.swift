@@ -18,6 +18,9 @@ struct OpenClawSteeringTests {
         var active = true
         var receipt: JSON?
         var duringLookup: (() -> Void)?
+        /// Runs the Gateway lists beside the reply's own.
+        var alsoActive: [String] = []
+        var duringDelivery: (() async -> Void)?
 
         func connect(strict: Bool = true, describe: Bool = true, write: Bool = true) throws -> OpenClawGateway {
             let gateway = OpenClawGateway(scope: "fixture") { [self] method, params in
@@ -34,13 +37,16 @@ struct OpenClawSteeringTests {
                     duringLookup?()
                     return .object(["session": .object([
                         "key": .string(key), "sessionId": .string(targetSession), "hasActiveRun": .boolean(active),
-                        "activeRunIds": .array(active ? [.string(targetRun)] : [])
+                        "activeRunIds": .array(active ? (alsoActive + [targetRun]).map(JSON.string) : [])
                     ])])
                 case "sessions.steerActive", "chat.send":
+                    await duringDelivery?()
                     if let deliveryError { throw deliveryError }
-                    return receipt ?? .object([
-                        "runId": .string(targetRun), "status": .string(method == "chat.send" ? "started" : "accepted")
-                    ])
+                    // The Gateway names a sent message's run after its idempotency key, for a steer too.
+                    if method == "chat.send" {
+                        return receipt ?? .object(["runId": params["idempotencyKey"] ?? .null, "status": .string("started")])
+                    }
+                    return receipt ?? .object(["runId": .string(targetRun), "status": .string("accepted")])
                 default: throw DirectHermesError.invalidResponse
                 }
             }
@@ -161,6 +167,72 @@ struct OpenClawSteeringTests {
         #expect(fixture.calls.isEmpty)
     }
 
+    @Test func onlyMessagesSentFromHereMayWaitBesideTheReply() async throws {
+        let stranger = Fixture()
+        stranger.alsoActive = ["someone-else"]
+        let refused = try stranger.connect(strict: false)
+        #expect(try await stranger.steer(refused) == "rejected")
+        #expect(stranger.methods == ["sessions.describe"])
+
+        let fixture = Fixture()
+        fixture.alsoActive = ["earlier-steer", "queued-message"]
+        let gateway = try fixture.connect(strict: false)
+        gateway.sessions["physical"]?.waiting = ["queued-message", "earlier-steer"]
+        #expect(try await fixture.steer(gateway) == "queued")
+        #expect(fixture.methods == ["sessions.describe", "chat.send"])
+        #expect(gateway.sessions["physical"]?.waiting == ["queued-message", "earlier-steer", "submission"])
+    }
+
+    /// The bare `final` of a steer's own run, as the Gateway sent it (`Fixtures/OpenClawSteering/steer-text.jsonl`).
+    @Test func aSteerTheBotTakesBeforeTheReceiptIsNoTurnEither() async throws {
+        let fixture = Fixture()
+        let gateway = try fixture.connect(strict: false)
+        let session = try #require(gateway.sessions["physical"])
+        _ = try gateway.receive(.object(["type": .string("event"), "event": .string("chat"), "payload": .object([
+            "runId": .string("run"), "sessionKey": .string(fixture.key), "agentId": .string("main"), "seq": .integer(1),
+            "state": .string("status"), "phase": .string("starting_model")])]))
+        var early: [DirectHermesWire.Message] = []
+        fixture.duringDelivery = {
+            early = (try? gateway.receive(.object(["type": .string("event"), "event": .string("chat"), "payload": .object([
+                "runId": .string("submission"), "sessionKey": .string(fixture.key), "seq": .integer(1),
+                "state": .string("final")])]))) ?? []
+        }
+        #expect(try await fixture.steer(gateway) == "queued")
+        #expect(early.isEmpty)
+        #expect(session.waiting.isEmpty)
+        #expect(session.runs == ["run"])
+    }
+
+    @Test func aWaitingMessageTheGatewayNoLongerListsEndsItsTurn() async throws {
+        let fixture = Fixture()
+        let gateway = try fixture.connect(strict: false)
+        gateway.announcedCheckInterval = .milliseconds(20)
+        var published: [String] = []
+        gateway.publish = { messages in
+            for case .event(let event) in messages {
+                published.append(event.type + (event.payload["running"]?.boolean.map { " running=\($0)" } ?? ""))
+            }
+        }
+        let session = try #require(gateway.sessions["physical"])
+        session.waiting = ["lost"]
+        func chat(_ fields: Object) throws -> [String] {
+            var payload: Object = ["runId": .string("run"), "sessionKey": .string(fixture.key), "agentId": .string("main")]
+            payload.merge(fields) { $1 }
+            return try gateway.receive(.object(["type": .string("event"), "event": .string("chat"), "payload": .object(payload)]))
+                .compactMap { if case .event(let event) = $0 { event.type } else { nil } }
+        }
+        #expect(try chat(["state": .string("delta"), "deltaText": .string("Done")]) == ["message.start", "message.delta"])
+        // The reply ends and the waiting message's turn begins at once, as Hermes starts a queued turn.
+        #expect(try chat(["state": .string("final"), "message": .object(["content": .string("Done")])])
+            == ["message.complete", "session.info", "message.start"])
+        #expect(session.running)
+        fixture.active = false
+        for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(published == ["message.complete", "session.info running=false"])
+        #expect(!session.running)
+        #expect(session.waiting.isEmpty)
+    }
+
     @Test func deliveryTimeoutAndUnknownReceiptsDoNotSwitchTransportsOrResend() async throws {
         for strict in [false, true] {
             let expected = strict ? ["sessions.steerTarget", "sessions.steerActive"] : ["sessions.describe", "chat.send"]
@@ -205,5 +277,225 @@ struct OpenClawSteeringTests {
         #expect(code == 4030)
         #expect(message.sentence == "OpenClaw said: Write access required.")
         #expect(HermesRefusalMessage("Write access required.").sentence == "Hermes said: Write access required.")
+    }
+}
+
+/// What a real OpenClaw 2026.12.22 Gateway answered and broadcast while Bighelp's requests ran against a
+/// scripted model (`Fixtures/OpenClawSteering`: one JSON line per request, answer and frame, in the order of
+/// the socket; other chats' frames are left out, and the machine's own path is replaced). The fake Gateway
+/// only plays those lines back, so a Gateway request the recording doesn't have next fails the test.
+@MainActor
+private final class OpenClawRecording {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private let lines: [Object]
+    private var cursor = 0
+    private let sessionID: String
+    let gateway: OpenClawGateway
+    /// The chat as the app's own reducer builds it from the adapter's events.
+    private(set) var projection: DirectHermesProjection
+    /// The adapter's answer to each of the app's requests.
+    private(set) var answers: [String] = []
+    private(set) var events: [String] = []
+    private(set) var turnsStarted = 0
+    private(set) var turnsEnded = 0
+    /// Each change of the chat's working state, as the app saw it.
+    private(set) var working: [Bool] = []
+
+    init(_ name: String) throws {
+        let url = URL(filePath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
+            .appending(path: "Fixtures/OpenClawSteering/\(name).jsonl")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map {
+            try JSONDecoder().decode(Object.self, from: Data($0.utf8))
+        }
+        let first = try #require(lines.first { $0["call"] == .string("chat.send") }?["params"]?.object)
+        let key = try #require(first["sessionKey"]?.string)
+        sessionID = try #require(first["sessionId"]?.string)
+        self.lines = lines
+        projection = DirectHermesProjection(conversationID: "chat", profile: "default", storedID: sessionID, epoch: "")
+        var answer: (@MainActor (String, Object) async throws -> JSON)?
+        gateway = OpenClawGateway(scope: "recording") { method, params in
+            guard let answer else { throw DirectHermesError.notConnected }
+            return try await answer(method, params)
+        }
+        answer = { [unowned self] method, params in try self.answer(method, params) }
+        let methods = ["agents.list", "sessions.list", "chat.history", "chat.send", "chat.abort",
+                       "sessions.describe", "sessions.steerTarget", "sessions.steerActive"]
+        let scopes = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]
+        _ = try gateway.receive(.object([
+            "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        gateway.publish = { [unowned self] in self.take($0) }
+        try gateway.remember(["sessionId": .string(sessionID), "key": .string(key)], profile: "default").attached = true
+    }
+
+    /// Plays the whole recording: the app's requests go to the adapter, the frames arrive in between.
+    func play() async {
+        while cursor < lines.count {
+            let line = lines[cursor]
+            cursor += 1
+            if let frame = line["frame"]?.object {
+                deliver(frame)
+            } else if let step = line["step"]?.string {
+                var params: Object = ["session_id": .string(sessionID)]
+                params["text"] = line["text"]
+                params["submission_id"] = line["nonce"]
+                if step == "prompt.submit" { params["queued"] = .boolean(true) }
+                do {
+                    answers.append(try await gateway.rpc(step, params).object?["status"]?.string ?? "no status")
+                } catch {
+                    answers.append("\(error)")
+                }
+            } else if let method = line["call"]?.string {
+                Issue.record("The adapter never asked the Gateway for \(method) (line \(cursor))")
+            }
+        }
+    }
+
+    private func answer(_ method: String, _ params: Object) throws -> JSON {
+        // The Gateway goes on broadcasting while a request is on its way.
+        while cursor < lines.count, let frame = lines[cursor]["frame"]?.object {
+            cursor += 1
+            deliver(frame)
+        }
+        guard cursor < lines.count, lines[cursor]["call"] == .string(method),
+              lines[cursor]["params"] == .object(params) else {
+            Issue.record("The recording has no \(method) with these parameters next (line \(cursor + 1))")
+            throw DirectHermesError.invalidResponse
+        }
+        cursor += 1
+        while cursor < lines.count {
+            let line = lines[cursor]
+            cursor += 1
+            if let frame = line["frame"]?.object {
+                deliver(frame)
+                continue
+            }
+            guard line["answer"] == .string(method) else { break }
+            if let result = line["result"] { return result }
+            // A refusal reaches the adapter as its own socket reader decodes it.
+            let refusal = try gateway.receive(.object(["type": .string("res"), "id": .string("recorded"),
+                "ok": .boolean(false), "error": line["error"] ?? .null]))
+            guard case .failure(_, let code, _, let message) = refusal.first else { break }
+            throw DirectHermesError.rpcRejected(code: code, message: message)
+        }
+        Issue.record("The recording has no answer to \(method)")
+        throw DirectHermesError.invalidResponse
+    }
+
+    private func deliver(_ recorded: Object) {
+        var frame = recorded
+        // The socket's own counter has gaps here, because other chats' frames are left out.
+        frame["seq"] = nil
+        do { take(try gateway.receive(.object(frame))) } catch { Issue.record("The adapter refused a frame: \(error)") }
+    }
+
+    private func take(_ messages: [DirectHermesWire.Message]) {
+        for message in messages {
+            guard case .event(let event) = message else { continue }
+            if event.type == "message.start" { turnsStarted += 1 }
+            if projection.accept(event).terminal { turnsEnded += 1 }
+            if event.type != "message.delta" || events.last != event.type { events.append(event.type) }
+        }
+        if !messages.isEmpty, working.last != projection.running { working.append(projection.running) }
+    }
+
+    /// The bot's messages in the chat, in order, each with how it stands.
+    var replies: [String] {
+        projection.items.compactMap { item in
+            guard item.role == .assistant, case .message(let text) = item.content else { return nil }
+            return "\(text) [\(item.metadata.delivery ?? "")\(item.metadata.endsTurn ? ", answer" : "")]"
+        }
+    }
+}
+
+/// Sending while an OpenClaw bot works, through everything the Gateway really sends back.
+@MainActor
+struct OpenClawBusySendTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private func slow(_ words: Int) -> String { (0..<words).map { "slow\($0)" }.joined(separator: " ") }
+
+    @Test func aSteerTheBotTakesStaysInItsTurn() async throws {
+        let recording = try OpenClawRecording("steer-text")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued"])
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.turnsEnded == 1)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(12)) [Received]", "STEERED_OK [Received, answer]"])
+    }
+
+    @Test func aSteerDuringAToolStaysInItsTurn() async throws {
+        let recording = try OpenClawRecording("steer-tool")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued"])
+        #expect(recording.events == ["message.start", "tool.start", "tool.complete", "message.delta",
+                                     "message.complete", "session.info"])
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["STEERED_IN_TOOL [Received, answer]"])
+        // The Gateway stops waiting for the tool so the bot can read the steer: that is no failure.
+        #expect(recording.projection.activities.filter { $0.kind == .tool }.map(\.lifecycle) == [.cancelled])
+    }
+
+    @Test func severalSteersInOneTurnAreAllTaken() async throws {
+        let recording = try OpenClawRecording("two-steers")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "queued"])
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(12)) [Received]", "STEER_ONE [Received, answer]"])
+    }
+
+    @Test func queuedMessagesAnswerOneByOneInFullWithoutAnIdleMoment() async throws {
+        let recording = try OpenClawRecording("queue-queue")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "queued"])
+        #expect(recording.turnsStarted == 3)
+        #expect(recording.turnsEnded == 3)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(12)) [Received, answer]", "QUEUED_ONE [Received, answer]",
+                                      "QUEUED_TWO [Received, answer]"])
+    }
+
+    @Test func aSteerBehindAQueuedMessageIsTaken() async throws {
+        let recording = try OpenClawRecording("steer-after-queue")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "queued"])
+        #expect(recording.turnsStarted == 2)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(12)) [Received]", "STEERED_AFTER_QUEUE [Received, answer]",
+                                      "QUEUED_OK [Received, answer]"])
+    }
+
+    /// The chat's frames are throttled: "Let me check" was all that streamed of the first message.
+    @Test func whatTheBotSaysBeforeAToolIsAMessageOfItsOwn() async throws {
+        let recording = try OpenClawRecording("talk-then-tool")
+        await recording.play()
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.replies == ["Let me check that for you. [Received]",
+                                      "TALKTOOL_DONE after the tool. [Received, answer]"])
+    }
+
+    /// The model's last call said nothing new (OpenClaw asks it once more, and it answers NO_REPLY).
+    /// Hermes then makes the message it already sent the turn's answer.
+    @Test func aTurnThatEndsWithoutNewWordsKeepsItsLastMessageAsTheAnswer() async throws {
+        let recording = try OpenClawRecording("talk-twice-then-silent")
+        await recording.play()
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["First I look. [Received]", "Now I write. [Received, answer]"])
+    }
+
+    @Test func stopAfterASteerLandedKeepsBothParts() async throws {
+        let recording = try OpenClawRecording("stop-after-steer-landed")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "interrupted"])
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.replies == ["\(slow(12)) [Received]", "\(slow(5)) [Received, answer]"])
     }
 }

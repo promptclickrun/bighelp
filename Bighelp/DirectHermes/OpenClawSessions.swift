@@ -52,6 +52,15 @@ final class OpenClawSession {
         self.row = row
     }
 
+    /// OpenClaw archived the chat by itself: nobody used it for a month, there were too many, or a restart did.
+    /// Hermes marks what its own idle sweep archives (`auto_archived`) and keeps it in the lists. A reason that
+    /// is missing says nothing, so that archive counts as the person's.
+    var isSwept: Bool {
+        row["archived"] == .boolean(true) && !["manual", nil].contains(row["archiveReason"]?.string)
+    }
+    /// Someone put the chat away.
+    var isPutAway: Bool { row["archived"] == .boolean(true) && !isSwept }
+
     var running: Bool { acceptedRun != nil || !runs.isEmpty || announced || row["hasActiveRun"]?.boolean == true }
     static func isBotChatKey(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
@@ -60,7 +69,7 @@ final class OpenClawSession {
     var superseded = false
     var canonical: Bool { mayBeCanonical && !superseded }
     var mayBeCanonical: Bool {
-        Self.isBotChatKey(key) && row["archived"] != .boolean(true) &&
+        Self.isBotChatKey(key) && !isPutAway &&
             !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
     }
     /// A Bot Chat stays out of the list until someone shows it there. It is the bot's either way, as on Hermes.
@@ -83,10 +92,13 @@ final class OpenClawSession {
             "id": .string(id), "session_key": .string(id), "profile": .string(profile),
             "title": .string(title), "source": .string("bighelp"), "is_active": .boolean(running),
             "hidden": .boolean(hidden), "pinned": row["pinned"] ?? .boolean(false),
-            "archived": row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
+            // The bot's own chat is never away: Hermes' sweep leaves it out, and the app takes an archived one
+            // as set aside.
+            "archived": canonical ? .boolean(false) : row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
             "started_at": .number((row["createdAt"]?.number ?? updated) / 1000),
             "last_active": .number((row["lastActivityAt"]?.number ?? updated) / 1000)
         ]
+        if isSwept, !canonical { result["auto_archived"] = .boolean(true) }
         result["preview"] = row["lastMessagePreview"]
         result["cwd"] = row["workspaceDir"] ?? row["spawnedCwd"] ?? row["cwd"] ?? row["sessionRoot"]
         result["model"] = row["model"]
@@ -423,7 +435,7 @@ extension OpenClawGateway {
             list = try await inventory(profile)
         }
         if method == "session.most_recent" {
-            return .object(["session_id": list.first(where: { !$0.hidden && $0.row["archived"] != .boolean(true) }).map { .string($0.id) } ?? .null])
+            return .object(["session_id": list.first(where: { !$0.hidden && !$0.isPutAway }).map { .string($0.id) } ?? .null])
         }
         if method == "session.active_list" {
             let rows = list.map { session -> JSON in
@@ -463,6 +475,8 @@ extension OpenClawGateway {
             if session.canonical { workspace.canonicalSessions[session.profile] = nil }
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
         }
+        // The Gateway pins no archived chat, and one it archived itself would stay its own and not the person's.
+        if fields["pinned"] == .boolean(true) || fields["archived"] == .boolean(true) { try await bringBack(session) }
         let title = fields["title"]?.string
         if fields["hidden"] != nil || fields["archived"] != nil || (title != nil && session.canonical) {
             try await refresh(session)
@@ -510,6 +524,21 @@ extension OpenClawGateway {
         result["session_id"] = .string(id)
         result["pending"] = .boolean(false)
         return .object(result)
+    }
+
+    /// Takes a chat that OpenClaw archived by itself out of the archive. The Gateway starts no work in an archived
+    /// chat ("Restore it before starting new work"), and a worktree the chat had comes back with it.
+    func bringBack(_ session: OpenClawSession) async throws {
+        guard session.isSwept else { return }
+        do {
+            let reply = try await call("sessions.patch", ["key": .string(session.key),
+                "expectedSessionId": .string(session.id), "archived": .boolean(false)])
+            guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
+        } catch DirectHermesError.rpcRejected(_, let refusal) {
+            throw Self.kept("OpenClaw archived this chat because nobody used it for a while, and it could not be brought back"
+                + (refusal.text.map { ": " + $0 } ?? ""))
+        }
+        try await refresh(session)
     }
 
     /// The Gateway never deletes a bot's main chat, and deletes a chat that isn't archived only for an admin
@@ -661,11 +690,11 @@ extension OpenClawGateway {
             // reads those one by one and checks them against it.
             var hidden = 0
             let rows = try await inventory(profile).filter { session in
-                let archived = session.row["archived"]?.boolean == true
                 switch q["archived"]?.string {
                 case "include": break
-                case "only": if !archived { return false }
-                default: if archived { return false }
+                case "only": if session.summary["archived"] != .boolean(true) { return false }
+                // What the search and a plain list leave out is what someone put away.
+                default: if session.isPutAway { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
                 // Archiving a Bot Chat hides it too. Archived Chats is the one place it can come back from.

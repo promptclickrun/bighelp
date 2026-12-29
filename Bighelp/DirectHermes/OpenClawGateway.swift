@@ -166,6 +166,10 @@ final class OpenClawGateway {
         return task.session
     }
 
+    /// What the Gateway refuses in an archived chat (`bringBack`).
+    private static let startsWork: Set<String> = ["prompt.submit", "session.queue", "prompt.background", "prompt.btw",
+        "slash.exec", "command.dispatch", "session.compress", "session.undo"]
+
     func rpc(_ method: String, _ params: Object) async throws -> JSON {
         if method == "profiles.create" {
             guard scopes.contains("operator.admin"), methods.contains("agents.create") else {
@@ -234,6 +238,7 @@ final class OpenClawGateway {
             let stored = ["session.resume", "session.archive", "session.set_hidden", "session.delete"]
             let session = try await resolve(id: id, profile: params["profile"]?.string)
             guard session.attached || stored.contains(method) else { throw DirectHermesError.rpcRejected(code: 4001) }
+            if Self.startsWork.contains(method) { try await bringBack(session) }
             switch method {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)

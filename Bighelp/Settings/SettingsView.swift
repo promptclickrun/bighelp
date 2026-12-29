@@ -224,7 +224,7 @@ struct SettingsView: View {
     /// Settings › Apps & skills (`SettingsDestination.apps`): what this device lets bots use, the apps
     /// they can use, and the vault of logins their browser can use. One page for all of it.
     private var connectionsPage: some View {
-        AppsHubView(native: connectorApps?() ?? nil, composio: composioApps?() ?? nil,
+        AppsHubView(native: connectorApps?() ?? nil, composio: composioApps?() ?? nil, offersApps: connectorApps != nil,
                     onOpenVault: credentialVault.map { make in
                         {
                             openVault = make()

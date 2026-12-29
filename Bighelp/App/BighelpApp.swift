@@ -170,6 +170,7 @@ struct BighelpApp: App {
             }
         }
         PhotoActionsSettingsStore.shared.connection = { imageDraftsConnection().map { ($0.scope, $0.api) } }
+        PhotoActionsSettingsStore.shared.isOpenClaw = { connections.owner?.isOpenClaw == true }
         // Agents' apps: the computer in use, or the demo's sample apps.
         HTMLAppHost.connection = {
             if usesDemoWorkspace, !connections.isDirectSelected {

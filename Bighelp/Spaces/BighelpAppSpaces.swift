@@ -28,7 +28,7 @@ extension BighelpApp {
             return SpacesComputer(hostKey: hostID.uuidString, scope: owner.cacheScopeID,
                                   name: registry.hosts.first { $0.id == hostID }?.name ?? "",
                                   api: SpacesAPI(client: DirectHermesSpacesClient(workspace: { connections.workspace })),
-                                  bots: bots, isCurrent: true)
+                                  bots: bots, isCurrent: true, isOpenClaw: owner.isOpenClaw)
         }
         // A computer's spaces go only when the computer itself leaves the registry (or the sign-in
         // behind it changes), never for a gap in the list below.
@@ -51,7 +51,7 @@ extension BighelpApp {
                 list.append(SpacesComputer(hostKey: host.id.uuidString, scope: scope, name: host.name, api: api,
                                            bots: (fleet.snapshots[host.id]?.agents ?? [])
                                                .map { SpacesBot(id: $0.profileID, name: $0.name) },
-                                           isCurrent: false))
+                                           isCurrent: false, isOpenClaw: host.isOpenClaw))
             }
             return list
         }

@@ -17,6 +17,8 @@ final class OpenClawGateway {
     let projectState = OpenClawProjectState()
     let artifactState = OpenClawProjectArtifacts()
     var downloadArtifact: ((String, Int) async throws -> Data)?
+    /// Part of a file at such an address, whose whole size is known: what a player asks for.
+    var downloadPart: ((String, Range<Int>, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
     /// Calls that closed a moment ago, for the lines they ended with.

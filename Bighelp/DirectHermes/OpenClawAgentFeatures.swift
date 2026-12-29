@@ -1,6 +1,39 @@
 import Foundation
 import CryptoKit
 
+extension WorkspaceOwner {
+    /// The computer is an OpenClaw Gateway (`DirectHermesSavedConnection.isOpenClaw`).
+    var isOpenClaw: Bool { authority.providerID == "openclaw" }
+}
+
+/// What the app says where an OpenClaw computer needs Bighelp's optional plugin. That plugin is set up on
+/// the computer by hand, so Hermes' words there ("Update the plugin in Settings", "a newer Hermes") name
+/// steps nobody can take on OpenClaw.
+enum OpenClawPlugin {
+    enum Feature: CaseIterable, Sendable {
+        case boards, bigFiles, photoActions, geminiLive
+    }
+
+    static let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md")
+    static let guideTitle = String(localized: "Optional OpenClaw plugin setup")
+    /// Where the setup guide is from a place that shows words only.
+    static let whereToGetIt = String(localized: "This computer's page in Settings has the setup guide.")
+
+    static func needed(for feature: Feature) -> String {
+        switch feature {
+        case .boards: String(localized: "Feed, Ideas and Goals come with the optional Bighelp plugin for OpenClaw.")
+        case .bigFiles:
+            String(localized: "Files over 8 MB need the optional Bighelp plugin for OpenClaw on this computer, with allowWorkspaceWrites on.")
+        case .photoActions: String(localized: "Photo actions need the optional Bighelp plugin for OpenClaw on this computer.")
+        case .geminiLive:
+            String(localized: "Gemini Live needs the optional Bighelp plugin for OpenClaw on this computer, with liveVoice on.")
+        }
+    }
+
+    /// The same, with where to get it.
+    static func explanation(for feature: Feature) -> String { needed(for: feature) + " " + whereToGetIt }
+}
+
 extension OpenClawWorkspace {
     struct Bootstrap {
         let agent: String

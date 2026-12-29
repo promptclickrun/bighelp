@@ -156,9 +156,9 @@ struct SpacesTodayBridge {
 
     // MARK: Notes above the grid
 
-    /// One for each computer whose plugin doesn't know spaces yet.
+    /// One for each computer whose plugin doesn't know spaces yet. OpenClaw's has none to update to.
     var notes: [SpacesTodayNote] {
-        model.statuses.filter { $0.phase == .needsPluginUpdate }.map { SpacesTodayNote(id: $0.scope, computerName: $0.name) }
+        model.statuses.filter(\.needsPluginUpdate).map { SpacesTodayNote(id: $0.scope, computerName: $0.name) }
     }
 }
 

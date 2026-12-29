@@ -12,6 +12,8 @@ struct NewChatGroupRules: Equatable, Sendable {
     /// `HermesBotModeCapabilities.seatableProfiles` on the computer in use. Hermes' older path
     /// doesn't list them and seats any bot: nil.
     var seatableProfiles: [String]? = nil
+    /// The computer in use is an OpenClaw one. It needs no plugin for groups, only a pairing that can send.
+    var isOpenClaw = false
 
     func canSeat(_ profileID: String) -> Bool {
         seatableProfiles?.contains(profileID) ?? true
@@ -30,6 +32,8 @@ enum NewChatRecipients {
     enum Refusal: Equatable, Sendable {
         case full
         case noGroups
+        /// An OpenClaw computer whose pairing with Bighelp may only read.
+        case cannotSend
         case cannotSeat(names: [String])
 
         var message: String {
@@ -38,6 +42,8 @@ enum NewChatRecipients {
                 String(localized: "A group chat holds up to \(BotModeRoom.maximumMembers) bots.")
             case .noGroups:
                 String(localized: "Group chats need a newer Hermes on this computer.")
+            case .cannotSend:
+                String(localized: "Group chats need a pairing with this computer that can send messages.")
             case .cannotSeat(let names) where names.count == 1:
                 String(localized: "\(names[0]) can’t join group chats on this computer.")
             case .cannotSeat(let names):
@@ -66,7 +72,7 @@ enum NewChatRecipients {
         guard picked.count < BotModeRoom.maximumMembers else { return .full }
         let home = computer(of: first, rules: rules)
         guard home == rules.hostInUse else { return nil }
-        guard rules.canMakeGroups != false else { return .noGroups }
+        guard rules.canMakeGroups != false else { return rules.isOpenClaw ? .cannotSend : .noGroups }
         // Hermes seats only its own bots; the others join as peers.
         let unseated = (picked + [bot])
             .filter { computer(of: $0, rules: rules) == home && !rules.canSeat($0.profileID) }

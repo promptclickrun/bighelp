@@ -134,7 +134,7 @@ struct PhotoActionsSettingsView: View {
     private var status: some View {
         switch entry.load {
         case .needsPluginUpdate:
-            Label("Update the Bighelp plugin on this computer to use Photo actions.", systemImage: "arrow.down.circle")
+            Label(store.pluginNote, systemImage: "arrow.down.circle")
                 .font(.bighelp(.subheadline))
                 .foregroundStyle(theme.warning)
                 .listRowBackground(theme.surface)

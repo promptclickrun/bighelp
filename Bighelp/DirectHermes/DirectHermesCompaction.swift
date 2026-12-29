@@ -42,6 +42,13 @@ enum DirectHermesCompaction {
         reason(error)?.hasPrefix("unsupported_command") == true
     }
 
+    /// What Usage › Compact says when it didn't work. An OpenClaw refusal carries the Gateway's own reason.
+    static func failure(_ error: any Error, openClaw: Bool) -> String {
+        guard openClaw else { return "Hermes couldn't compact this chat. Try again when the bot isn't replying." }
+        return HermesRefusalMessage.sentence(in: error)
+            ?? "OpenClaw couldn't compact this chat. Try again when the bot isn't replying."
+    }
+
     private static func mutate(rpc: any DirectHermesRPC, sessionID: String, profile: String,
                                focus: String?) async throws -> [String: BighelpJSONValue] {
         var payload: [String: BighelpJSONValue] = [:]

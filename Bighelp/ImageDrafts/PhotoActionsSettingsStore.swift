@@ -42,6 +42,8 @@ final class PhotoActionsSettingsStore {
     private(set) var saving: Set<String> = []
 
     @ObservationIgnored var connection: @MainActor () -> PhotoActionsConnection?
+    /// Set up with it: whether that computer is an OpenClaw one, where the plugin is optional.
+    @ObservationIgnored var isOpenClaw: @MainActor () -> Bool = { false }
     @ObservationIgnored private var scope: String?
     @ObservationIgnored private var refreshing: [String: Task<Void, Never>] = [:]
 
@@ -50,6 +52,12 @@ final class PhotoActionsSettingsStore {
     }
 
     func entry(_ agentID: String) -> Entry { entries[agentID] ?? Entry() }
+
+    /// What the page says for `needsPluginUpdate`.
+    var pluginNote: String {
+        isOpenClaw() ? OpenClawPlugin.explanation(for: .photoActions)
+            : String(localized: "Update the Bighelp plugin on this computer to use Photo actions.")
+    }
 
     /// One read per agent at a time; callers during it wait for that one.
     func refresh(_ agentID: String) async {

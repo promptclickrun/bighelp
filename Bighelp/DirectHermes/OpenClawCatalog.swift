@@ -191,19 +191,32 @@ extension OpenClawWorkspace {
         }
     }
 
-    func files(_ route: String, profile: String, path: String?) async throws -> JSON {
-        let row = try await agent(profile)
-        let root = row.row["workspace"]?.string.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/workspace"
-        let current = path == nil || path == "~" || path == "" ? root : (path ?? root)
+    /// The folder a bot works in, from its `agents.list` row.
+    static func folder(_ row: Object) -> String {
+        row["workspace"]?.string.flatMap { $0.hasPrefix("/") ? $0 : nil } ?? "/workspace"
+    }
+
+    /// A path in a bot's folder as the Gateway takes it: relative to that folder, and never out of it.
+    static func place(_ path: String, in root: String) throws -> String {
         let prefix = root == "/" ? "/" : root + "/"
-        guard current.utf8.elementsEqual(root.utf8) || current.utf8.starts(with: prefix.utf8) else {
+        guard path.utf8.elementsEqual(root.utf8) || path.utf8.starts(with: prefix.utf8) else {
             throw WorkspaceClientError.invalidRequest
         }
-        let relative = current == root ? "" : String(current.dropFirst(prefix.count))
+        let relative = path == root ? "" : String(path.dropFirst(prefix.count))
         let parts = relative.isEmpty ? [] : relative.components(separatedBy: "/")
         guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\\") }),
-              current.utf8.count <= 4096, !current.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+              path.utf8.count <= 4096, !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
         else { throw WorkspaceClientError.invalidRequest }
+        return relative
+    }
+
+    func files(_ route: String, profile: String, path: String?) async throws -> JSON {
+        let row = try await agent(profile)
+        let root = Self.folder(row.row)
+        let current = path == nil || path == "~" || path == "" ? root : (path ?? root)
+        let prefix = root == "/" ? "/" : root + "/"
+        let relative = try Self.place(current, in: root)
+        let parts = relative.isEmpty ? [] : relative.components(separatedBy: "/")
 
         // Send only relative paths. OpenClaw enforces its workspace boundary,
         // including symlink, hardlink, size and content restrictions.

@@ -153,6 +153,25 @@ struct CrossComputerRoomsTests {
         #expect(f.forwarded == [.groupsCapabilities, .groupsState, .groupsSend])
     }
 
+    /// An OpenClaw computer without the plugin makes group chats of its own bots too, run from this device. So
+    /// New chat never tells a person there to install anything for one.
+    @Test func aStockOpenClawComputerMakesAGroupChatOfItsOwnBots() async throws {
+        let f = Fixture()
+        f.homeIsOpenClaw = true
+        f.install()
+        defer { f.remove() }
+        let answer = try await f.rpc(.groupsCapabilities)
+        let capabilities = try JSONDecoder().decode(HermesBotModeCapabilities.self, from: JSONEncoder().encode(answer))
+        #expect(capabilities.supportsNativeExecution)
+        let seats = ["scout", "ember"].map { id in
+            HermesBotModeRoomMember(memberID: id, profile: id, handle: id, displayName: id.capitalized,
+                                    target: ["kind": .string("local"), "profile": .string(id)])
+        }
+        let room = try await f.rpc(.groupsCreate, ["members": try CrossComputerRoom.encode(seats), "name": .string("Garden")])
+        #expect(room["room"]?.object?["members"]?.array?.count == 2)
+        #expect(f.forwarded.isEmpty, "The Gateway was asked for a coordinator it has not got")
+    }
+
     @Test func openClawHomeRetriesOnlyPreDispatchFailuresAndDoesNotResendUncertainWork() async throws {
         let f = Fixture()
         f.homeIsOpenClaw = true

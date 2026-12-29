@@ -28,6 +28,14 @@ final class ChatReplyReader {
     /// symbol follows it, so a tap that starts a reading becomes a tap that stops it.
     private(set) var isReading = false
 
+    /// Why Auto TTS read nothing, for an alert: this computer has no voice set up (`voiceNotSetUp`, which only
+    /// OpenClaw says). Said once while the chat is open. Any other failure stays quiet, as it always has, and
+    /// the Speak button reads with the phone's own voice then (`HostReplySpeechOutput`).
+    private(set) var voiceNote: String?
+    private var saidVoiceNote = false
+
+    func dismissVoiceNote() { voiceNote = nil }
+
     /// The chat's newest reply: the agent's last message after the person's last one.
     static func latestReply(in items: [TimelineItem]) -> Reply? {
         for item in items.reversed() {
@@ -96,6 +104,8 @@ final class ChatReplyReader {
         stop()
         isPrimed = false
         awaitsReply = false
+        voiceNote = nil
+        saidVoiceNote = false
     }
 
     private func read(_ text: String, with output: any VoiceSpeechOutput, rate: Float) {
@@ -106,8 +116,17 @@ final class ChatReplyReader {
         self.output = output
         isReading = true
         reading = Task { [weak self] in
-            try? await output.speak(spoken, rate: rate)
+            var note: String?
+            do {
+                try await output.speak(spoken, rate: rate)
+            } catch DirectHermesVoiceError.voiceNotSetUp {
+                note = DirectHermesVoiceError.voiceNotSetUp.localizedDescription
+            } catch {}
             guard let self, self.output === output else { return }
+            if let note, !saidVoiceNote {
+                voiceNote = note
+                saidVoiceNote = true
+            }
             self.output = nil
             self.reading = nil
             self.isReading = false
@@ -147,6 +166,10 @@ struct ChatReplyReading: View {
                 if isVoiceActive { reader.stop() }
             }
             .onDisappear { reader.reset() }
+            .alert("Nothing was read aloud", isPresented: Binding(get: { reader.voiceNote != nil },
+                                                                  set: { if !$0 { reader.dismissVoiceNote() } })) {
+                Button("OK") { reader.dismissVoiceNote() }
+            } message: { Text(reader.voiceNote ?? "") }
     }
 }
 

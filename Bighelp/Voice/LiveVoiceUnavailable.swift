@@ -79,7 +79,7 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
         }
     }
 
-    /// Why an OpenClaw Gateway can't start the GPT-Live call that was asked for, and the way out
+    /// Why an OpenClaw Gateway can't start the call that was asked for, and the way out
     /// (the adapter's `openclaw_…` reasons). Nil for any other reason: Hermes' have Hermes' words.
     static func openClawMessage(_ reason: String) -> String? {
         switch reason {
@@ -89,6 +89,7 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
             String(localized: "OpenClaw on your computer has no OpenAI API key for GPT-Live. Add one there, or pick GPT-Live, Codex subscription in Settings › Voice.")
         case "openclaw_not_set_up":
             String(localized: "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead.")
+        case "openclaw_needs_plugin": OpenClawPlugin.explanation(for: .geminiLive)
         default: nil
         }
     }

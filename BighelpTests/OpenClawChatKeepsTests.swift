@@ -307,6 +307,14 @@ struct OpenClawChatKeepsTests {
         #expect(code == 5005)
         #expect(message.text?.contains("could not produce a summary") == true)
         #expect(recording.turnsStarted == 0)
+        // Usage › Compact says that reason. A refusal with none of its own, and Hermes, keep the app's words.
+        let error = try #require(recording.errors.first)
+        let said = DirectHermesCompaction.failure(error, openClaw: true)
+        #expect(said.hasPrefix("OpenClaw said: ") && said.contains("could not produce a summary"))
+        #expect(DirectHermesCompaction.failure(DirectHermesError.rpcRejected(code: 4009), openClaw: true)
+            == "OpenClaw couldn't compact this chat. Try again when the bot isn't replying.")
+        #expect(DirectHermesCompaction.failure(DirectHermesError.rpcRejected(code: 5005, message: .init("no model")), openClaw: false)
+            == "Hermes couldn't compact this chat. Try again when the bot isn't replying.")
     }
 
     /// A device that manages the Gateway asks for the compaction itself, which leaves no command in the chat.

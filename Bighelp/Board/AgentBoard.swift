@@ -737,16 +737,19 @@ enum AgentBoardConnectionStep: Equatable {
     case connect
     /// The host answered without the board: its plugin needs an update.
     case pluginMissing
+    /// An OpenClaw computer without the optional plugin: no boards, and no update would bring them.
+    case needsOpenClawPlugin
     /// No computer to reconnect to.
     case disconnected
 
-    static func decide(isConnected: Bool, board: WorkspaceAvailability, reconnects: Bool) -> Self {
+    static func decide(isConnected: Bool, board: WorkspaceAvailability, reconnects: Bool,
+                       openClaw: Bool = false) -> Self {
         guard isConnected else { return reconnects ? .wait : .disconnected }
         switch board {
         case .available: return .connect
         // Right after a reconnect the features still belong to the old connection.
         case .unknown, .unavailable(.notConnected): return .wait
-        case .unavailable: return .pluginMissing
+        case .unavailable: return openClaw ? .needsOpenClawPlugin : .pluginMissing
         }
     }
 }
@@ -765,6 +768,15 @@ final class AgentBoardStore {
     private(set) var logState: LoadState = .idle
     /// Why there is no board: no host yet, or the host's plugin predates it.
     private(set) var isDisconnected = false
+    /// On an OpenClaw computer without the optional plugin: no boards, but the Gateway itself lists a bot's
+    /// work, which Activities reads through this.
+    struct GatewayWork {
+        let client: any AgentBoardClient
+        let scope: String
+    }
+    private(set) var gatewayWork: GatewayWork?
+    /// The boards' pages then name the plugin, in place of an update nobody can make there.
+    var needsOpenClawPlugin: Bool { gatewayWork != nil }
     private var client: (any AgentBoardClient)?
     private var pictures: [String: Data] = [:]
     private var generation = 0
@@ -821,6 +833,7 @@ final class AgentBoardStore {
     /// A new client (host, account or plugin change) drops everything shown so far.
     func configure(client: (any AgentBoardClient)?, isDisconnected: Bool = false) {
         self.isDisconnected = client == nil && isDisconnected
+        gatewayWork = nil
         guard client !== self.client || isWaiting else { return }
         isWaiting = false; pendingAgentID = nil; scope = nil
         self.client = client
@@ -834,10 +847,19 @@ final class AgentBoardStore {
         agentID = nil
     }
 
+    /// An OpenClaw computer without the optional plugin. A store that never had a board says so too.
+    func configureWithoutBoards(_ work: GatewayWork) {
+        configure(client: nil)
+        state = .unavailable
+        logState = .unavailable
+        gatewayWork = work
+    }
+
     /// The app came back or the features are still being learned: drop the old
     /// connection but keep what's on screen until `connect` brings a new one.
     func waitForConnection() {
         client = nil
+        gatewayWork = nil
         generation &+= 1
         isWaiting = true
         isDisconnected = false
@@ -850,6 +872,7 @@ final class AgentBoardStore {
         guard client !== self.client else { return }
         let sameComputer = scope == self.scope
         let pending = pendingAgentID
+        gatewayWork = nil
         if sameComputer {
             self.client = client
             generation &+= 1

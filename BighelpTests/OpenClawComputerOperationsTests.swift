@@ -397,6 +397,129 @@ struct OpenClawComputerOperationsTests {
         #expect(scripted.calls.filter { $0.method == "sessions.files.set" }.count == 2)
     }
 
+    // MARK: A bot's Files tab
+
+    /// `agents.workspace.list` of a bot's folder, and what `agents.workspace.get` said of a song.
+    static let folderTop = #"{"agentId":"helper","path":"","entries":[{"path":"Reports","name":"Reports","kind":"directory","updatedAtMs":1798525733476},{"path":"empty.txt","name":"empty.txt","kind":"file","size":0,"updatedAtMs":1798525733517},{"path":"notes.md","name":"notes.md","kind":"file","size":8,"updatedAtMs":1798525733428},{"path":"song.mp3","name":"song.mp3","kind":"file","size":200003,"updatedAtMs":1798525733517}],"totalEntries":4,"offset":0}"#
+    static let folderReports = #"{"agentId":"helper","path":"Reports","parentPath":"","entries":[{"path":"Reports/plan.pdf","name":"plan.pdf","kind":"file","size":13,"updatedAtMs":1798525733428}],"totalEntries":1,"offset":0}"#
+    static let folderNotes = ##"{"agentId":"helper","file":{"path":"notes.md","name":"notes.md","size":8,"updatedAtMs":1798525733428,"mimeType":"text/plain","encoding":"utf8","content":"# Notes\n"}}"##
+    static let folderUnsupported = #"{"code":"INVALID_REQUEST","message":"workspace file is not UTF-8 text or a supported image","details":{"type":"workspace_file_unsupported","path":"song.mp3"}}"#
+    static let chatGone = #"{"code":"INVALID_REQUEST","message":"Session \"agent:helper:bighelp:1c420edd-e431-4077-a0a0-244a5cef624f\" was not found."}"#
+
+    /// The Files tab's own model over the adapter, for a bot whose chats are `chats`. No plugin is installed.
+    private func filesTab(chats: String = fileChats) throws -> (OpenClawScriptedGateway, SimpleBotFilesModel, OpenClawBotFiles) {
+        let scripted = try OpenClawScriptedGateway(methods: [
+            "agents.workspace.list", "agents.workspace.get", "sessions.files.download",
+        ])
+        scripted.agents = [.object(["id": .string("main"), "workspace": .string("/home/sample/workspace")]),
+                           .object(["id": .string("helper"), "workspace": .string("/home/sample/workspace-helper")])]
+        scripted.answer = { [unowned scripted] method, params in
+            switch (method, params["path"]?.string) {
+            case ("sessions.list", _): return .object(["hasMore": .boolean(false), "sessions": try OpenClawScriptedGateway.json(chats)])
+            case ("agents.workspace.list", ""): return try OpenClawScriptedGateway.json(Self.folderTop)
+            case ("agents.workspace.list", "Reports"): return try OpenClawScriptedGateway.json(Self.folderReports)
+            case ("agents.workspace.get", "notes.md"): return try OpenClawScriptedGateway.json(Self.folderNotes)
+            case ("agents.workspace.get", _): throw try scripted.refusal(Self.folderUnsupported)
+            case ("sessions.files.download", let path?):
+                let name = String(path.split(separator: "/").last ?? "")
+                return .object(["filename": .string(name), "mimeType": .string("application/octet-stream"),
+                    "url": .string("/api/artifacts/download/0136cc6b-a98f-4944-9a7e-d96a6e349c87/" + name.replacingOccurrences(of: ".", with: "-")),
+                    "expiresAt": .string("2026-12-29T06:34:00.653Z")])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        scripted.gateway.downloadArtifact = { address, limit in
+            #expect(limit == ChatAttachment.maximumAgentBytes)
+            return Data(address.utf8)
+        }
+        scripted.gateway.downloadPart = { address, part, size in
+            #expect(address.hasSuffix("/song-mp3") && size == 200_003)
+            return Data(repeating: 7, count: part.count)
+        }
+        let host = try OpenClawAdaptedHost(scripted)
+        let gateway = try #require(scripted.gateway)
+        let source = SimpleBotHostFiles { .init(owner: host.owner, http: host, gateway: gateway) }
+        return (scripted, SimpleBotFilesModel(agentID: "helper", source: source),
+                OpenClawBotFiles(gateway: gateway, agentID: "helper", owner: host.owner, currentOwner: { host.owner }))
+    }
+
+    @Test func aBotsFilesTabOpensItsFilesThroughTheGateway() async throws {
+        let (scripted, model, _) = try filesTab()
+        await model.refresh()
+        #expect(model.phase == .loaded && model.isAtTop)
+        #expect(model.entries.map(\.name) == ["Reports", "empty.txt", "notes.md", "song.mp3"])
+        let notes = try #require(model.entries.first { $0.name == "notes.md" })
+        await model.open(notes)
+        #expect(model.preview?.fileName == "notes.md" && model.notice == nil)
+        // A song plays from its address. It is never read whole first.
+        let song = try #require(model.entries.first { $0.name == "song.mp3" })
+        await model.open(song)
+        #expect(model.playback != nil)
+        // The line under a sent file opens the tab at that file.
+        await model.reveal(path: "/home/sample/workspace-helper/Reports/plan.pdf")
+        #expect(model.locationTitle == "Reports" && model.preview?.fileName == "plan.pdf")
+        await model.goUp()
+        #expect(model.isAtTop)
+        // Files came through the chat that works in the bot's folder, never the one in a project.
+        let asked = scripted.calls.filter { $0.method == "sessions.files.download" }
+        #expect(asked.map { $0.params["path"] } == [.string("notes.md"), .string("Reports/plan.pdf")])
+        #expect(asked.allSatisfy { $0.params["sessionKey"] == .string(Self.plainKey) && $0.params["agentId"] == .string("helper") })
+    }
+
+    @Test func aSongPlaysInPartsFromOneAddressAndGetsANewOneWhenItRunsOut() async throws {
+        let (scripted, model, folder) = try filesTab()
+        await model.refresh()
+        let song = try #require(model.entries.first { $0.name == "song.mp3" })
+        #expect(try await folder.probeStream(song).acceptsByteRanges)
+        for part in [0..<2, 199_000..<200_003] {
+            let answer = try await folder.readMediaRange(song, range: part)
+            #expect(answer.bytes.count == part.count && answer.totalByteCount == 200_003)
+        }
+        #expect(scripted.calls.filter { $0.method == "sessions.files.download" }.count == 1)
+        var refusals = 1
+        scripted.gateway.downloadPart = { _, part, _ in
+            if refusals > 0 { refusals -= 1; throw DirectHermesError.invalidResponse }
+            return Data(repeating: 7, count: part.count)
+        }
+        #expect(try await folder.readMediaRange(song, range: 0..<4).bytes.count == 4)
+        #expect(scripted.calls.filter { $0.method == "sessions.files.download" }.count == 2)
+        await #expect(throws: DirectHermesManagedFilesError.invalidPath) {
+            try await folder.readMediaRange(song, range: 200_000..<200_004)
+        }
+    }
+
+    @Test func aBotWithNoChatOpensTextAndSaysWhatTheRestNeeds() async throws {
+        let (_, model, _) = try filesTab(chats: "[]")
+        await model.refresh()
+        await model.open(try #require(model.entries.first { $0.name == "notes.md" }))
+        #expect(model.preview?.data == Data("# Notes\n".utf8))
+        await model.reveal(path: "/home/sample/workspace-helper/Reports/plan.pdf")
+        #expect(model.notice == "Start a chat with this bot first. Then plan.pdf opens here.")
+        // A path out of the bot's folder is never sent.
+        await model.reveal(path: "/home/sample/elsewhere/plan.pdf")
+        #expect(model.locationTitle == "Reports" && model.notice != nil)
+    }
+
+    @Test func aFileOpensThroughAnotherChatWhenTheOneItKnewIsGone() async throws {
+        let (scripted, model, _) = try filesTab()
+        let answer = scripted.answer
+        // A chat this connection read earlier, deleted on another device since.
+        let rows = try #require(try OpenClawScriptedGateway.json(Self.fileChats).array)
+        var gone = try #require(rows.first { $0.object?["key"] == .string(Self.plainKey) }?.object)
+        gone["key"] = .string("agent:helper:bighelp:7eda8d26-836c-4a13-a466-9be12aca9eb2")
+        gone["sessionId"] = .string("45c52cbd-e0d1-4729-a269-6ba23162a394")
+        try scripted.gateway.remember(gone, profile: "helper").attached = true
+        scripted.answer = { [unowned scripted] method, params in
+            if method == "sessions.files.download", params["sessionKey"] == gone["key"] { throw try scripted.refusal(Self.chatGone) }
+            return try answer(method, params)
+        }
+        await model.refresh()
+        await model.open(try #require(model.entries.first { $0.name == "notes.md" }))
+        #expect(model.preview?.fileName == "notes.md")
+        let asked = scripted.calls.filter { $0.method == "sessions.files.download" }
+        #expect(asked.map { $0.params["sessionKey"] } == [gone["key"], .string(Self.plainKey)])
+    }
+
     @Test func aPairingWithoutManageIsToldWhyAFileWasNotSaved() async throws {
         let (_, client, owner) = try await files(scopes: Array(Self.admin.dropLast()))
         let refused = await #expect(throws: DirectHermesError.self) {
@@ -738,6 +861,78 @@ struct OpenClawComputerOperationsTests {
         #expect(hermes.targetID == "finance" && hermes.route == .chat)
         #expect(AgentTalkReply.parse(hermes, result: #"{"output":"Rent, on the first.","exit_code":0}"#, lifecycle: .succeeded)?.text == "Rent, on the first.")
         #expect(AgentTalkReply.parse(hermes, result: #"{"output":"","exit_code":1}"#, lifecycle: .succeeded)?.outcome == .failed)
+    }
+
+    /// OpenClaw's guide has a bot send to another bot's chat by its key. The same call as above, as the Gateway
+    /// recorded it with `sessionKey` in place of `agentId`, live and in the chat read again.
+    @Test func aBotAskingAnotherByItsChatsKeyReadsAsAgentTalk() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [])
+        let gateway = try #require(scripted.gateway)
+        _ = try await gateway.workspace.roster()
+        let frames = try #require(try OpenClawScriptedGateway.json(Self.sendFrames).array)
+        let row = try #require(frames.first?.object?["payload"]?.object?["session"]?.object)
+        let session = try gateway.remember(row, profile: "default")
+        session.attached = true
+        func asked(_ arguments: String, by asker: OpenClawSession) throws -> AgentTalkCall? {
+            let given = try OpenClawScriptedGateway.json(arguments)
+            return AgentTalkCall.parse(toolName: "sessions_send", arguments: DirectHermesProjection.jsonText(
+                gateway.addressed(.string("sessions_send"), given, by: asker)))
+        }
+        let call = try #require(try asked(#"{"sessionKey":"agent:helper:main","message":"Reply with exactly PEER_OK."}"#, by: session))
+        #expect(call.targetID == "helper" && call.message == "Reply with exactly PEER_OK." && call.route == .chat)
+        // The live frames carry it to the chat.
+        var frame = try #require(frames.first?.object)
+        var payload = try #require(frame["payload"]?.object), data = try #require(payload["data"]?.object)
+        data["args"] = .object(["sessionKey": .string("agent:helper:main"), "message": .string("Ready?")])
+        payload["data"] = .object(data)
+        frame["payload"] = .object(payload)
+        let start = try #require(try scripted.events(.object(frame)).first { $0.type == "tool.start" })
+        #expect(start.payload["args"]?.object?["agentId"] == .string("helper"))
+        // The bot's own chats, by key or by the name they have for the bot itself, are nobody else.
+        for own in ["agent:main:main", "agent:MAIN:bighelp:7eda8d26-836c-4a13-a466-9be12aca9eb2", "main"] {
+            #expect(try asked(#"{"message":"hello","sessionKey":"\#(own)"}"#, by: session) == nil)
+        }
+        // Another bot asking the Gateway's default one: the app knows that bot as "default".
+        let helper = OpenClawSession(id: "helper-chat", profile: "helper", key: "agent:helper:main", row: [:])
+        #expect(try asked(#"{"message":"hello","sessionKey":"agent:main:main"}"#, by: helper)?.targetID == "default")
+        #expect(try asked(#"{"message":"hello","sessionKey":"agent:helper:notes"}"#, by: helper) == nil)
+        // Every other tool keeps its arguments.
+        let given = JSON.object(["sessionKey": .string("agent:helper:main")])
+        #expect(gateway.addressed(.string("sessions_history"), given, by: session) == given)
+    }
+
+    // MARK: What needs the optional plugin
+
+    /// Hermes' words for these name an update in Settings or a newer Hermes, which OpenClaw has neither of.
+    @Test func whatNeedsTheOptionalPluginSaysSoOnOpenClaw() throws {
+        let owner = try OpenClawAdaptedHost(OpenClawScriptedGateway(methods: [])).owner
+        #expect(owner.isOpenClaw)
+        for feature in OpenClawPlugin.Feature.allCases {
+            let words = OpenClawPlugin.explanation(for: feature)
+            #expect(words.contains("optional Bighelp plugin for OpenClaw") && !words.contains("Hermes") && !words.contains("Update"))
+        }
+        #expect(BigFileUploadFailure.pluginRequired.on(openClaw: true).message == OpenClawPlugin.explanation(for: .bigFiles))
+        #expect(BigFileUploadFailure.pluginRequired.on(openClaw: false).message == BigFileUploads.updatePluginMessage)
+        #expect(BigFileUploadFailure.connection.on(openClaw: true) == .connection)
+        let store = PhotoActionsSettingsStore()
+        #expect(store.pluginNote == "Update the Bighelp plugin on this computer to use Photo actions.")
+        store.isOpenClaw = { true }
+        #expect(store.pluginNote == OpenClawPlugin.explanation(for: .photoActions))
+        #expect(LiveVoiceUnavailable.openClawMessage("openclaw_needs_plugin") == OpenClawPlugin.explanation(for: .geminiLive))
+    }
+
+    /// A Gemini call is the plugin's own. With none on the computer the refusal says which plugin, for the
+    /// readiness check and the call alike.
+    @Test func aGeminiCallWithoutThePluginNamesIt() async throws {
+        let host = try OpenClawAdaptedHost(OpenClawScriptedGateway(methods: []))
+        let owner = host.owner
+        let client = DirectHermesWorkspaceClient(rpc: host, http: host, owner: owner, capabilities: .disconnected,
+                                                 currentOwner: { owner })
+        for operation in [WorkspaceOperation.nativeVoiceGeminiStatus, .nativeVoiceGeminiOffer] {
+            await #expect(throws: WorkspaceClientError.rejected(code: "voice_provider_openclaw_needs_plugin")) {
+                try await client.perform(operation, payload: [:], owner: owner)
+            }
+        }
     }
 
     // MARK: The computer's page

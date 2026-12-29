@@ -818,7 +818,9 @@ final class LiveVoiceModel {
         case .rejected(let code, _)? where code == "profile_not_found":
             return String(localized: "This bot is no longer on your computer.")
         case .rejected(let code?, _)? where code.hasPrefix("voice_provider_"):
-            switch String(code.dropFirst("voice_provider_".count)) {
+            let reason = String(code.dropFirst("voice_provider_".count))
+            if let words = LiveVoiceUnavailable.openClawMessage(reason) { return words }
+            switch reason {
             case "credentials_unavailable":
                 return String(localized: "This bot has no Gemini API key on your computer. Add one as GEMINI_API_KEY, then try again.")
             case "authentication_failed":

@@ -83,6 +83,9 @@ final class BoardDashboardModel {
             await store.connect(client: connection.client, scope: connection.scope)
             today.use(connection.client, scope: connection.scope)
             if store.agentID != agentID || store.state == .idle { await store.load(agentID: agentID) }
+        } else if let work = shell.gatewayWork {
+            store.configureWithoutBoards(work)
+            today.use(work.client, scope: work.scope)
         } else if shell.isWaitingForConnection {
             store.waitForConnection()
             await store.load(agentID: agentID)
@@ -275,7 +278,9 @@ struct BoardDashboardView: View {
 
     var body: some View {
         let store = model.store
-        let piles = AgentBoardItem.Kind.dashboardOrder.map { ($0, model.cards($0)) }
+        // With no boards on this computer (OpenClaw without the plugin) there are no piles to wait for.
+        let kinds: [AgentBoardItem.Kind] = store.needsOpenClawPlugin ? [] : AgentBoardItem.Kind.dashboardOrder
+        let piles = kinds.map { ($0, model.cards($0)) }
         let cardCount = piles.map(\.1.count).reduce(0, +)
         VStack(alignment: .leading, spacing: BighelpTokens.space12) {
             DashboardTodaySection(today: model.today, agentID: model.agentID, agentName: context.agentName)
@@ -297,7 +302,8 @@ struct BoardDashboardView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard")
         .task(id: FollowKey(connection: shellBoardKey(),
-                            client: shellBoard.followableConnection.map { ObjectIdentifier($0.client) },
+                            client: (shellBoard.followableConnection?.client ?? shellBoard.gatewayWork?.client)
+                                .map { ObjectIdentifier($0) },
                             waiting: shellBoard.isWaitingForConnection, disconnected: shellBoard.isDisconnected)) {
             // The shell sets its board up in a root task, which waits while this profile (or the
             // chat it came from) covers the root: bring it to the connection of the moment first.

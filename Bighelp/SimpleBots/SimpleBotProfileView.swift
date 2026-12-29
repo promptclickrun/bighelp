@@ -1050,7 +1050,7 @@ struct SimpleBotProfileView: View {
     private func offers(_ row: InfoRow) -> Bool {
         switch row {
         case .character, .instructions, .photoActions: true
-        case .approvals: context.dashboard != nil
+        case .approvals: context.dashboard.map { !$0.shellBoard.needsOpenClawPlugin } ?? false
         case .coreFiles: context.makeCoreFiles != nil
         case .defaultModel: modelDefaults != nil
         case .defaultVoice: voice != nil

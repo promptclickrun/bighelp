@@ -21,6 +21,12 @@ struct TodayBoardsContext {
     var localBots: [SimpleBotsBot] { bots.filter { $0.fleetAgent == nil || $0.isOnGatewayInUse } }
 
     func bot(_ agentID: String) -> SimpleBotsBot? { localBots.first { $0.profileID == agentID } }
+
+    /// Why no board was read. An OpenClaw computer without the optional plugin is connected and has none.
+    var missingLine: String {
+        shellBoard.needsOpenClawPlugin ? OpenClawPlugin.explanation(for: .boards)
+            : String(localized: "Your computer isn't connected.")
+    }
 }
 
 /// Hands Today what a bot's own board shows, while that board is on screen: its Feed, Ideas or
@@ -126,7 +132,7 @@ struct TodayBoardsPanel: View {
                 if store.isReading || context.shellBoard.followableConnection != nil {
                     TodayBoardsPlaceholder(rows: rowLimit)
                 } else {
-                    Text("Your computer isn't connected.")
+                    Text(context.missingLine)
                         .font(.bighelp(.subheadline))
                         .foregroundStyle(theme.secondaryText)
                         .accessibilityIdentifier("today.boards.offline")
@@ -194,7 +200,7 @@ private struct TodayBoardsReadKey: Equatable {
     @MainActor
     init(context: TodayBoardsContext, isActive: Bool) {
         let connection = context.shellBoard.followableConnection
-        scope = connection?.scope
+        scope = connection?.scope ?? context.shellBoard.gatewayWork?.scope
         client = connection.map { ObjectIdentifier($0.client) }
         bots = context.localBots.map(\.profileID)
         self.isActive = isActive
@@ -205,7 +211,10 @@ private struct TodayBoardsReadKey: Equatable {
 enum TodayBoardsReading {
     /// Reads the boards on the shell's connection; nothing while there is none (what was read stays).
     static func refresh(_ context: TodayBoardsContext, force: Bool = false) async {
-        guard let connection = context.shellBoard.followableConnection else { return }
+        guard let connection = context.shellBoard.followableConnection else {
+            if let work = context.shellBoard.gatewayWork { context.store.showNone(scope: work.scope) }
+            return
+        }
         let bots = context.localBots
         await context.store.refresh(client: connection.client, scope: connection.scope,
                                     botIDs: bots.map(\.profileID),

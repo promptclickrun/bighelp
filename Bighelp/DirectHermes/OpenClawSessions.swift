@@ -566,8 +566,9 @@ extension OpenClawGateway {
         return .object((receipt(session).object ?? [:]).merging(["archived": .boolean(archived)]) { $1 })
     }
 
+    /// "… is missing or expired", "… is missing or unavailable", and "source repository is missing".
     private static func saysCopyIsGone(_ refusal: HermesRefusalMessage) -> Bool {
-        refusal.text?.hasPrefix("Session worktree snapshot is missing") == true
+        refusal.text?.wholeMatch(of: /Session worktree (snapshot|source repository) is missing.*/) != nil
     }
 
     /// Takes a chat that OpenClaw archived by itself out of the archive. The Gateway starts no work in an archived

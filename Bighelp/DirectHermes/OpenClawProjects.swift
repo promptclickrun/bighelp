@@ -241,7 +241,11 @@ extension OpenClawGateway {
             }
             let ids = Set(worktreeSessions.compactMap { $0.row["projectId"]?.string })
             if ids.count == 1, let id = ids.first {
-                let match = try await workspace.projects("projects.get", ["profile": .string(profile), "id": .string(id)])
+                // A project taken off the computer leaves its chats. They belong to none then.
+                var match: JSON = .null
+                do {
+                    match = try await workspace.projects("projects.get", ["profile": .string(profile), "id": .string(id)])
+                } catch WorkspaceClientError.rejected(code: "project_not_found", _) {}
                 if let root = match.object?["project"]?.object?["folders"]?.array?.first?.object?["path"],
                    worktreeSessions.allSatisfy({ $0.row["worktree"]?.object?["repoRoot"] == root }) {
                     result["project"] = match.object?["project"]

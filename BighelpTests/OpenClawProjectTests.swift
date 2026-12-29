@@ -238,6 +238,19 @@ struct OpenClawProjectTests {
         #expect(fixture.writes == ["projects.register", "projects.moveSession"])
     }
 
+    /// A project taken off the computer leaves its chats and their worktrees. The app asks for each chat's
+    /// project as it lists them, and one answer that failed emptied the whole list.
+    @Test func aChatWhoseProjectWasRemovedBelongsToNone() async throws {
+        let fixture = Fixture()
+        fixture.session["workspaceDir"] = .string("/srv/worktrees/pear-tree")
+        fixture.session["worktree"] = .object(["id": .string("tree"), "branch": .string("openclaw/pear-tree"),
+                                               "repoRoot": .string("/srv/fixture")])
+        let gateway = try fixture.gateway()
+        _ = try await gateway.inventory("default")
+        let answer = try await gateway.projectRPC("projects.for_cwd", ["cwd": .string("/srv/worktrees/pear-tree")])
+        #expect(answer.object?["project"] == .null && answer.object?["cwd"] == .string("/srv/worktrees/pear-tree"))
+    }
+
     @Test func carriesOnlyTheReviewedCheckout() async throws {
         let fixture = Fixture()
         let gateway = try fixture.gateway()

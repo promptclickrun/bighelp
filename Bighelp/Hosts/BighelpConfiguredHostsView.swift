@@ -162,15 +162,21 @@ private struct HostRenamePrompt: ViewModifier {
     }
 }
 
-/// An OpenClaw Gateway's version and restart, on the page of the computer in use. The Gateway
+/// An OpenClaw Gateway's version and restart, on the page of the computer in use, and what to change
+/// there when it keeps the optional plugin's tools from the bots. The Gateway
 /// answers on its own connection, and restarts only for a pairing with Manage this Gateway.
 /// Restart Gateway restarts the Gateway process and nothing else on the computer.
 @MainActor
 private struct OpenClawGatewayRows: View {
     let registry: BighelpHostRegistry
     @State private var facts: OpenClawAdministration.GatewayFacts?
+    @State private var toolsNote: String?
     @State private var showsRestart = false
     @State private var note: String?
+
+    private var connection: UUID? {
+        registry.selectedWorkspace.flatMap { $0.isConnected ? $0.connectionGeneration : nil }
+    }
 
     private var service: OpenClawAdministration? {
         registry.selectedWorkspace?.nativeClient?.gatewayAdministration(profile: "default", current: { true })
@@ -178,6 +184,10 @@ private struct OpenClawGatewayRows: View {
 
     var body: some View {
         Group {
+            if let toolsNote {
+                Label(toolsNote, systemImage: "exclamationmark.triangle")
+                    .accessibilityIdentifier("hosts.openclaw.tools")
+            }
             if let facts {
                 LabeledContent("Version", value: facts.version)
                 if let update = facts.updateAvailable {
@@ -192,8 +202,12 @@ private struct OpenClawGatewayRows: View {
                 Text(note).foregroundStyle(.secondary)
             }
         }
-        .task(id: registry.generation) {
+        // Read again on each connection: the Gateway comes back from a restart with other answers.
+        .task(id: [registry.generation, connection]) {
+            guard connection != nil, let host = registry.selectedHost else { return }
             facts = try? await service?.gatewayFacts()
+            let plugin = try? await registry.selectedWorkspace?.openClawPluginContext(for: host, generation: registry.generation)
+            toolsNote = plugin?.openClawToolsNote
         }
         .alert("Restart the OpenClaw Gateway?", isPresented: $showsRestart) {
             Button("Restart", role: .destructive) {

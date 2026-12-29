@@ -130,4 +130,39 @@ struct OpenClawPluginsTests {
         }
         #expect(fixture.writes.count == 1)
     }
+
+    // MARK: The Bighelp plugin's own tools
+
+    /// `native/context` as the plugin answered it on a real Gateway, cut to the features this reads.
+    private func plugin(_ features: [String], unavailable: String = "", openClaw: Bool = true) throws -> DirectHermesNativeContext {
+        let listed = (["native-context-v1", "serving-profile-v1"] + features).map { "\"\($0)\"" }.joined(separator: ",")
+        let body = #"{"schemaVersion":1,"pluginVersion":"3.59.0","runtimeId":"fe24de2ec26c4b229005d52a4738a9a1","servingProfileId":"default","principal":null,"features":["# + listed + "]\(unavailable)}"
+        let owner = WorkspaceOwner(
+            authority: try openClaw ? .direct(endpointIdentity: "https://gateway.example", providerID: "openclaw", userID: "device")
+                : .dashboard(endpointIdentity: "https://host.example"),
+            authenticationGeneration: UUID(), connectionGeneration: UUID())
+        let url = try #require(URL(string: "https://gateway.example/api/plugins/loopdy/native/context"))
+        let answer = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+            "Content-Type": "application/json", "Cache-Control": "no-store",
+            "ETag": "\"sha256:" + String(repeating: "a", count: 64) + "\""]))
+        return try DirectHermesNativeContext(response: .init(http: answer, body: Data(body.utf8)), owner: owner, openClaw: openClaw)
+    }
+
+    @Test func aGatewayThatKeepsThePluginsToolsFromTheBotsSaysWhatToChange() throws {
+        let off = #","unavailable":{"bighelp-openclaw-tools-v1":"tools_not_allowed"}"#
+        #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: off).openClawToolsNote
+            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device. On the computer, "
+            + "add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.")
+        // A reason this build doesn't know names no step that may be the wrong one.
+        let other = #","unavailable":{"bighelp-openclaw-tools-v1":"something_else"}"#
+        #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: other).openClawToolsNote
+            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device.")
+        // On, as the same Gateway answered after the change.
+        #expect(try plugin(["bighelp-openclaw-cards-v1", "bighelp-openclaw-tools-v1"]).openClawToolsNote == nil)
+        // A plugin from before it said so, and one with something else missing: nothing is broken.
+        #expect(try plugin(["bighelp-openclaw-cards-v1"]).openClawToolsNote == nil)
+        #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: #","unavailable":{"native-workflows-v1":"not_posix"}"#)
+            .openClawToolsNote == nil)
+        #expect(try plugin([], unavailable: off, openClaw: false).openClawToolsNote == nil)
+    }
 }

@@ -15,6 +15,11 @@ protocol HostPluginManagementServing: AnyObject {
 
 extension DirectHermesWorkspaceStore: HostPluginManagementServing {
     func openClawPluginFeatures(for host: BighelpConfiguredHost, generation: UUID) async throws -> Set<String> {
+        try await openClawPluginContext(for: host, generation: generation)?.features ?? []
+    }
+
+    /// What the optional plugin on an OpenClaw Gateway says about itself, read now; nil without it.
+    func openClawPluginContext(for host: BighelpConfiguredHost, generation: UUID) async throws -> DirectHermesNativeContext? {
         let connection = try verifiedConnection(for: host, generation: generation)
         guard host.isOpenClaw, connection.saved.isOpenClaw else { throw DirectHermesError.identityChanged }
         let owner = connection.owner
@@ -24,9 +29,9 @@ extension DirectHermesWorkspaceStore: HostPluginManagementServing {
             return owner
         }
         do {
-            return try await plugin.loadContext(force: true).features
+            return try await plugin.loadContext(force: true)
         } catch WorkspaceClientError.unavailable(.pluginRequired) {
-            return []
+            return nil
         }
     }
 }

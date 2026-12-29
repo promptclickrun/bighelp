@@ -59,10 +59,17 @@ extension OpenClawGateway {
         }
         guard let id = keyIndex[key], let session = sessions[id], session.attached,
               payload["sessionId"]?.string.map({ $0 == id }) ?? true else { return [] }
+        // Assistant text is also sent over chat. Consuming both duplicates it.
+        guard name == "chat" || payload["stream"]?.string == "tool" else { return [] }
+        if payload["sessionId"]?.string == id { session.own(run) }
+        guard session.owns(run), session.heldEvents[run] == nil else {
+            try hold(name, payload, run: run, session: session)
+            return []
+        }
+        session.own(run)
         var events: [Wire] = []
         if name == "agent" {
-            // Assistant text is also sent over chat. Consuming both duplicates it.
-            guard payload["stream"]?.string == "tool", let tool = payload["data"]?.object,
+            guard let tool = payload["data"]?.object,
                   let toolID = tool["toolCallId"]?.string, let phase = tool["phase"]?.string else { return [] }
             var p: Object = ["tool_id": .string(toolID)]
             p["name"] = tool["name"]
@@ -106,6 +113,32 @@ extension OpenClawGateway {
             ]))
         }
         return events
+    }
+
+    /// The Gateway's chat and tool events name the routing key, never the conversation, and a reset keeps
+    /// the key. So ask once per new run which conversation the key leads to, and hold the run's events
+    /// until the answer. A run this app started is already known.
+    private func hold(_ name: String, _ payload: Object, run: String, session: OpenClawSession) throws {
+        // As with any gap in the stream, a new connection reads the saved history instead.
+        guard session.heldEvents.values.reduce(0, { $0 + $1.count }) < 512 else {
+            throw DirectHermesError.disconnected(outcomeUnknown: true)
+        }
+        session.heldEvents[run, default: []].append((name, payload))
+        guard session.checkingRuns.insert(run).inserted else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let current = await isCurrent(session)
+            session.checkingRuns.remove(run)
+            // Without an answer the events wait, and the run's next event asks again.
+            guard let current else { return }
+            let held = session.heldEvents.removeValue(forKey: run) ?? []
+            guard current, sessions[session.id] === session, session.attached else { return }
+            session.own(run)
+            for event in held {
+                guard let messages = try? activity(event.name, event.payload) else { return }
+                publish?(messages)
+            }
+        }
     }
 
     func turn(_ session: OpenClawSession, method: String, params: Object) async throws -> JSON {
@@ -196,6 +229,7 @@ extension OpenClawGateway {
               ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
             throw DirectHermesError.invalidResponse
         }
+        if !side { session.own(run) }
         if side {
             if let key = unconfirmedSide, sideTasks[key] != nil { sideTasks[key]?.run = run }
             unconfirmedSide = nil

@@ -93,6 +93,9 @@ struct AgentDraft: Codable, Equatable, Sendable {
     var role: String
     var summary: String
     var instructions: String
+    /// The instructions the editor opened with. A refresh while it stays open mustn't make an older
+    /// edit look current. Nil compares with what the app last read.
+    var originalInstructions: String? = nil
     var avatarFileName: String?
     var avatar: AgentAvatar? = nil
     var removesAvatar = false

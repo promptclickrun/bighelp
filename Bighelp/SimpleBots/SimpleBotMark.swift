@@ -463,7 +463,8 @@ enum SimpleBotMarkSaving {
         let processor = AvatarImageProcessor()
         let prepared = try processor.prepare(data: picture)
         var draft = AgentDraft(name: profile.name, role: profile.role, summary: profile.summary,
-                               instructions: profile.instructions, avatarFileName: profile.avatarFileName,
+                               instructions: profile.instructions, originalInstructions: profile.instructions,
+                               avatarFileName: profile.avatarFileName,
                                avatar: profile.avatar, isDefault: profile.isDefault)
         if let directory = agents.avatarDirectory {
             draft.avatarFileName = try processor.store(prepared, in: directory)

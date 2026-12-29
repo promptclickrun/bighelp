@@ -20,7 +20,7 @@ struct DirectHermesAgentProfileRow: Equatable, Sendable {
 
 struct DirectHermesAgentProfileSnapshot: Equatable, Sendable {
     let row: DirectHermesAgentProfileRow
-    let profile: AgentProfile
+    var profile: AgentProfile
     /// A missing SOUL.md can be created. A file we couldn't read must never be overwritten.
     let instructionsAvailable: Bool
 }
@@ -144,11 +144,14 @@ final class DirectHermesAgentProfileService {
         return try Self.text(content, maximumBytes: 256_000)
     }
 
-    func writeSoul(_ content: String, profileID: String) async throws {
+    func writeSoul(_ content: String, replacing original: String, profileID: String) async throws {
         _ = try Self.text(content, maximumBytes: 256_000)
-        let result = try await request(.profilesSoulSet, [
-            "profile": .string(profileID), "content": .string(content)
-        ], capability: .profilesEdit, profileID: profileID)
+        var payload: [String: BighelpJSONValue] = ["profile": .string(profileID), "content": .string(content)]
+        if (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true {
+            // OpenClaw can refuse the write itself when the file isn't this text anymore. Hermes has no such check.
+            payload["expected_content"] = .string(original)
+        }
+        let result = try await request(.profilesSoulSet, payload, capability: .profilesEdit, profileID: profileID)
         guard result["ok"]?.boolean == true else { throw WorkspaceClientError.rejected(code: nil) }
         let readback = try await request(.profilesSoulGet, ["profile": .string(profileID)],
                                         capability: .profilesRead, profileID: profileID)

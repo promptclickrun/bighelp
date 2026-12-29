@@ -30,6 +30,8 @@ final class OpenClawGateway {
     var questions = Set<String>()
     var keyIndex: [String: String] = [:]
     var admitting = Set<String>()
+    /// Prompts waiting to learn which conversation their key leads to, by kind and ID.
+    private var uncheckedPrompts: [String: UUID] = [:]
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
@@ -102,6 +104,38 @@ final class OpenClawGateway {
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
+        if let id = payload["id"]?.string, name.hasSuffix(".requested") || name.hasSuffix(".resolved") {
+            let request = String(name.prefix(while: { $0 != "." })) + ":" + id
+            uncheckedPrompts[request] = nil
+            if name.hasSuffix(".requested"), let session = uncheckedSession(payload) {
+                let token = UUID()
+                uncheckedPrompts[request] = token
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let current = await isCurrent(session)
+                    // Answered, withdrawn or sent again meanwhile.
+                    guard uncheckedPrompts[request] == token else { return }
+                    uncheckedPrompts[request] = nil
+                    guard current == true else { return }
+                    publish?(prompt(name, payload))
+                }
+                return []
+            }
+        }
+        return prompt(name, payload)
+    }
+
+    /// The conversation a prompt would show in, when only its routing key says so.
+    private func uncheckedSession(_ payload: Object) -> OpenClawSession? {
+        let source = payload["request"]?.object ?? payload
+        guard let key = source["sessionKey"]?.string, sideTasks[key] == nil,
+              let id = keyIndex[key], promptParent(id) != nil, let session = sessions[id],
+              (source["sessionId"] ?? payload["sessionId"])?.string == nil else { return nil }
+        if let run = (source["runId"] ?? payload["runId"])?.string, session.owns(run) { return nil }
+        return session
+    }
+
+    private func prompt(_ name: String, _ payload: Object) -> [Wire] {
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,
                   let id = keyIndex[key], let parent = promptParent(id) else { return [] }

@@ -466,6 +466,12 @@ change in both repos.
 - **Auto TTS** (`ChatReplyReader`): Settings › Voice › Read replies aloud. A chat reads a reply once its
   turn ends, never what it held when it opened, and stops on a new
   message, voice mode or leaving the chat.
+- **Read aloud on OpenClaw** (`OpenClawSpeech.swift`): `tts.speak` answers with the whole clip in one frame on
+  the app's one socket, refuses text over 4,096 characters and gives a provider 30 seconds. So a reply goes a few
+  sentences at a time, and the WAV or MP3 clips are joined into the one clip the app plays. Two limits above the
+  adapter fail without a word. A frame over the socket's limit closes the connection under every chat, so the
+  limit follows hello-ok's `policy.maxPayload`. And `DirectHermesCoreRequestScope.perform` refuses a result over
+  2 MiB: that is lifted for speech on OpenClaw only, so on Hermes a clip past about 1.5 MB of audio stops there.
 - **Browser sign-ins stay signed in:** a Nous Portal sign-in's access token lasts 15 minutes and its refresh
   token rotates. The saved sign-in keeps its refresh token until a renewal succeeds; only a 401 from
   `/auth/native/refresh` ends it (`performRefresh`). Every other failure keeps it for the next try, as Hermes

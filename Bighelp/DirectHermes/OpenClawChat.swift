@@ -106,6 +106,28 @@ extension OpenClawGateway {
         }.joined(separator: "\n")
     }
 
+    /// A failed run as Hermes ends a failed turn: `status: "error"`, the failure's account as the reply
+    /// when the bot said nothing, and the advisory `error_surface` the app's failure card reads. The
+    /// Gateway's failure reasons are Hermes' own names, but for a context that is too long.
+    static func failure(_ payload: Object, said: String) -> Object {
+        let detail = payload["errorDetail"]?.object ?? [:]
+        let account = payload["errorMessage"]?.string.map { String($0.prefix(2_000)) }
+            ?? "OpenClaw could not finish this turn."
+        var code = detail["failoverReason"]?.string ?? payload["errorKind"]?.string
+        if code == "context_length" { code = "context_overflow" }
+        var surface: Object = [
+            "layer": .string(["auth", "auth_permanent"].contains(code) ? "auth" : code == "billing" ? "billing"
+                : detail["provider"] != nil ? "provider" : "gateway"),
+            // The same request fails again for these, so the card offers another way out, not Try again.
+            "retryable": .boolean(!["auth", "auth_permanent", "billing", "model_not_found", "context_overflow",
+                                    "format"].contains(code))
+        ]
+        surface["code"] = code.map(JSON.string)
+        surface["resets_at"] = detail["rateLimitResetAt"]?.number.map { .number($0 / 1000) }
+        return ["status": .string("error"), "error": .string(account), "error_surface": .object(surface),
+                "text": .string(said.isEmpty ? account : said)]
+    }
+
     func activity(_ name: String, _ payload: Object) throws -> [Wire] {
         guard let key = payload["sessionKey"]?.string, let run = payload["runId"]?.string else { return [] }
         if key.contains(":subagent:") {
@@ -185,8 +207,7 @@ extension OpenClawGateway {
                 result = ["text": .string(answer.text), "response_previewed": .boolean(true)]
             }
             if state == "error" {
-                result["status"] = .string("failed")
-                result["error"] = .string("OpenClaw could not finish this turn.")
+                result.merge(Self.failure(payload, said: text)) { _, failed in failed }
             } else if state == "aborted" { result["status"] = .string("interrupted") }
             events.append(session.event("message.complete", result))
             session.row["hasActiveRun"] = .boolean(!session.runs.isEmpty)
@@ -338,7 +359,11 @@ extension OpenClawGateway {
                       seq > 0, ids.insert(seq).inserted, message["truncated"]?.boolean != true else {
                     throw DirectHermesError.invalidResponse
                 }
-                var row: Object = ["id": .integer(seq), "role": .string(role == "toolResult" ? "tool" : role),
+                // The Gateway saves a failed reply's account as a row of its own kind. Live, it is the
+                // turn's reply, as on Hermes; read again, it stays one.
+                let account = role == "custom" && message["customType"] == .string("run-failed-before-reply")
+                    && message["display"] == .boolean(true) && !includeEntryIDs
+                var row: Object = ["id": .integer(seq), "role": .string(role == "toolResult" ? "tool" : account ? "assistant" : role),
                     "session_id": .string(session.id), "content": .string(Self.text(message["content"]))]
                 if role == "assistant", !includeEntryIDs {
                     row["content"] = .string(artifactText(Self.text(message["content"]), message: message,

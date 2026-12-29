@@ -304,45 +304,57 @@ struct OpenClawSteeringTests {
 }
 
 /// What a real OpenClaw 2026.12.22 Gateway answered and broadcast while Bighelp's requests ran against a
-/// scripted model (`Fixtures/OpenClawSteering`: one JSON line per request, answer and frame, in the order of
-/// the socket; other chats' frames are left out, and the machine's own path is replaced). The fake Gateway
-/// only plays those lines back, so a Gateway request the recording doesn't have next fails the test.
+/// scripted model (`Fixtures/OpenClawSteering` and `Fixtures/OpenClawStop`: one JSON line per request, answer
+/// and frame, in the order of the socket; other chats' frames are left out, and the machine's own path is
+/// replaced). The fake Gateway only plays those lines back, so a Gateway request the recording doesn't have
+/// next fails the test.
 @MainActor
-private final class OpenClawRecording {
+final class OpenClawRecording {
     typealias JSON = BighelpJSONValue
     typealias Object = [String: JSON]
 
     private let lines: [Object]
     private var cursor = 0
     private let sessionID: String
-    let gateway: OpenClawGateway
+    private let key: String
+    private(set) var gateway: OpenClawGateway
     /// The chat as the app's own reducer builds it from the adapter's events.
     private(set) var projection: DirectHermesProjection
     /// The adapter's answer to each of the app's requests.
     private(set) var answers: [String] = []
+    /// What the adapter threw for a request it refused.
+    private(set) var errors: [any Error] = []
+    /// The adapter's whole answer to each request it took.
+    private(set) var results: [Object] = []
     private(set) var events: [String] = []
+    /// Each `message.complete` the adapter sent, as the app got it.
+    private(set) var completions: [Object] = []
     private(set) var turnsStarted = 0
     private(set) var turnsEnded = 0
     /// Each change of the chat's working state, as the app saw it.
     private(set) var working: [Bool] = []
 
-    init(_ name: String) throws {
+    init(_ name: String, folder: String = "OpenClawSteering") throws {
         let url = URL(filePath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent()
-            .appending(path: "Fixtures/OpenClawSteering/\(name).jsonl")
+            .appending(path: "Fixtures/\(folder)/\(name).jsonl")
         let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map {
             try JSONDecoder().decode(Object.self, from: Data($0.utf8))
         }
-        let first = try #require(lines.first { $0["call"] == .string("chat.send") }?["params"]?.object)
-        let key = try #require(first["sessionKey"]?.string)
-        sessionID = try #require(first["sessionId"]?.string)
+        let chat = try #require(lines.first { $0["session"] != nil }?["session"]?.object
+            ?? lines.first { $0["call"] == .string("chat.send") }?["params"]?.object)
+        key = try #require((chat["key"] ?? chat["sessionKey"])?.string)
+        sessionID = try #require(chat["sessionId"]?.string)
         self.lines = lines
         projection = DirectHermesProjection(conversationID: "chat", profile: "default", storedID: sessionID, epoch: "")
-        var answer: (@MainActor (String, Object) async throws -> JSON)?
-        gateway = OpenClawGateway(scope: "recording") { method, params in
-            guard let answer else { throw DirectHermesError.notConnected }
-            return try await answer(method, params)
+        gateway = OpenClawGateway(scope: "recording") { _, _ in throw DirectHermesError.notConnected }
+        try connect().attached = true
+    }
+
+    /// A socket of its own adapter, with the chat in its list as `sessions.list` gives it.
+    private func connect() throws -> OpenClawSession {
+        gateway = OpenClawGateway(scope: "recording") { [unowned self] method, params in
+            try self.answer(method, params)
         }
-        answer = { [unowned self] method, params in try self.answer(method, params) }
         let methods = ["agents.list", "sessions.list", "chat.history", "chat.send", "chat.abort",
                        "sessions.describe", "sessions.steerTarget", "sessions.steerActive"]
         let scopes = ["operator.read", "operator.write", "operator.approvals", "operator.questions"]
@@ -352,7 +364,7 @@ private final class OpenClawRecording {
                 "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
                 "features": .object(["methods": .array(methods.map(JSON.string))])])]))
         gateway.publish = { [unowned self] in self.take($0) }
-        try gateway.remember(["sessionId": .string(sessionID), "key": .string(key)], profile: "default").attached = true
+        return try gateway.remember(["sessionId": .string(sessionID), "key": .string(key)], profile: "default")
     }
 
     /// Plays the whole recording: the app's requests go to the adapter, the frames arrive in between.
@@ -362,15 +374,35 @@ private final class OpenClawRecording {
             cursor += 1
             if let frame = line["frame"]?.object {
                 deliver(frame)
+            } else if line["socket"] != nil {
+                // The app was closed and opens the chat again: a new adapter, and nothing kept but the
+                // counts. What the chat held before comes back from saved history, not from here.
+                do { _ = try connect() } catch { Issue.record("No new socket: \(error)") }
+                projection = DirectHermesProjection(conversationID: "chat", profile: "default", storedID: sessionID, epoch: "")
+                events = []
+                working = []
+                turnsStarted = 0
+                turnsEnded = 0
             } else if let step = line["step"]?.string {
                 var params: Object = ["session_id": .string(sessionID)]
                 params["text"] = line["text"]
                 params["submission_id"] = line["nonce"]
+                // The app sends a command without an ID of its own; the recorded one keeps the playback exact.
+                if step == "slash.exec" { params["command"] = params.removeValue(forKey: "text") }
                 if step == "prompt.submit" { params["queued"] = .boolean(true) }
+                params.merge(line["params"]?.object ?? [:]) { _, new in new }
                 do {
-                    answers.append(try await gateway.rpc(step, params).object?["status"]?.string ?? "no status")
+                    let answer = try await gateway.rpc(step, params).object ?? [:]
+                    answers.append(answer["status"]?.string ?? answer["output"]?.string ?? "no status")
+                    results.append(answer)
+                    // The app's client opens a running chat's turn from this snapshot.
+                    if step == "session.activate" {
+                        projection.seedSnapshot(answer, epoch: gateway.connectID)
+                        if working.last != projection.running { working.append(projection.running) }
+                    }
                 } catch {
                     answers.append("\(error)")
+                    errors.append(error)
                 }
             } else if let method = line["call"]?.string {
                 Issue.record("The adapter never asked the Gateway for \(method) (line \(cursor))")
@@ -420,10 +452,19 @@ private final class OpenClawRecording {
         for message in messages {
             guard case .event(let event) = message else { continue }
             if event.type == "message.start" { turnsStarted += 1 }
+            if event.type == "message.complete" { completions.append(event.payload) }
             if projection.accept(event).terminal { turnsEnded += 1 }
             if event.type != "message.delta" || events.last != event.type { events.append(event.type) }
         }
         if !messages.isEmpty, working.last != projection.running { working.append(projection.running) }
+    }
+
+    /// The recorded frames, whole.
+    var frames: [Object] { lines.compactMap { $0["frame"]?.object } }
+
+    /// The run the Gateway gave each recorded send, in order.
+    var runs: [String] {
+        lines.compactMap { $0["answer"] == .string("chat.send") ? $0["result"]?.object?["runId"]?.string : nil }
     }
 
     /// The bot's messages in the chat, in order, each with how it stands.

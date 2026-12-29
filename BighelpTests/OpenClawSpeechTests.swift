@@ -378,6 +378,41 @@ struct OpenClawSpeechTests {
         }
     }
 
+    @Test func aWholeReplyIsNotAskedForWhenItsClipCouldNotFit() async throws {
+        // A real local voice wrote 5,400 bytes of 48 kHz WAV for each character. The whole reply then
+        // came as one frame larger than the Gateway says it sends, and closed the app's connection.
+        var asked = [Int]()
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return self.directory }
+            let text = try #require(params["text"]?.string)
+            asked.append(text.utf16.count)
+            let clip = asked.count == 2 ? self.mp3(frames: 4, fill: 2) : self.wav(text.utf16.count * 5_400, fill: 1)
+            return .object(["audioBase64": .string(clip.base64EncodedString()),
+                            "provider": .string(asked.count == 2 ? "microsoft" : "openai")])
+        }
+        let text = String(repeating: sentence, count: 2_400 / sentence.count)
+        await #expect(throws: WorkspaceClientError.rejected(code: "speech_incomplete")) {
+            try await workspace.speech(speakRequest(text))
+        }
+        #expect(asked.count == 2)
+        #expect(asked.allSatisfy { $0 <= 600 })
+    }
+
+    @Test func largeAudioThatCannotBeJoinedIsReadAsFarAsOneClipHolds() async throws {
+        var asked = [Int]()
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return self.directory }
+            let text = try #require(params["text"]?.string)
+            asked.append(text.utf16.count)
+            let clip = Data("fLaC".utf8) + Data(repeating: 3, count: text.utf16.count * 2_700)
+            return .object(["audioBase64": .string(clip.base64EncodedString()), "provider": .string("openai")])
+        }
+        let answer = try await workspace.speech(speakRequest(String(repeating: sentence, count: 150)))
+        #expect(answer.object?["ok"] == .boolean(true))
+        #expect(asked.count == 2)
+        #expect(asked.last.map { (2_000...3_106).contains($0) } == true)
+    }
+
     @Test func piecesEndAtSentencesAndNeverPassTheLimit() {
         let pieces = OpenClawWorkspace.speechPieces(String(repeating: sentence, count: 40))
         #expect(pieces.allSatisfy { $0.utf16.count <= 600 })

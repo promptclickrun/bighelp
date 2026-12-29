@@ -75,8 +75,11 @@ extension OpenClawWorkspace {
                 // provider when the chosen one fails, and that one can write another
                 // kind. One request then carries as much as the Gateway takes. A
                 // reply that was begun is read whole that way or not at all: nobody
-                // could tell a part of it from the whole.
-                texts = Self.speechPieces(text, limit: 4_096)
+                // could tell a part of it from the whole. No more is asked for than one
+                // clip holds at the larger pace heard so far, with a tenth to spare: a
+                // frame over the Gateway's limit costs the app its connection.
+                let pace = max(1, bytes.count / texts[index].utf16.count, joined.map { $0.sound.count / spoken } ?? 0)
+                texts = Self.speechPieces(text, limit: max(1, min(4_096, room / 10 * 9 / pace)))
                 guard index == 0 || texts.count == 1 else { throw WorkspaceClientError.rejected(code: "speech_incomplete") }
                 texts = [texts[0]]
                 (joined, spoken, index) = (nil, 0, 0)

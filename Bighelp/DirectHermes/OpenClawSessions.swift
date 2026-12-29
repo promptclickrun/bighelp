@@ -195,11 +195,11 @@ extension OpenClawGateway {
         }
         let reply: JSON
         do {
-            reply = try await call("sessions.create", request)
+            reply = try await untilStarted("sessions.create", request)
         } catch DirectHermesError.rpcRejected(code: -32000, _) where side && request["forkFrom"] == nil {
             // The chat began to work after the app last heard of it. Nothing was made.
             request["forkFrom"] = .string("last-completed")
-            reply = try await call("sessions.create", request)
+            reply = try await untilStarted("sessions.create", request)
         }
         guard let created = reply.object,
               created["ok"]?.boolean == true, created["key"]?.string == key,

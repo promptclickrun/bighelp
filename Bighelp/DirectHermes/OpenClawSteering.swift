@@ -138,16 +138,19 @@ extension OpenClawGateway {
         }
     }
 
-    /// A restarted Gateway takes no message in its first seconds (two or three, as seen) and says to ask
-    /// again. It has not taken this one, so asking again is no second send. Messages typed while the
-    /// computer was away go out the moment it is back, which is then.
-    private func deliver(_ request: Object) async throws -> JSON {
+    /// Messages typed while the computer was away go out the moment it is back, while it still starts.
+    private func deliver(_ request: Object) async throws -> JSON { try await untilStarted("chat.send", request) }
+
+    /// A restarted Gateway takes no message and makes no chat in its first seconds (two or three, as seen)
+    /// and says to ask again. It has not taken this one, so asking again under the same idempotency key is
+    /// no second one.
+    func untilStarted(_ method: String, _ request: Object) async throws -> JSON {
         for _ in 0..<20 {
-            do { return try await call("chat.send", request) } catch DirectHermesError.rpcRejected(code: 4009, _) {
+            do { return try await call(method, request) } catch DirectHermesError.rpcRejected(code: 4009, _) {
                 try await Task.sleep(for: startupWait)
             }
         }
-        return try await call("chat.send", request)
+        return try await call(method, request)
     }
 
     func forget(_ run: String, in session: OpenClawSession, interrupted: Bool = false) {

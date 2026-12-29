@@ -598,6 +598,16 @@ struct SessionStartRuntime: Equatable, Sendable {
     var model: String?
     var reasoningEffort: String?
     var fast: Bool?
+    /// OpenClaw only: the chat gets a new worktree of the project in the folder it was asked to start in.
+    var worktree: SessionStartWorktree?
+}
+
+/// A worktree an OpenClaw computer makes together with its chat, on the branch `openclaw/<name>`. Hermes
+/// is asked for the worktree first, then for a chat in its folder.
+struct SessionStartWorktree: Equatable, Sendable {
+    let name: String
+    /// The branch it starts from; nil is the repository's default.
+    var base: String?
 }
 
 /// A chat someone archived on the computer, for Archived Chats. Restoring it brings it back to the lists.

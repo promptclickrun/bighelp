@@ -2667,6 +2667,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             // folder first, and the chat would come back outside its project.
             payload["cwd_explicit"] = .boolean(true)
         }
+        if let worktree = choice.worktree {
+            var fields: [String: BighelpJSONValue] = ["name": .string(worktree.name)]
+            fields["base"] = worktree.base.map(BighelpJSONValue.string)
+            payload["openclaw_worktree"] = .object(fields)
+        }
         // Keep the canonical fallback based on the original request. The
         // legacy compatibility probe below deliberately removes
         // `cwd_explicit`, but Hermes v1 consumes that flag when resolving the
@@ -2728,9 +2733,17 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             anchorID: stored, record: record, durability: .draft, cwd: state.requestedCWD, canonicalRegistryID: nil
         )
         let binding = try attachedBinding(response, original: original, profile: profile, receiptEpoch: receipt.epoch)
-        if let requested = state.requestedCWD,
-           binding.cwd.map({ DirectHermesSessionValidation.sameFolder($0, requested) }) != true {
-            throw DirectHermesSessionError.workspaceNotConfirmed
+        if let requested = state.requestedCWD {
+            let isThere = binding.cwd.map { DirectHermesSessionValidation.sameFolder($0, requested) } == true
+            // OpenClaw starts a chat in a worktree of the project when asked to, and always for a project
+            // it cloned itself. It names the project's folder then.
+            let isInItsWorktree = !isThere && binding.cwd != nil
+                && response["info"]?.object?["openclaw_project_root"]?.string.map {
+                    DirectHermesSessionValidation.sameFolder($0, requested)
+                } == true
+            guard choice.worktree == nil ? isThere || isInItsWorktree : isInItsWorktree else {
+                throw DirectHermesSessionError.workspaceNotConfirmed
+            }
         }
         return binding
     }

@@ -80,6 +80,8 @@ final class OpenClawSession {
         info["model"] = row["model"]
         info["provider"] = row["modelProvider"]
         info["cwd"] = summary["cwd"]
+        // A chat with a worktree of its own works outside the project's folder that was asked for.
+        info["openclaw_project_root"] = row["worktree"]?.object?["repoRoot"]
         let level = row["thinkingLevel"]?.string ?? row["thinkingDefault"]?.string ?? ""
         info["reasoning_effort"] = .string(level == "off" ? "none" : level)
         var result: Object = [
@@ -176,7 +178,9 @@ extension OpenClawGateway {
         }
         var request: Object = ["key": .string(key), "agentId": .string(agent), "idempotencyKey": .string(intent)]
         request["displayName"] = params["title"]
-        request["cwd"] = params["cwd"]
+        if let folder = params["cwd"]?.string {
+            request.merge(try await place(in: folder, worktree: params["openclaw_worktree"], agent: agent)) { _, new in new }
+        }
         request["fastMode"] = params["fast"]
         if let level = (params["reasoning_effort"] ?? params["reasoning"])?.string {
             request["thinkingLevel"] = .string(level == "none" ? "off" : level)
@@ -200,6 +204,11 @@ extension OpenClawGateway {
             // The chat began to work after the app last heard of it. Nothing was made.
             request["forkFrom"] = .string("last-completed")
             reply = try await untilStarted("sessions.create", request)
+        } catch DirectHermesError.rpcRejected(code: 4030, _) where request["cwd"] != nil {
+            // The Gateway takes any folder only from an admin pairing. Nothing was made.
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "This folder is not in a project, so a chat in it needs this computer added with Manage this Gateway on",
+                openClaw: true))
         }
         guard let created = reply.object,
               created["ok"]?.boolean == true, created["key"]?.string == key,
@@ -211,6 +220,27 @@ extension OpenClawGateway {
         let session = try remember(row, profile: profile)
         session.attached = !side
         return session.snapshot(omitted: false)
+    }
+
+    /// Where a new chat works. An ordinary pairing names a folder only by its project: `cwd` outside the
+    /// bots' own workspaces needs an admin one. A worktree is made with its chat, in one step and for
+    /// either pairing: made before, it belongs to nobody and only an admin can start a chat in it.
+    private func place(in folder: String, worktree: JSON?, agent: String) async throws -> Object {
+        guard worktree != nil || !scopes.contains("operator.admin") else { return ["cwd": .string(folder)] }
+        // A folder that is no project may still be in a bot's workspace, and a list that can't be read
+        // says nothing about it: the Gateway decides.
+        let project = methods.contains("projects.list") ? (try? await projectRecords(agent))?.first {
+            $0["repoRoot"]?.string?.utf8.elementsEqual(folder.utf8) == true
+        } : nil
+        var place: Object = [:]
+        if let id = project?["id"] { place["projectId"] = id } else { place["cwd"] = .string(folder) }
+        guard let worktree else { return place }
+        guard let choice = worktree.object, let name = choice["name"]?.string,
+              name.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil else { throw WorkspaceClientError.invalidRequest }
+        place["worktree"] = .boolean(true)
+        place["worktreeName"] = .string(name)
+        place["worktreeBaseRef"] = choice["base"]
+        return place
     }
 
     /// Filter before applying Bighelp's offsets. Never include another bot's

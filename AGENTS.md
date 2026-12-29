@@ -829,6 +829,11 @@ Code mode.
   `StockGitManaging` prepare/execute) or switches the local branch, then `session.create` starts the session in
   exactly that folder with a title (`createSession(agentID:folder:title:)`, no fallback folder), then the first
   message goes out the way Shortcuts sends (`submitWithoutWaiting`). Nothing opens, so sends can go back to back.
+- An OpenClaw computer makes a new worktree and its chat in one request (`startInItsWorktree`,
+  `SessionStartRuntime.worktree`): a worktree made first belongs to nobody, and an ordinary pairing can't start a
+  chat in it. OpenClaw names the branch `openclaw/<name>` and picks the folder, so the launch's destination holds the
+  project's folder until the session answers. An ordinary pairing names a folder by its project, never by path
+  (`OpenClawGateway.place`). What needs management (YOLO, another folder) is refused before anything is made.
 - Git may act in a project's linked worktrees only when the main folder's latest snapshot lists them
   (`DirectHermesStockGitClient.isProjectWorktree`). No other path is ever a target.
 - Hermes puts worktrees in `<repo>/.worktrees/`, which the main checkout sees as an untracked folder (git names

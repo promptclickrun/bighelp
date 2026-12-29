@@ -113,9 +113,20 @@ struct CodeSessionRecord: Codable, Identifiable, Equatable, Sendable {
 /// The exact host folder and branch one launch owns. It is saved before git is changed, so a retry
 /// can validate and resume that destination instead of creating another one with a similar name.
 struct CodeLaunchDestination: Codable, Equatable, Sendable {
+    /// On an OpenClaw computer a new worktree's folder is the project's until the session is there: OpenClaw
+    /// picks the worktree's own.
     let folder: String
     let branch: String?
     let placement: CodePlacement
+
+    /// Whether a session that works in `folder` is the one this launch asked for.
+    func holds(_ folder: String?) -> Bool {
+        guard let folder else { return false }
+        if placement == .newWorktree, let branch, branch.hasPrefix(CodeBranchName.openClawPrefix) {
+            return folder.hasSuffix("/" + branch.dropFirst(CodeBranchName.openClawPrefix.count))
+        }
+        return folder == self.folder
+    }
 }
 
 /// A send that hasn't become a session yet, or whose create/send outcome is still recoverable.

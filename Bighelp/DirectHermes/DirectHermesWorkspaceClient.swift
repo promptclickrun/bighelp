@@ -464,6 +464,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                            allowed: ["profile", "source", "close_on_disconnect", "cwd", "cwd_explicit",
                                      "omit_messages", "title", "hidden", "follow_profile_config",
                                      "model", "provider", "reasoning_effort", "fast", "idempotency_key",
+                                     // OpenClaw only, never sent to Hermes: a worktree made with its chat.
+                                     "openclaw_worktree",
                                      // Hermes v1 canonical create contract. These are
                                      // only sent after an older host rejects the
                                      // legacy names above as invalid_params.

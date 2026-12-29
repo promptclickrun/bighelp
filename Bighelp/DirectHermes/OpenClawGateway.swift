@@ -43,6 +43,8 @@ final class OpenClawGateway {
     var announcedCheckInterval: Duration = .seconds(5)
     /// How long a send waits before it asks a starting Gateway again, as the Gateway's refusal says to.
     var startupWait: Duration = .milliseconds(500)
+    /// How long before a repository's branches are asked for again while the Gateway still looks for them.
+    var branchesWait: Duration = .milliseconds(250)
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
@@ -310,9 +312,9 @@ final class OpenClawGateway {
         throw DirectHermesError.rpcRejected(code: -32601)
     }
 
-    var canSend: Bool {
-        methods.contains("chat.send") && !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
-    }
+    var canSend: Bool { methods.contains("chat.send") && canWrite }
+    /// Management covers what write access allows.
+    var canWrite: Bool { !scopes.isDisjoint(with: ["operator.write", "operator.admin"]) }
 
     var manifest: DirectHermesCapabilityManifest {
         let admin = scopes.contains("operator.admin")

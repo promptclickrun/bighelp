@@ -21,6 +21,8 @@ struct SpacesComputer: Sendable {
     let bots: [SpacesBot]
     /// The computer in use, where chats (and their draft cards) are.
     let isCurrent: Bool
+    /// An OpenClaw computer. Bighelp's plugin for it has no spaces, so there is nothing to update there.
+    var isOpenClaw = false
 }
 
 /// Where Spaces find the person's computers. Set up by the app (`BighelpApp`); empty until then.

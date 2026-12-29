@@ -224,7 +224,7 @@ extension RootShellView {
         // no spaces, the note above says to update it, and the box would only lead to a dead end.
         let computer = SpacesHost.current()
         let lacksSpaces = computer.map { computer in
-            TodaySpacesModel.shared.statuses.contains { $0.scope == computer.scope && $0.phase == .needsPluginUpdate }
+            computer.isOpenClaw || TodaySpacesModel.shared.statuses.contains { $0.scope == computer.scope && $0.phase == .needsPluginUpdate }
         } ?? false
         if !isEditingToday, !lacksSpaces {
             context.belowGrid = AnyView(TodayCreateBox(

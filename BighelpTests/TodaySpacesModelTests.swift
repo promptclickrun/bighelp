@@ -43,6 +43,23 @@ struct TodaySpacesModelTests {
         ])
     }
 
+    /// Bighelp's plugin for OpenClaw has no spaces, so there is no update to ask for. A Hermes computer's old
+    /// plugin still gets the note.
+    @Test func onlyAHermesComputerIsAskedToUpdateForSpaces() async {
+        let folder = Kit.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = TodaySpacesModel(computers: {
+            [true, false].map { openClaw in
+                SpacesComputer(hostKey: openClaw ? "gateway" : "mac", scope: openClaw ? "gateway" : "mac",
+                               name: openClaw ? "Gateway" : "Mac", api: SpacesAPI(client: NoSpacesClient()), bots: Kit.bots,
+                               isCurrent: openClaw, isOpenClaw: openClaw)
+            }
+        }, current: { nil }, cacheFolder: folder, clock: { Kit.now })
+        await model.refresh()
+        #expect(model.statuses.map(\.phase) == [.needsPluginUpdate, .needsPluginUpdate])
+        #expect(model.statuses.filter(\.needsPluginUpdate).map(\.name) == ["Mac"])
+    }
+
     @Test func oneComputerShowsNoComputerNames() async {
         let folder = Kit.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -342,5 +359,14 @@ final class SpacesTestFlag {
 
     init(_ value: Bool) {
         self.value = value
+    }
+}
+
+/// A computer whose plugin context lists no spaces.
+@MainActor
+private final class NoSpacesClient: SpacesClient {
+    func perform(_ operation: SpacesOperation,
+                 payload: [String: BighelpJSONValue]) async throws -> [String: BighelpJSONValue] {
+        throw SpacesError.needsPluginUpdate
     }
 }

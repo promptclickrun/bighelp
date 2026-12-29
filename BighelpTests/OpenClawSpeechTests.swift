@@ -141,4 +141,247 @@ struct OpenClawSpeechTests {
             }
         }
     }
+
+    // MARK: Reading a long reply aloud. Answers recorded from OpenClaw 2026.12.22 with a local voice at 24 kHz.
+
+    /// The error the adapter's call throws for a refusal, through the adapter's own codec.
+    private func refusal(_ error: String) throws -> DirectHermesError {
+        let gateway = try gateway()
+        let frame = try JSONDecoder().decode(JSON.self, from: Data(
+            #"{"type":"res","id":"request","ok":false,"error":\#(error)}"#.utf8))
+        guard case .failure(_, let code, _, let message)? = try gateway.receive(frame).first else {
+            throw DirectHermesError.invalidResponse
+        }
+        return .rpcRejected(code: code, message: message)
+    }
+
+    private func gateway(policy: JSON? = nil, methods: [String] = [],
+                         call: @escaping OpenClawWorkspace.Call = { _, _ in throw DirectHermesError.invalidResponse })
+    throws -> OpenClawGateway {
+        let gateway = OpenClawGateway(scope: UUID().uuidString, call: call)
+        let advertised = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+                          "tts.speak", "talk.speak", "tts.status", "tts.providers", "talk.catalog", "talk.config",
+                          "talk.client.create", "talk.client.close", "talk.session.create",
+                          "talk.session.appendAudio", "talk.session.close"] + methods
+        var hello: [String: JSON] = ["type": .string("hello-ok"), "protocol": .integer(4),
+            "auth": .object(["role": .string("operator"),
+                             "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+            "features": .object(["methods": .array(advertised.map(JSON.string))])]
+        hello["policy"] = policy
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID),
+                                         "ok": .boolean(true), "payload": .object(hello)]))
+        return gateway
+    }
+
+    private func decoded(_ text: String) throws -> JSON {
+        try JSONDecoder().decode(JSON.self, from: Data(text.utf8))
+    }
+
+    /// A 24 kHz mono 16-bit WAV with `bytes` of samples, as the local voice writes it.
+    private func wav(_ bytes: Int, fill: UInt8 = 0) -> Data {
+        func le(_ value: Int, _ count: Int) -> [UInt8] { (0..<count).map { UInt8(value >> (8 * $0) & 0xff) } }
+        var data = Data("RIFF".utf8) + le(36 + bytes, 4) + Data("WAVEfmt ".utf8)
+        data += le(16, 4) + le(1, 2) + le(1, 2) + le(24_000, 4) + le(48_000, 4) + le(2, 2) + le(16, 2)
+        return data + Data("data".utf8) + le(bytes, 4) + Data(repeating: fill, count: bytes)
+    }
+
+    private func samples(_ clip: JSON) throws -> Data {
+        let url = try #require(clip.object?["data_url"]?.string)
+        let data = try #require(Data(base64Encoded: String(url.dropFirst("data:audio/wav;base64,".count))))
+        #expect(data.prefix(4) == Data("RIFF".utf8) && data.dropFirst(8).prefix(4) == Data("WAVE".utf8))
+        let size = data.dropFirst(40).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+        #expect(data.count == 44 + size)
+        #expect(data.dropFirst(4).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) } == 36 + size)
+        return data.dropFirst(44)
+    }
+
+    /// The local voice measured 2,862 bytes of WAV for each character (600 characters came as a
+    /// 2,289,575-byte frame, 1,200 as 4,566,375), and tts.speak refuses text over 4,096.
+    private func voice(bytesPerCharacter: Int = 2_862, heard: @escaping @MainActor (String, Int) -> Void)
+    -> OpenClawWorkspace.Call {
+        { method, params in
+            if method == "agents.list" { return self.directory }
+            #expect(method == "tts.speak")
+            let text = try #require(params["text"]?.string)
+            if text.utf16.count > 4_096 {
+                throw try self.refusal(#"{"code":"INVALID_REQUEST","message":"tts.speak text too long (\#(text.utf16.count) chars, max 4096)"}"#)
+            }
+            let clip = self.wav(text.utf16.count * bytesPerCharacter, fill: UInt8(text.utf16.count % 251))
+            let encoded = clip.base64EncodedString()
+            heard(text, clip.count - 44)
+            // The answer is one frame on the app's one socket, which takes 4 MiB.
+            #expect(encoded.utf8.count + 191 <= DirectHermesWire.maximumMessageBytes)
+            return .object(["audioBase64": .string(encoded), "provider": .string("tts-local-cli"),
+                            "outputFormat": .string("wav"), "mimeType": .string("audio/wav"),
+                            "fileExtension": .string(".wav")])
+        }
+    }
+
+    private func speakRequest(_ text: String) -> DirectHermesHTTPRequest {
+        var request = request("default", text)
+        request.maximumResponseBytes = DirectHermesHTTP.maximumVoiceSpeechResponseBytes
+        return request
+    }
+
+    private let sentence = "This is a sentence that is spoken aloud. "
+
+    @Test func aReplyTooBigForOneFrameIsSpokenInPieces() async throws {
+        var heard = [(text: String, bytes: Int)]()
+        let workspace = OpenClawWorkspace(call: voice { heard.append(($0, $1)) })
+        let text = String(repeating: sentence, count: 30).trimmingCharacters(in: .whitespaces)
+        #expect(text.count == 1_229)
+        let clip = try await workspace.speech(speakRequest(text))
+        #expect(heard.count > 1)
+        #expect(heard.map(\.text).joined(separator: " ") == text)
+        #expect(clip.object?["mime_type"] == .string("audio/wav"))
+        #expect(clip.object?["provider"] == .string("tts-local-cli"))
+        #expect(try samples(clip).count == heard.map(\.bytes).reduce(0, +))
+    }
+
+    @Test func aReplyLongerThanTheGatewayTakesIsSpokenWhole() async throws {
+        var heard = [(text: String, bytes: Int)]()
+        let workspace = OpenClawWorkspace(call: voice(bytesPerCharacter: 100) { heard.append(($0, $1)) })
+        let text = String(repeating: sentence, count: 150).trimmingCharacters(in: .whitespaces)
+        #expect(text.count > 6_000)
+        let audio = try samples(try await workspace.speech(speakRequest(text)))
+        #expect(heard.map(\.text).joined(separator: " ") == text)
+        #expect(audio.count == heard.map(\.bytes).reduce(0, +))
+        // Each piece's samples are there once and in order.
+        var offset = audio.startIndex
+        for piece in heard {
+            #expect(audio[offset] == UInt8(piece.text.utf16.count % 251))
+            offset += piece.bytes
+        }
+    }
+
+    @Test func aReplyStopsWhereOneClipIsFull() async throws {
+        var heard = [(text: String, bytes: Int)]()
+        let workspace = OpenClawWorkspace(call: voice { heard.append(($0, $1)) })
+        // About 11 MB of WAV at this voice's pace; the app plays one clip of at most 8 MiB.
+        let text = String(repeating: sentence, count: 95)
+        let audio = try samples(try await workspace.speech(speakRequest(text)))
+        #expect(audio.count <= BighelpLinkVoiceAudioChunk.maximumAudioBytes - 44)
+        #expect(audio.count > BighelpLinkVoiceAudioChunk.maximumAudioBytes / 2)
+        // Nothing is made that can't be played: a synthesis request can be billable.
+        #expect(heard.map(\.bytes).reduce(0, +) == audio.count)
+        #expect(heard.count < OpenClawWorkspace.speechPieces(text).count)
+    }
+
+    /// An MP3 as the local voice writes it (MPEG-2 Layer III, 24 kHz mono): an ID3v2 tag, an
+    /// Info frame that gives this one clip's length, then 144-byte frames at 48 kbit/s.
+    private func mp3(frames: Int, fill: UInt8) -> Data {
+        var data = Data("ID3".utf8) + [4, 0, 0, 0, 0, 0, 35] + Data(repeating: 0, count: 35)
+        var info = Data([0xff, 0xf3, 0x84, 0xc0]) + Data(repeating: 0, count: 9) + Data("Info".utf8)
+        info += Data(repeating: 0, count: 192 - info.count)
+        data += info
+        for _ in 0..<frames { data += Data([0xff, 0xf3, 0x64, 0xc0]) + Data(repeating: fill, count: 140) }
+        return data
+    }
+
+    @Test func mp3ClipsJoinWithoutEachClipsTagAndLengthFrame() async throws {
+        var asked = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            asked += 1
+            let clip = mp3(frames: asked * 10, fill: UInt8(asked))
+            return .object(["audioBase64": .string(clip.base64EncodedString()), "provider": .string("tts-local-cli"),
+                            "outputFormat": .string("mp3"), "mimeType": .string("audio/mpeg"),
+                            "fileExtension": .string(".mp3")])
+        }
+        let text = String(repeating: sentence, count: 30)
+        let clip = try await workspace.speech(speakRequest(text))
+        #expect(asked == 3)
+        #expect(clip.object?["mime_type"] == .string("audio/mpeg"))
+        let url = try #require(clip.object?["data_url"]?.string)
+        let audio = try #require(Data(base64Encoded: String(url.dropFirst("data:audio/mpeg;base64,".count))))
+        #expect(audio.count == 60 * 144)
+        #expect(audio.range(of: Data("ID3".utf8)) == nil)
+        #expect(audio.range(of: Data("Info".utf8)) == nil)
+        // Frame after frame, each clip's in turn.
+        for (frame, fill) in [(0, 1), (9, 1), (10, 2), (29, 2), (30, 3), (59, 3)] {
+            let start = audio.startIndex + frame * 144
+            #expect(audio[start..<(start + 5)] == Data([0xff, 0xf3, 0x64, 0xc0, UInt8(fill)]))
+        }
+    }
+
+    @Test func audioThatCannotBeJoinedComesInOneRequestAsBefore() async throws {
+        var asked = [Int]()
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            let text = try #require(params["text"]?.string)
+            asked.append(text.utf16.count)
+            let clip = Data("fLaC".utf8) + Data(repeating: UInt8(asked.count), count: 64)
+            return .object(["audioBase64": .string(clip.base64EncodedString()), "provider": .string("openai"),
+                            "outputFormat": .string("flac"), "mimeType": .string("audio/flac")])
+        }
+        let text = String(repeating: sentence, count: 150)
+        let clip = try await workspace.speech(speakRequest(text))
+        // The first piece showed the kind of audio; the Gateway takes 4,096 characters in one request.
+        #expect(asked.count == 2)
+        #expect(asked.first.map { $0 <= 600 } == true)
+        #expect(asked.last.map { (4_001...4_096).contains($0) } == true)
+        let expected = Data("fLaC".utf8) + Data(repeating: 2, count: 64)
+        #expect(clip.object?["data_url"] == .string("data:audio/flac;base64," + expected.base64EncodedString()))
+    }
+
+    @Test func piecesEndAtSentencesAndNeverPassTheLimit() {
+        let pieces = OpenClawWorkspace.speechPieces(String(repeating: sentence, count: 40))
+        #expect(pieces.allSatisfy { $0.utf16.count <= 600 })
+        #expect(pieces.allSatisfy { $0.hasSuffix("aloud.") })
+        #expect(pieces.joined(separator: " ") == String(repeating: sentence, count: 40).trimmingCharacters(in: .whitespaces))
+        // No sentence end and no space: cut where the limit falls, never inside a character.
+        let unbroken = String(repeating: "wörd🙂", count: 300)
+        let cut = OpenClawWorkspace.speechPieces(unbroken)
+        #expect(cut.joined() == unbroken)
+        #expect(cut.allSatisfy { $0.utf16.count <= 600 })
+        #expect(OpenClawWorkspace.speechPieces("Short reply.") == ["Short reply."])
+    }
+
+    @Test func theSocketTakesFramesAsLargeAsTheGatewaySaysItSends() throws {
+        // hello-ok of a real Gateway: policy.maxPayload 26214400. A spoken clip comes whole in one frame.
+        let policy = try decoded(#"{"maxPayload":26214400,"maxBufferedBytes":52428800,"tickIntervalMs":30000}"#)
+        #expect(try gateway(policy: policy).maximumFrameBytes == 26_214_400)
+        #expect(try gateway().maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
+        let huge = try decoded(#"{"maxPayload":4000000000}"#)
+        #expect(try gateway(policy: huge).maximumFrameBytes == 32 * 1_024 * 1_024)
+        let small = try decoded(#"{"maxPayload":1024}"#)
+        #expect(try gateway(policy: small).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
+    }
+
+    /// Stands for a Hermes computer under the voice clients' request scope.
+    private final class HermesWorkspace: WorkspaceOperationPerforming {
+        let owner: WorkspaceOwner?
+        let capabilities: WorkspaceCapabilities
+        var clip: [String: BighelpJSONValue] = [:]
+
+        init(owner: WorkspaceOwner) {
+            self.owner = owner
+            capabilities = .init(owner: owner)
+        }
+
+        func perform(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue],
+                     owner: WorkspaceOwner) async throws -> [String: BighelpJSONValue] { clip }
+    }
+
+    @Test func aJoinedClipPassesTheVoiceClientsScopeOnOpenClawAndHermesIsAsItWas() async throws {
+        // What the app's voice clients may take from one request. A 598-character reply from a
+        // local voice measured 2,162,664 characters of data URL on a real Gateway.
+        #expect(DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: false) == 2_097_152)
+        #expect(DirectHermesCoreRequestScope.resultLimit(.workspaceConfigGet, openClaw: true) == 2_097_152)
+        let speech = DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: true)
+        // 8 MiB of audio as base64, with every character a "/" the encoder writes as two.
+        let fullClip = (BighelpLinkVoiceAudioChunk.maximumAudioBytes + 2) / 3 * 4
+        #expect(speech >= fullClip + fullClip / 64 + 256)
+        #expect(speech <= 12 * 1_024 * 1_024)
+
+        let owner = WorkspaceOwner(authority: try WorkspaceAuthority.fixture(id: "speech-scope"),
+                                   authenticationGeneration: UUID(), connectionGeneration: UUID())
+        let hermes = HermesWorkspace(owner: owner)
+        let scope = DirectHermesCoreRequestScope(workspace: hermes, owner: owner, currentOwner: { owner })
+        let request: [String: BighelpJSONValue] = ["profile": .string("default"), "text": .string("Hi")]
+        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_000_000))]
+        #expect(try await scope.perform(.voiceSpeak, request)["ok"] == .boolean(true))
+        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
+        await #expect(throws: WorkspaceClientError.capacityExceeded) { try await scope.perform(.voiceSpeak, request) }
+    }
 }

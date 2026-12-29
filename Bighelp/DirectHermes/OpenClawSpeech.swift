@@ -22,31 +22,197 @@ extension OpenClawWorkspace {
         let overrides = try choices.value.fields()
         let useTalk = !overrides.isEmpty || !supportsTTS
         guard !useTalk || supportsTalkSpeech else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
-        try Task.checkCancellation()
-        var payload = overrides
-        payload["text"] = .string(text)
-        // A synthesis request can be billable. Do not repeat it on another
-        // provider after an error or discard a bot's voice selection.
-        let result = try await call(useTalk ? "talk.speak" : "tts.speak", payload)
-        try Task.checkCancellation()
-        guard try await agentID(profile) == agent else { throw WorkspaceClientError.ownerChanged }
 
-        // The Gateway socket has its own smaller message limit, even when
-        // Bighelp grants the buffered speech endpoint a larger HTTP allowance.
-        let limit = min(request.maximumResponseBytes, DirectHermesWire.maximumMessageBytes)
-        guard let clip = result.object, let provider = clip["provider"]?.string,
-              provider.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", options: .regularExpression) != nil,
-              let encoded = clip["audioBase64"]?.string, encoded.utf8.count <= limit,
-              let bytes = Data(base64Encoded: encoded), let mime = Self.speechMIME(bytes) else {
-            throw WorkspaceClientError.invalidResponse
+        // A clip comes whole in one Gateway frame, the Gateway refuses text over
+        // tts.maxTextLength (4,096) and gives a provider 30 seconds. So a reply
+        // goes a few sentences at a time, and the clips are put end to end.
+        var texts = Self.speechPieces(text)
+        // The app plays one clip of at most 8 MiB. A reply longer than that
+        // is read as far as one clip holds.
+        let room = min(BighelpLinkVoiceAudioChunk.maximumAudioBytes, request.maximumResponseBytes / 4 * 3)
+        var provider = ""
+        var joined: SpeechParts?
+        var spoken = 0
+        var index = 0
+        while index < texts.count {
+            try Task.checkCancellation()
+            // At this voice's pace so far the next piece would not fit: don't have it made.
+            if let joined, joined.size + joined.sound.count / spoken * texts[index].utf16.count > room { break }
+            var payload = useTalk ? overrides : [:]
+            payload["text"] = .string(texts[index])
+            // A synthesis request can be billable. Do not repeat it on another
+            // provider after an error or discard a bot's voice selection.
+            let result = try await call(useTalk ? "talk.speak" : "tts.speak", payload)
+            try Task.checkCancellation()
+            guard try await agentID(profile) == agent else { throw WorkspaceClientError.ownerChanged }
+            guard let clip = result.object, let name = clip["provider"]?.string,
+                  name.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", options: .regularExpression) != nil,
+                  let encoded = clip["audioBase64"]?.string, encoded.utf8.count <= request.maximumResponseBytes,
+                  let bytes = Data(base64Encoded: encoded), let mime = Self.speechMIME(bytes) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            if let reported = clip["mimeType"] {
+                guard let type = reported.string?.lowercased(),
+                      (["audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/wave": "audio/wav"][type] ?? type) == mime
+                else { throw WorkspaceClientError.invalidResponse }
+            }
+            if texts.count == 1 {
+                return .object(["ok": .boolean(true), "provider": .string(name), "mime_type": .string(mime),
+                                "data_url": .string("data:\(mime);base64," + encoded)])
+            }
+            guard let parts = SpeechParts(bytes, mime: mime) else {
+                // This kind of audio can't be put end to end (FLAC, M4A, Ogg).
+                // One request then carries as much as the Gateway takes.
+                guard index == 0 else { throw WorkspaceClientError.invalidResponse }
+                texts = [Self.speechPieces(text, limit: 4_096)[0]]
+                continue
+            }
+            if var whole = joined {
+                guard name == provider, whole.append(parts, limit: room) else { break }
+                joined = whole
+            } else {
+                guard parts.size <= room else { throw WorkspaceClientError.invalidResponse }
+                provider = name
+                joined = parts
+            }
+            spoken += texts[index].utf16.count
+            index += 1
         }
-        if let reported = clip["mimeType"] {
-            guard let type = reported.string?.lowercased(),
-                  (["audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/wave": "audio/wav"][type] ?? type) == mime
-            else { throw WorkspaceClientError.invalidResponse }
+        guard let joined else { throw WorkspaceClientError.invalidResponse }
+        return .object(["ok": .boolean(true), "provider": .string(provider), "mime_type": .string(joined.mime),
+                        "data_url": .string("data:\(joined.mime);base64," + joined.file.base64EncodedString())])
+    }
+
+    /// Pieces of at most `limit` UTF-16 units (what the Gateway counts), cut
+    /// after a sentence that ends in the second half, else between words.
+    static func speechPieces(_ text: String, limit: Int = 600) -> [String] {
+        var pieces: [String] = []
+        var rest = text[...]
+        while true {
+            rest = rest.drop(while: \.isWhitespace)
+            guard rest.utf16.count > limit else { break }
+            var units = 0
+            var index = rest.startIndex
+            var sentence: Substring.Index?
+            var word: Substring.Index?
+            while index < rest.endIndex {
+                let character = rest[index]
+                guard units + character.utf16.count <= limit else { break }
+                units += character.utf16.count
+                let next = rest.index(after: index)
+                if character.isWhitespace { word = index }
+                let ends = character.isNewline
+                    || (".!?。！？".contains(character) && (next == rest.endIndex || rest[next].isWhitespace))
+                if ends, units * 2 >= limit { sentence = next }
+                index = next
+            }
+            var cut = sentence ?? word ?? index
+            if cut == rest.startIndex { cut = rest.index(after: cut) }
+            pieces.append(rest[..<cut].trimmingCharacters(in: .whitespacesAndNewlines))
+            rest = rest[cut...]
         }
-        return .object(["ok": .boolean(true), "provider": .string(provider), "mime_type": .string(mime),
-                        "data_url": .string("data:\(mime);base64," + encoded)])
+        pieces.append(rest.trimmingCharacters(in: .whitespacesAndNewlines))
+        return pieces.filter { !$0.isEmpty }
+    }
+
+    /// A clip taken apart, so clips of one kind can be put end to end: a WAV's
+    /// samples under one header, an MP3's frames without each clip's tags.
+    struct SpeechParts {
+        let mime: String
+        /// What two clips must share: a WAV's fmt chunk, an MP3's stream settings.
+        let format: [UInt8]
+        var sound: Data
+
+        init?(_ clip: Data, mime: String) {
+            let bytes = [UInt8](clip)
+            guard let (format, sound) = mime == "audio/wav" ? Self.wav(bytes) : mime == "audio/mpeg" ? Self.mp3(bytes) : nil,
+                  !sound.isEmpty else { return nil }
+            self.mime = mime
+            self.format = format
+            self.sound = Data(bytes[sound])
+        }
+
+        /// How large `file` is, without making it.
+        var size: Int { mime == "audio/wav" ? 28 + format.count + format.count % 2 + sound.count : sound.count }
+
+        var file: Data {
+            guard mime == "audio/wav" else { return sound }
+            func size(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(value >> (8 * $0) & 0xff) } }
+            let padding = format.count % 2
+            var data = Data("RIFF".utf8) + size(20 + format.count + padding + sound.count) + Data("WAVEfmt ".utf8)
+            data += size(format.count) + format + [UInt8](repeating: 0, count: padding)
+            return data + Data("data".utf8) + size(sound.count) + sound
+        }
+
+        /// False when the next clip is another kind of audio, or no longer fits.
+        mutating func append(_ next: SpeechParts, limit: Int) -> Bool {
+            guard next.mime == mime, next.format == format, size + next.sound.count <= limit else { return false }
+            sound.append(next.sound)
+            return true
+        }
+
+        /// A WAV's fmt chunk and where its samples are.
+        static func wav(_ bytes: [UInt8]) -> ([UInt8], Range<Int>)? {
+            var offset = 12
+            var format: [UInt8]?
+            while offset + 8 <= bytes.count {
+                let declared = (0..<4).reduce(0) { $0 | Int(bytes[offset + 4 + $1]) << (8 * $1) }
+                let start = offset + 8
+                if bytes[offset..<(offset + 4)].elementsEqual("data".utf8) {
+                    // Plain samples only: PCM, float, A-law, µ-law, or the extensible form of those.
+                    guard let format, [1, 3, 6, 7, 0xfffe].contains(Int(format[0]) | Int(format[1]) << 8) else { return nil }
+                    // A WAV written as a stream leaves its length open; the samples then run to the end.
+                    var length = declared == 0 || start + declared > bytes.count ? bytes.count - start : declared
+                    let block = max(1, Int(format[12]) | Int(format[13]) << 8)
+                    length -= length % block
+                    return (format, start..<start + length)
+                }
+                guard start + declared <= bytes.count else { return nil }
+                if bytes[offset..<(offset + 4)].elementsEqual("fmt ".utf8) {
+                    guard declared >= 16 else { return nil }
+                    format = Array(bytes[start..<start + declared])
+                }
+                offset = start + declared + declared % 2
+            }
+            return nil
+        }
+
+        private static func mp3(_ bytes: [UInt8]) -> ([UInt8], Range<Int>)? {
+            var start = 0
+            var end = bytes.count
+            // An ID3v2 tag leads the file (its length is four 7-bit bytes), an ID3v1 tag ends it.
+            if bytes.count > 10, bytes[0..<3].elementsEqual("ID3".utf8) {
+                start = 10 + bytes[6..<10].reduce(0) { $0 << 7 | Int($1 & 0x7f) } + (bytes[5] & 0x10 == 0 ? 0 : 10)
+            }
+            if end - start > 128, bytes[(end - 128)..<(end - 125)].elementsEqual("TAG".utf8) { end -= 128 }
+            guard let first = frame(bytes, at: start, end: end) else { return nil }
+            // The first frame of a file can be an index (Xing, Info) that gives the
+            // length of that one clip. A player that trusts it stops there. The
+            // tag follows the frame's side information: 9, 17 or 32 bytes.
+            let header = bytes[start..<(start + first.length)]
+            if header.count >= 40, [Array("Xing".utf8), Array("Info".utf8)].contains(where: { tag in
+                [13, 21, 36].contains { header.dropFirst($0).starts(with: tag) }
+            }) {
+                start += first.length
+                guard let next = frame(bytes, at: start, end: end), next.format == first.format else { return nil }
+            }
+            return (first.format, start..<end)
+        }
+
+        /// One MPEG audio Layer III frame: its length, and the settings every frame of a stream shares.
+        private static func frame(_ bytes: [UInt8], at offset: Int, end: Int) -> (length: Int, format: [UInt8])? {
+            guard offset + 4 <= end, bytes[offset] == 0xff, bytes[offset + 1] & 0xe0 == 0xe0 else { return nil }
+            let version = Int(bytes[offset + 1] >> 3 & 3), layer = Int(bytes[offset + 1] >> 1 & 3)
+            let rate = Int(bytes[offset + 2] >> 2 & 3), bits = Int(bytes[offset + 2] >> 4)
+            guard version != 1, layer == 1, rate != 3, (1...14).contains(bits) else { return nil }
+            let one = version == 3
+            let kilobits = one ? [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+                : [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+            let hertz = [44_100, 48_000, 32_000][rate] / (one ? 1 : version == 2 ? 2 : 4)
+            let length = (one ? 144 : 72) * kilobits[bits - 1] * 1_000 / hertz + Int(bytes[offset + 2] >> 1 & 1)
+            guard offset + length <= end else { return nil }
+            return (length, [bytes[offset + 1] & 0xfe, bytes[offset + 2] & 0x0c, bytes[offset + 3] & 0xc0])
+        }
     }
 
     /// The MIME field is optional. Accept known container signatures only.

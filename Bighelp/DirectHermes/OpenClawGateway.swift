@@ -19,6 +19,8 @@ final class OpenClawGateway {
     var downloadArtifact: ((String, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
+    /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
+    private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
@@ -58,6 +60,11 @@ final class OpenClawGateway {
                       let grants = auth["scopes"]?.array else { throw DirectHermesError.invalidResponse }
                 methods = Set(advertised.compactMap(\.string))
                 scopes = Set(grants.compactMap(\.string))
+                // A clip read aloud comes whole in one frame, larger than Hermes ever
+                // sends one. A frame the socket refuses ends the whole connection.
+                if let largest = hello?["policy"]?.object?["maxPayload"]?.integer {
+                    maximumFrameBytes = min(max(largest, DirectHermesWire.maximumMessageBytes), 32 * 1_024 * 1_024)
+                }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),

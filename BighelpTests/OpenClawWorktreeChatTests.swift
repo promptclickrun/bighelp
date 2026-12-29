@@ -123,7 +123,10 @@ struct OpenClawWorktreeChatTests {
     /// Removed in the moment between, or for a run another device started: the run's own failure.
     @Test(arguments: [false, true]) func aRunThatLostItsWorktreeEndsInBighelpsWords(manages: Bool) async throws {
         let scripted = try gateway("ready", manages: manages)
-        let events = try scripted.events(Self.failed)
+        #expect(try scripted.events(Self.failed).isEmpty)
+        for _ in 0..<200 where scripted.published.isEmpty { await Task.yield() }
+        #expect(scripted.methods == ["sessions.describe"])
+        let events = scripted.published.compactMap { if case .event(let event) = $0 { event } else { nil } }
         let end = try #require(events.first { $0.type == "message.complete" }?.payload)
         #expect(end["status"] == .string("error"))
         let words = (manages ? Self.removed + "Send the message again, and Bighelp brings the worktree back first" : Self.whoCan) + "."

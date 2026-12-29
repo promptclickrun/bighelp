@@ -127,6 +127,10 @@ struct OpenClawRecordedPromptTests {
             gateway.publish = { [unowned self] in published += $0 }
             let session = try gateway.remember(row, profile: "default")
             session.attached = true
+            // This active run is identified by the session in the recorded lifecycle event.
+            let active = try OpenClawRecordedPromptTests.payload(OpenClawRecordedPromptTests.waitsElsewhere)
+            #expect(active["sessionId"] == .string(session.id))
+            session.own(try #require(active["runId"]?.string))
             replies["sessions.describe"] = [.ok(.object(["session": .object(row)]))]
             replies["exec.approval.list"] = [.ok(.array([]))]
             replies["plugin.approval.list"] = [.ok(.array([]))]
@@ -136,8 +140,19 @@ struct OpenClawRecordedPromptTests {
         var row: Object = ["key": .string(OpenClawRecordedPromptTests.key),
                            "sessionId": .string(OpenClawRecordedPromptTests.sessionID), "agentId": .string("main")]
 
-        func request(_ recorded: String) throws -> DirectHermesServerRequest {
-            let messages = try gateway.receive(try OpenClawRecordedPromptTests.event(recorded))
+        func request(_ recorded: String) async throws -> DirectHermesServerRequest {
+            try await request(frame: OpenClawRecordedPromptTests.event(recorded))
+        }
+
+        func request(frame: JSON) async throws -> DirectHermesServerRequest {
+            let start = published.count
+            var messages = try gateway.receive(frame)
+            if messages.isEmpty {
+                // A key-only prompt is published once its physical session is confirmed.
+                for _ in 0..<200 where published.count == start { await Task.yield() }
+                messages = Array(published.dropFirst(start))
+                published.removeSubrange(start...)
+            }
             guard messages.count == 1, case .request(let request) = messages[0] else {
                 throw DirectHermesError.invalidResponse
             }
@@ -155,10 +170,10 @@ struct OpenClawRecordedPromptTests {
     @Test func aLateAnswerTheGatewayRefusesKeepsTheConnection() async throws {
         for refusal in [Self.alreadyResolved, Self.unknownApproval] {
             let recorded = try Recorded()
-            let approval = try recorded.request(Self.execRequested)
+            let approval = try await recorded.request(Self.execRequested)
             recorded.replies["exec.approval.resolve"] = [.refused(refusal)]
             #expect(await recorded.gateway.answer(approval, response: Self.once))
-            #expect(recorded.methods.prefix(2) == ["sessions.describe", "exec.approval.resolve"])
+            #expect(recorded.methods.prefix(3) == ["sessions.describe", "sessions.describe", "exec.approval.resolve"])
             #expect(recorded.requests.isEmpty)
             #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
         }
@@ -166,7 +181,7 @@ struct OpenClawRecordedPromptTests {
 
     @Test func anAnswerTheGatewayTurnsDownShowsTheQuestionAgain() async throws {
         let recorded = try Recorded()
-        let asked = try recorded.request(Self.twoQuestions)
+        let asked = try await recorded.request(Self.twoQuestions)
         recorded.replies["question.resolve"] = [.refused(Self.answerNotTaken), .ok(.object(["status": .string("answered")]))]
         recorded.replies["question.list"] = [.ok(.object(["questions": .array([.object(try Self.payload(Self.twoQuestions))])]))]
         let answers: Object = ["days": .string(#"["Mon","Wed"]"#), "size": .string("Large")]
@@ -185,7 +200,7 @@ struct OpenClawRecordedPromptTests {
 
     @Test func anAnswerTheRequestNeverOfferedBringsTheCardBack() async throws {
         let recorded = try Recorded()
-        let approval = try recorded.request(Self.execRequested)
+        let approval = try await recorded.request(Self.execRequested)
         #expect(approval.params["choices"] == .array([.string("once"), .string("deny")]))
         recorded.replies["exec.approval.list"] = [.ok(.array([.object(try Self.payload(Self.execRequested))]))]
         let always = DirectHermesServerResponse.result(.object(["choice": .string("always"), "all": .boolean(false)]))
@@ -197,19 +212,19 @@ struct OpenClawRecordedPromptTests {
 
     @Test func anAnswerWithNoReplyStillNeedsANewConnection() async throws {
         let recorded = try Recorded()
-        let approval = try recorded.request(Self.execRequested)
+        let approval = try await recorded.request(Self.execRequested)
         recorded.replies["exec.approval.resolve"] = [.lost]
         #expect(await recorded.gateway.answer(approval, response: Self.once) == false)
     }
 
     @Test func anAnswerForAChatThatWasReplacedGoesNowhere() async throws {
         let recorded = try Recorded()
-        let approval = try recorded.request(Self.execRequested)
+        let approval = try await recorded.request(Self.execRequested)
         var replaced = recorded.row
         replaced["sessionId"] = .string("5a1e8b75-3895-43b4-8a31-675e426b7144")
         recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(replaced)]))]
         #expect(await recorded.gateway.answer(approval, response: Self.once))
-        #expect(recorded.methods == ["sessions.describe"])
+        #expect(recorded.methods == ["sessions.describe", "sessions.describe"])
         #expect(recorded.requests.isEmpty)
     }
 
@@ -236,7 +251,7 @@ struct OpenClawRecordedPromptTests {
         _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
         var requested = try #require(try Self.event(Self.execRequested).object)
         requested["payload"] = .object(listed)
-        #expect(try asked.gateway.receive(.object(requested)).count == 1)
+        _ = try await asked.request(frame: .object(requested))
         _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
         for _ in 0..<100 { await Task.yield() }
         #expect(asked.published.isEmpty)
@@ -282,9 +297,7 @@ struct OpenClawRecordedPromptTests {
         listed["id"] = .string("8c6d44ae-178d-42ab-8446-86665d457082")
         var requested = try #require(try Self.event(Self.execRequested).object)
         requested["payload"] = .object(listed)
-        guard case .request(let request) = try #require(try asked.gateway.receive(.object(requested)).first) else {
-            throw DirectHermesError.invalidResponse
-        }
+        let request = try await asked.request(frame: .object(requested))
         asked.replies["exec.approval.resolve"] = [.ok(.object(["ok": .boolean(true)]))]
         #expect(await asked.gateway.answer(request, response: .result(.object(["choice": .string("once"), "all": .boolean(false)]))))
         _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
@@ -315,12 +328,12 @@ struct OpenClawRecordedPromptTests {
     @Test func everyKindOfRealRequestBecomesACardAndSettlesOnce() async throws {
         let recorded = try Recorded()
         // An exec approval: this Gateway offers once and deny, and marks always unavailable.
-        let exec = try recorded.request(Self.execRequested)
+        let exec = try await recorded.request(Self.execRequested)
         let execCard = try await card(exec)
         #expect(execCard.approval?.command == "touch ops-allow-once.txt")
         #expect(execCard.approval?.choices == [.once, .deny])
         // A plugin's approval, with always offered.
-        let plugin = try recorded.request(Self.pluginRequested)
+        let plugin = try await recorded.request(Self.pluginRequested)
         #expect(plugin.params["command"] == .string("List the chats"))
         #expect(plugin.params["choices"] == .array([.string("once"), .string("always"), .string("deny")]))
         recorded.replies["plugin.approval.resolve"] = [.ok(.object(["ok": .boolean(true)]))]
@@ -335,7 +348,7 @@ struct OpenClawRecordedPromptTests {
         #expect(try DirectHermesWire.cancellation(in: stopped).id == exec.id)
 
         // A manual step: two answers, no typing.
-        let step = try recorded.request(Self.manualStep)
+        let step = try await recorded.request(Self.manualStep)
         let stepQuestion = try #require(try await card(step).clarification?.questions.first)
         #expect(stepQuestion.choices == ["Ready to recheck", "Stop this task"] && !stepQuestion.allowsCustomResponse)
         #expect(stepQuestion.gatewayInput?["url"] == .string("https://example.com/login"))
@@ -344,7 +357,7 @@ struct OpenClawRecordedPromptTests {
         #expect(recorded.calls.last?.params["answers"]?.object?["answers"]?.object?["required_action"] == .array([.string("Ready to recheck")]))
 
         // Two questions at once, and the time running out on them.
-        let batch = try recorded.request(Self.twoQuestions)
+        let batch = try await recorded.request(Self.twoQuestions)
         let questions = try #require(try await card(batch).clarification?.questions)
         #expect(questions.map(\.choices) == [["Mon", "Tue", "Wed"], ["Small", "Large"]])
         #expect(questions.map(\.isMultiSelect) == [true, false] && questions.allSatisfy(\.allowsCustomResponse))
@@ -355,9 +368,9 @@ struct OpenClawRecordedPromptTests {
         #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
     }
 
-    @Test func aPluginApprovalNobodyAnsweredLeavesWithItsTimeLimit() throws {
+    @Test func aPluginApprovalNobodyAnsweredLeavesWithItsTimeLimit() async throws {
         let recorded = try Recorded()
-        let plugin = try recorded.request(Self.pluginRequested)
+        let plugin = try await recorded.request(Self.pluginRequested)
         guard case .event(let gone) = try #require(try recorded.gateway.receive(try Self.event(Self.pluginRanOut)).first) else {
             throw DirectHermesError.invalidResponse
         }
@@ -368,7 +381,7 @@ struct OpenClawRecordedPromptTests {
         for skip in [DirectHermesServerResponse.result(.object(["answer": .string("Skip")])), .result(.object([:]))] {
             let recorded = try Recorded()
             #expect(recorded.gateway.prompts.secureTransport == false)
-            let asked = try recorded.request(Self.secretQuestion)
+            let asked = try await recorded.request(Self.secretQuestion)
             let question = try #require(try await card(asked).clarification?.questions.first)
             #expect(question.question.contains("OPS_SAMPLE_KEY") && question.question.contains("sample probe"))
             #expect(question.question.contains("api.example.com"))
@@ -383,7 +396,7 @@ struct OpenClawRecordedPromptTests {
         }
         // Whatever the card sends back, a secret never leaves over a plain connection.
         let recorded = try Recorded()
-        let asked = try recorded.request(Self.secretQuestion)
+        let asked = try await recorded.request(Self.secretQuestion)
         recorded.replies["question.resolve"] = [.ok(.object(["status": .string("cancelled")]))]
         #expect(await recorded.gateway.answer(asked, response: .result(.object(["answer": .string("sample-value-123")]))))
         #expect(!String(describing: recorded.calls).contains("sample-value-123"))
@@ -393,7 +406,7 @@ struct OpenClawRecordedPromptTests {
     @Test func aSecretAskedOverAPrivateConnectionIsAnsweredInItsOwnField() async throws {
         let recorded = try Recorded()
         recorded.gateway.prompts.secureTransport = true
-        let asked = try recorded.request(Self.secretQuestion)
+        let asked = try await recorded.request(Self.secretQuestion)
         let question = try #require(try await card(asked).clarification?.questions.first)
         #expect(question.gatewayInput?["isSecret"] == .boolean(true) && question.choices.isEmpty)
         recorded.replies["question.resolve"] = [.ok(try Self.json(#"{"status":"answered","answers":{"answers":{"secret_value":["stored"]}}}"#))]

@@ -192,6 +192,7 @@ extension OpenClawGateway {
             return []
         }
         if name == "agent" {
+            noteApprovalElsewhere(payload)
             // Assistant text is also sent over chat. Consuming both duplicates it.
             session.hear(run, payload)
             guard payload["stream"]?.string == "tool", let tool = payload["data"]?.object,

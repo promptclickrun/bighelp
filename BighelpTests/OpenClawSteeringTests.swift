@@ -62,6 +62,7 @@ struct OpenClawSteeringTests {
             let session = try gateway.remember(["sessionId": .string("physical"), "key": .string(key)], profile: "default")
             session.attached = true
             session.acceptedRun = "run"
+            session.own("run")
             return gateway
         }
 
@@ -222,6 +223,7 @@ struct OpenClawSteeringTests {
         }
         #expect(try await fixture.steer(gateway) == "queued")
         #expect(early.isEmpty)
+        for _ in 0..<200 where !session.checkingRuns.isEmpty { await Task.yield() }
         #expect(session.waiting.isEmpty)
         #expect(session.runs == ["run"])
     }
@@ -429,6 +431,8 @@ final class OpenClawRecording {
                 turnsStarted = 0
                 turnsEnded = 0
             } else if let step = line["step"]?.string {
+                // A remote run has to pass its session check before the person can press Stop.
+                if session?.checkingRuns.isEmpty == false { await settle { self.session?.checkingRuns.isEmpty == true } }
                 var params: Object = ["session_id": .string(sessionID)]
                 params["text"] = line["text"]
                 params["submission_id"] = line["nonce"]
@@ -476,6 +480,12 @@ final class OpenClawRecording {
 
     private func answer(_ method: String, _ params: Object) throws -> JSON {
         guard ordered else { return try answerWhenever(method, params) }
+        // The cross-device recording predates the run ownership check. Its opening
+        // session row is the answer to that extra lookup, before the recorded abort.
+        if method == "sessions.describe", params == ["key": .string(key)], session?.checkingRuns.isEmpty == false,
+           cursor < lines.count, lines[cursor]["call"] == .string("chat.abort"), let row = lines.first?["session"] {
+            return .object(["session": row])
+        }
         // The Gateway goes on broadcasting while a request is on its way.
         while cursor < lines.count, let frame = lines[cursor]["frame"]?.object {
             cursor += 1

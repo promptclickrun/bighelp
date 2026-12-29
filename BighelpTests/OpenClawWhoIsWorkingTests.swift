@@ -223,6 +223,10 @@ extension OpenClawWhoIsWorkingTests {
         let chat = try scripted.gateway.remember(["key": .string(Self.steeredKey), "agentId": .string("main"),
             "sessionId": .string("cea27b17-3029-4d41-946b-442043b6a3f7")], profile: "default")
         chat.attached = true
+        // Both send receipts belong to this conversation.
+        for frame in [Self.steeredFirstWords, Self.steerRunEnded] {
+            chat.own(try #require(try OpenClawScriptedGateway.json(frame).object?["payload"]?.object?["runId"]?.string))
+        }
         #expect(try changes(scripted, Self.steeredFirstWords).isEmpty)
         #expect(try changes(scripted, Self.steerRunEnded).isEmpty)
         // A command of this chat changed while it still worked.

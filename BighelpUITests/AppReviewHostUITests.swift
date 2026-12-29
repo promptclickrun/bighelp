@@ -38,7 +38,7 @@ final class AppReviewHostUITests: BighelpUITestCase {
             sleep(6)
             save("2-\(name)", app)
             for failure in ["Your Hermes computer is running an older Bighelp plugin", "Workflows aren't available",
-                            "Hermes returned an unsupported or invalid response"] {
+                            "returned an unsupported or invalid response"] {
                 XCTAssertFalse(text(failure, in: app).exists, "\(name): \(failure)")
             }
             XCTAssertFalse(app.alerts.firstMatch.exists, "\(name): an alert showed")

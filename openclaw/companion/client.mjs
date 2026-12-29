@@ -10,7 +10,7 @@ const maxResponse = 48 * 1024 * 1024;
 const unavailable = () => new Error("Bighelp companion unavailable");
 // The worker's own words for a failure: a fixed phrase and a Python class name, never
 // a path, a request or a message. Anything else on its stderr is dropped.
-const note = /^Bighelp companion (?:stopped|request failed): [A-Za-z_][A-Za-z0-9_. ]{0,80}$/;
+const note = /^Bighelp companion (?:stopped|request failed): [A-Za-z_][A-Za-z0-9_. -]{0,80}$/;
 // A worker quiet for quietMs is asked whether it still answers, and replaced after pingMs without one.
 export const timing = { quietMs: 10000, pingMs: 20000 };
 

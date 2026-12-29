@@ -151,7 +151,7 @@ class Host:
             "native-agent-board-v1", "native-agent-board-feedback-v1", "native-agent-board-answers-v1",
             "native-goal-categories-v1", "native-agent-board-goal-categories-v1",
             "native-agent-board-files-v1", "native-people-v1", "native-card-objects-v1",
-            "native-app-state-v1", "native-my-templates-v1", "native-html-apps-v1",
+            "native-app-state-v1", "native-my-templates-v1", "native-html-apps-v1", "native-html-products-v1",
             "native-image-drafts-v1", "native-live-alerts-v1", "native-notification-quiet-hours-v1",
             "native-workspace-files-v1", "native-workspace-files-agents-v1", "native-workspace-recent-v1",
             "native-agent-attachments-v1", "native-agent-media-v1",

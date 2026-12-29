@@ -137,6 +137,9 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   assert.ok(features.includes("bighelp-openclaw-cards-v1"));
   assert.ok(features.includes("bighelp-openclaw-notifications-v1"));
   assert.equal(features.includes("bighelp-openclaw-tools-v1"), tools.alsoAllow !== undefined);
+  assert.ok(features.includes("native-html-products-v1"));
+  // Nothing here watches OpenClaw's browser, so the app must not ask for a preview.
+  assert.ok(!features.includes("native-browser-previews-v1"));
   assert.equal(response.body.principal, null);
   assert.ok(!features.includes("native-host-restart-v1"));
   assert.match(response.headers.etag, /^"sha256:[a-f0-9]{64}"$/);
@@ -374,6 +377,30 @@ test("a card comes back once, and one the chat's model can't read whole is refus
   assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
 });
 
+test("products to compare ride on an app's card for an app that draws them", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const products = [
+    { title: "Canvas bag", url: "https://shop.example/products/canvas", price: "£39", previous_price: "£45" },
+    { title: "Folding bag", url: "https://store.example/products/folding" },
+  ];
+  const note = renders => p.post("people/speaking", { agentId: "default", sessionId, name: "Sam", personId: randomUUID(), renders });
+  const app = async () => {
+    const result = await p.tool("bighelp_show_app", { title: "Bags", description: "Two bags compared.", html: "<p>Bags</p>", products });
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    return JSON.parse(/^```loopdy-card\n(.*)\n```$/s.exec(result.display_markdown)[1]).elements.app;
+  };
+  // An app from before the rows declares only the page, and gets the page's card as it was.
+  await note(["html_app"]);
+  assert.equal((await app()).products, undefined);
+  await note(["html_app", "html_app_products"]);
+  const element = await app();
+  assert.deepEqual(element.products, products);
+  assert.deepEqual(Object.keys(element.props).sort(), ["app_id", "description", "live", "sends_answers"]);
+  // A note may list more than eight names now. The browser result tool isn't offered: this worker saves no pages.
+  await note(["contact", "place", "music", "contact_draft", "event_draft", "html_app", "space_draft", "html_app_products", "browser_result"]);
+  assert.equal(p.factory(ctx).some(tool => tool.name === "bighelp_show_browser_result"), false);
+});
+
 test("tools are listed only in a chat where they will run", real, async t => {
   const { plugin: p } = await launch(t, false);
   // A chat made in the Control UI has a dashboard key too. Listed there, every call was refused.
@@ -558,6 +585,22 @@ test("a worker that can't start says which error, without the path", async t => 
   assert.equal((await plugin.request("context")).statusCode, 503);
   assert.deepEqual(failures, ["Check the Bighelp companion installation."]);
   assert.deepEqual(plugin.log, ["Bighelp companion stopped: ValueError", "Bighelp companion worker did not start (exit 1)."]);
+});
+
+test("a checkout of another plugin release says which release the worker needs", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(stateDir, { force: true, recursive: true }));
+  const plugin = setup(stateDir);
+  if (!process.env.PYTHON) return t.skip("set PYTHON to the worker's interpreter");
+  const checkout = join(stateDir, "checkout");
+  await mkdir(join(checkout, "loopdy_plugin"), { recursive: true });
+  await writeFile(join(checkout, "loopdy_plugin", "version.py"), 'PLUGIN_VERSION = "3.58.1"\n');
+  plugin.api.pluginConfig.companionPath = checkout;
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  t.after(() => plugin.service.stop());
+  assert.equal((await plugin.request("context")).statusCode, 503);
+  assert.deepEqual(plugin.log, ["Bighelp companion stopped: needs bighelp-plugin 3.59.0", "Bighelp companion worker did not start (exit 1)."]);
 });
 
 test("a large worker reply is read in one pass", async t => {

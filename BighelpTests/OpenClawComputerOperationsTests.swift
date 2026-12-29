@@ -264,4 +264,135 @@ struct OpenClawComputerOperationsTests {
         guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
         #expect(message.sentence == "OpenClaw said: Deleting a chat needs this computer added with Manage this Gateway on")
     }
+
+    // MARK: A chat's Files
+
+    /// `sessions.list` rows of two chats of one bot: one that works in a project folder, one in the
+    /// bot's own workspace (its row names no folder).
+    static let fileChats = #"""
+    [{"key":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","sessionModelRevision":"0cg9QmAJuel4Cuan5bfXPCG8YTwZqfqZY3ib4Auxt60","visibility":"shared","spawnedCwd":"/home/sample/orchard","workspaceDir":"/home/sample/orchard","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"createdAt":1798514659249,"kind":"direct","classification":"direct","agentId":"helper","isMain":false,"isDock":false,"isBackground":false,"displayName":"project chat","hasMessages":false,"chatType":"direct","updatedAt":1798514659249,"archived":false,"pinned":false,"sidebarRoot":false,"unread":false,"sessionId":"50cfe873-bcfc-4f24-af94-39a476cd5d4b","lifecycleRevision":"eb778a39-bbdc-4c0c-8661-284082d97cdc","thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":null,"runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"snapshotAt":1798515385502,"totalTokens":0,"totalTokensFresh":true,"hasBoard":false,"titlePending":false,"childOwnerSessionKeys":[],"hasActiveRun":false,"activeRunIds":[],"hiddenFromInvolvingMe":false,"sharingRole":"owner","sendDisabledReason":null,"workspaceReadDisabledReason":null},{"key":"agent:helper:bighelp:1c420edd-e431-4077-a0a0-244a5cef624f","sessionModelRevision":"bCBaaXYu3MXflHdGjm99hdmNinuTnn-6T6KZAKLE2NQ","visibility":"shared","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"createdAt":1798514659098,"kind":"direct","classification":"direct","agentId":"helper","isMain":false,"isDock":false,"isBackground":false,"displayName":"files chat 2","hasMessages":false,"chatType":"direct","updatedAt":1798514659098,"archived":false,"pinned":false,"sidebarRoot":false,"unread":false,"sessionId":"cc7b307b-4825-459e-8a05-2792cccd9ae2","lifecycleRevision":"d8e8f842-ad2e-4c4f-8c8a-8d5952ab29d6","thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":null,"runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"snapshotAt":1798515385502,"totalTokens":0,"totalTokensFresh":true,"hasBoard":false,"titlePending":false,"childOwnerSessionKeys":[],"hasActiveRun":false,"activeRunIds":[],"hiddenFromInvolvingMe":false,"sharingRole":"owner","sendDisabledReason":null,"workspaceReadDisabledReason":null}]
+    """#
+    static let projectKey = "agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306"
+    static let plainKey = "agent:helper:bighelp:1c420edd-e431-4077-a0a0-244a5cef624f"
+    static let projectTop = #"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","gitCheckout":false,"files":[],"browser":{"path":"","entries":[{"path":"src","name":"src","kind":"directory","updatedAtMs":1798514638105},{"path":"dot.png","name":"dot.png","kind":"file","size":70,"updatedAtMs":1798514638105},{"path":"README.md","name":"README.md","kind":"file","size":34,"updatedAtMs":1798514638105}]}}"#
+    static let projectSource = #"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","gitCheckout":false,"files":[],"browser":{"path":"src","parentPath":"","entries":[{"path":"src/main.txt","name":"main.txt","kind":"file","size":12,"updatedAtMs":1798514638105}]}}"#
+    /// A folder that is not there: the same answer, without `browser`.
+    static let projectNoFolder = #"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","gitCheckout":false,"files":[]}"#
+    static let projectReadme = ##"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","file":{"path":"README.md","name":"README.md","kind":"read","workspacePath":"README.md","missing":false,"size":34,"updatedAtMs":1798514638105,"mimeType":"text/plain","contentEncoding":"utf8","previewKind":"text","content":"# Orchard app\n\nA made-up project.\n","hash":"cfe3d36351080a7143df29001a807151877bc882b44fd3304a93539012ca3cdd"}}"##
+    static let projectPicture = #"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","file":{"path":"dot.png","name":"dot.png","kind":"read","workspacePath":"dot.png","missing":false,"size":70,"updatedAtMs":1798514638105,"mimeType":"image/png","contentEncoding":"base64","previewKind":"image","content":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}"#
+    static let projectSaved = #"{"sessionKey":"agent:helper:bighelp:f38c735a-5826-4996-89c4-94ebb9081306","root":"/home/sample/orchard","file":{"path":"README.md","workspacePath":"README.md","name":"README.md","kind":"modified","missing":false,"size":23,"updatedAtMs":1798514659619,"hash":"665b4401240af11798d763bc2bed4f0702cf561bd94e77c4a137256b9ed4ed92"}}"#
+    static let plainNotes = ##"{"sessionKey":"agent:helper:bighelp:1c420edd-e431-4077-a0a0-244a5cef624f","root":"/home/sample/workspace-helper","file":{"path":"notes.md","name":"notes.md","kind":"read","workspacePath":"notes.md","missing":false,"size":39,"updatedAtMs":1798514638083,"mimeType":"text/plain","contentEncoding":"utf8","previewKind":"text","content":"# Stock notes\n\nTwelve crates of pears.\n","hash":"58f4b25feae1a6f219e2f3309dcd2deacd49354b6df5fa438524dd262acf5e96"}}"##
+    static let plainSaved = #"{"sessionKey":"agent:helper:bighelp:1c420edd-e431-4077-a0a0-244a5cef624f","root":"/home/sample/workspace-helper","file":{"path":"notes.md","workspacePath":"notes.md","name":"notes.md","kind":"modified","missing":false,"size":41,"updatedAtMs":1798514659167,"hash":"f0d9f9aaf080a7d74f42b62ecc9eae2ee74a2bbc6789b8365023968c83e3b817"}}"#
+    static let workspacePicture = #"{"agentId":"helper","file":{"path":"dot.png","name":"dot.png","size":70,"updatedAtMs":1798514638105,"mimeType":"image/png","encoding":"base64","content":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}"#
+    static let fileGone = #"{"code":"INVALID_REQUEST","message":"session file not found","details":{"type":"session_file_not_found","path":"nope.md"}}"#
+    static let fileChanged = #"{"code":"INVALID_REQUEST","message":"session file changed since it was read","details":{"type":"session_file_conflict","path":"notes.md","currentHash":"58f4b25feae1a6f219e2f3309dcd2deacd49354b6df5fa438524dd262acf5e96"}}"#
+
+    /// The bot `helper` with its two chats listed, and the app's own client for a chat's Files.
+    private func files(scopes: [String] = admin) async throws -> (OpenClawScriptedGateway, DirectHermesWorkspaceClient, WorkspaceOwner) {
+        let scripted = try OpenClawScriptedGateway(methods: [
+            "sessions.files.list", "sessions.files.get", "sessions.files.set", "agents.workspace.list", "agents.workspace.get",
+        ], scopes: scopes)
+        scripted.agents = [.object(["id": .string("main"), "workspace": .string("/home/sample/workspace")]),
+                           .object(["id": .string("helper"), "workspace": .string("/home/sample/workspace-helper")])]
+        scripted.answer = { [unowned scripted] method, params in
+            let project = params["sessionKey"] == .string(Self.projectKey)
+            switch (method, params["path"]?.string) {
+            case ("sessions.list", _): return .object(["hasMore": .boolean(false), "sessions": try OpenClawScriptedGateway.json(Self.fileChats)])
+            case ("sessions.files.list", nil), ("sessions.files.list", ""): return try OpenClawScriptedGateway.json(Self.projectTop)
+            case ("sessions.files.list", "src"): return try OpenClawScriptedGateway.json(Self.projectSource)
+            case ("sessions.files.list", _): return try OpenClawScriptedGateway.json(Self.projectNoFolder)
+            case ("sessions.files.get", "README.md") where project: return try OpenClawScriptedGateway.json(Self.projectReadme)
+            case ("sessions.files.get", "dot.png") where project: return try OpenClawScriptedGateway.json(Self.projectPicture)
+            case ("sessions.files.get", "notes.md") where !project: return try OpenClawScriptedGateway.json(Self.plainNotes)
+            case ("sessions.files.get", _): throw try scripted.refusal(Self.fileGone)
+            case ("sessions.files.set", let path):
+                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                let read = try #require(try OpenClawScriptedGateway.json(project ? Self.projectReadme : Self.plainNotes).object?["file"]?.object)
+                guard path == read["path"]?.string else { throw try scripted.refusal(Self.fileGone) }
+                guard params["expectedHash"] == read["hash"] else { throw try scripted.refusal(Self.fileChanged) }
+                return try OpenClawScriptedGateway.json(project ? Self.projectSaved : Self.plainSaved)
+            case ("agents.workspace.get", "dot.png"): return try OpenClawScriptedGateway.json(Self.workspacePicture)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let host = try OpenClawAdaptedHost(scripted)
+        let owner = host.owner
+        // The app lists a bot's chats before a chat's Files can open.
+        _ = try await scripted.gateway.rpc("session.list", ["profile": .string("helper")])
+        return (scripted, DirectHermesWorkspaceClient(rpc: host, http: host, owner: owner,
+                                                      capabilities: .disconnected, currentOwner: { owner }), owner)
+    }
+
+    private func names(_ listing: JSON) -> [String] {
+        (listing.object?["entries"]?.array ?? []).compactMap { row in
+            guard let entry = row.object, let path = entry["path"]?.string else { return nil }
+            return path + (entry["isDirectory"] == .boolean(true) ? "/" : "")
+        }
+    }
+
+    @Test func aChatInAProjectFolderShowsThatFoldersFiles() async throws {
+        let (scripted, client, owner) = try await files()
+        let folder = try #require(scripted.gateway.sessions.values.first { $0.key == Self.projectKey }?.summary["cwd"]?.string)
+        #expect(folder == "/home/sample/orchard")
+        let top = try await client.listFolder(path: folder, profileID: "helper", owner: owner)
+        #expect(names(top) == ["/home/sample/orchard/src/", "/home/sample/orchard/dot.png", "/home/sample/orchard/README.md"])
+        let inner = try await client.listFolder(path: "/home/sample/orchard/src", profileID: "helper", owner: owner)
+        #expect(names(inner) == ["/home/sample/orchard/src/main.txt"])
+        let text = try await client.readTextFile(path: "/home/sample/orchard/README.md", profileID: "helper", owner: owner)
+        #expect(text.object?["text"] == .string("# Orchard app\n\nA made-up project.\n") && text.object?["binary"] == .boolean(false))
+        let asked = scripted.calls.filter { $0.method.hasPrefix("sessions.files.") }
+        #expect(asked.allSatisfy { $0.params["sessionKey"] == .string(Self.projectKey) && $0.params["agentId"] == .string("helper") })
+        #expect(asked.compactMap { $0.params["path"]?.string } == ["", "src", "README.md"])
+        // A folder that is not there says so; it is never read as empty.
+        await #expect(throws: WorkspaceClientError.rejected(code: "ENOENT")) {
+            try await client.listFolder(path: "/home/sample/orchard/nope", profileID: "helper", owner: owner)
+        }
+    }
+
+    @Test func picturesOpenInAChatsFilesAndTheBotsOwnFolderIsWhereItStarts() async throws {
+        let (scripted, client, owner) = try await files()
+        let start = try await client.defaultFolder(profileID: "helper", owner: owner)
+        #expect(start.object?["cwd"] == .string("/home/sample/workspace-helper"))
+        for path in ["/home/sample/orchard/dot.png", "/home/sample/workspace-helper/dot.png"] {
+            let answer = try await client.readFileDataURL(path: path, profileID: "helper", owner: owner)
+            let picture = try #require(answer.object?["dataUrl"]?.string.flatMap(HostPictureFile.data(fromDataURL:)))
+            #expect(picture.count == 70 && picture.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        }
+        // The project's picture came through its chat, the bot's own through its workspace.
+        #expect(scripted.methods.suffix(2) == ["sessions.files.get", "agents.workspace.get"])
+    }
+
+    @Test func savingAMarkdownFileGoesThroughItsChatWithTheHashJustRead() async throws {
+        let (scripted, client, owner) = try await files()
+        let project = try await client.writeTextFile(path: "/home/sample/orchard/README.md", text: "# Orchard app\n\nEdited.\n",
+                                                     profileID: "helper", owner: owner)
+        #expect(project.object?["ok"] == .boolean(true))
+        // A chat with no folder of its own works in the bot's workspace, so a file there saves through it.
+        let plain = try await client.writeTextFile(path: "/home/sample/workspace-helper/notes.md", text: "# Stock notes\n",
+                                                   profileID: "helper", owner: owner)
+        #expect(plain.object?["ok"] == .boolean(true))
+        let saves = scripted.calls.filter { $0.method == "sessions.files.set" }
+        #expect(saves.map { $0.params["sessionKey"] } == [.string(Self.projectKey), .string(Self.plainKey)])
+        #expect(saves.map { $0.params["expectedHash"] } == [
+            .string("cfe3d36351080a7143df29001a807151877bc882b44fd3304a93539012ca3cdd"),
+            .string("58f4b25feae1a6f219e2f3309dcd2deacd49354b6df5fa438524dd262acf5e96")])
+        #expect(saves.map { $0.params["path"] } == [.string("README.md"), .string("notes.md")])
+        // The Gateway makes no new file this way, and the adapter never sends a path outside a chat's folder.
+        await #expect(throws: DirectHermesError.self) {
+            try await client.writeTextFile(path: "/home/sample/orchard/nope.md", text: "x", profileID: "helper", owner: owner)
+        }
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await client.writeTextFile(path: "/etc/hostname", text: "x", profileID: "helper", owner: owner)
+        }
+        #expect(scripted.calls.filter { $0.method == "sessions.files.set" }.count == 2)
+    }
+
+    @Test func aPairingWithoutManageIsToldWhyAFileWasNotSaved() async throws {
+        let (_, client, owner) = try await files(scopes: Array(Self.admin.dropLast()))
+        let refused = await #expect(throws: DirectHermesError.self) {
+            try await client.writeTextFile(path: "/home/sample/orchard/README.md", text: "x", profileID: "helper", owner: owner)
+        }
+        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
+        #expect(message.sentence == "OpenClaw said: Saving a file needs this computer added with Manage this Gateway on")
+    }
 }

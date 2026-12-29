@@ -276,6 +276,7 @@ final class OpenClawGateway {
         if request.path == "/api/sessions" || request.path.hasPrefix("/api/sessions/") {
             return try await catalog(request)
         }
+        if request.path.hasPrefix("/api/fs/"), let files = try await chatFiles(request) { return files }
         if let result = try await workspace.http(request) { return result }
         throw DirectHermesError.rpcRejected(code: -32601)
     }

@@ -604,6 +604,59 @@ struct OpenClawSpeechTests {
         #expect(frames.allSatisfy { $0 <= 524_288 })
     }
 
+    /// A relay session as the Gateway keeps one, its events on the connection that opened it.
+    @MainActor
+    private final class Relay {
+        let id = "5b0f6f0e-7f3c-4a55-9d55-2f4e5f0f7c11"
+        var deliver: ((JSON) throws -> Void)?
+        private var sequence = 0
+
+        func created() -> JSON {
+            .object(["mode": .string("transcription"), "transport": .string("gateway-relay"),
+                "transcriptionSessionId": .string(id), "sessionId": .string(id), "brain": .string("none"),
+                "audio": .object(["inputEncoding": .string("g711_ulaw"), "inputSampleRateHz": .integer(8_000)])])
+        }
+
+        func send(_ type: String, _ payload: [String: JSON]) throws {
+            sequence += 1
+            try deliver?(.object(["type": .string("event"), "event": .string("talk.event"), "seq": .integer(sequence),
+                "payload": .object(["transcriptionSessionId": .string(id), "talkEvent": .object([
+                    "type": .string(type), "payload": .object(payload)])])]))
+        }
+    }
+
+    @Test func aTranscriptionThatFailedPartWayIsNotTakenAsTheWholeMessage() async throws {
+        // Recorded from a real Gateway whose streaming provider hadn't finished five seconds after the
+        // close: its words so far, then the error, then the end.
+        let failed: [(String, [String: JSON])] = [
+            ("session.error", ["message": .string("Transcription provider elevenlabs timed out while finalizing dictation.")]),
+            ("session.closed", ["reason": .string("error")])
+        ]
+        // The end alone says so too when the pairing's access ended, and it can never come at all.
+        for rest in [failed, [failed[1]], []] {
+            let relay = Relay()
+            let gateway = try gateway { method, _ in
+                switch method {
+                case "agents.list": return directory
+                case "talk.session.create": return relay.created()
+                case "talk.session.close":
+                    Task { @MainActor in
+                        try? relay.send("transcript.done", ["text": .string("delete the draft")])
+                        for (type, payload) in rest { try? relay.send(type, payload) }
+                    }
+                    return .object(["ok": .boolean(true)])
+                default: return .object(["ok": .boolean(true)])
+                }
+            }
+            relay.deliver = { [gateway] frame in _ = try gateway.receive(frame) }
+            // The caller then uses the words the phone heard itself.
+            await #expect(throws: WorkspaceClientError.rejected(code: "transcription_failed")) {
+                try await gateway.http(transcribe(recording(seconds: 1)))
+            }
+            #expect(gateway.dictations.isEmpty)
+        }
+    }
+
     @Test func aGatewayWithoutTranscriptionSaysSoAndNothingIsSent() async throws {
         // A Gateway with no transcription provider key and no audio model.
         let none = try refusal(#"{"code":"UNAVAILABLE","message":"Error: No realtime transcription provider registered","details":{"talkIssue":{"code":"realtime_unavailable","message":"Error: No realtime transcription provider registered","phase":"request"}}}"#)

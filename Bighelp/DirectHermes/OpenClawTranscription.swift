@@ -23,6 +23,7 @@ final class OpenClawDictation {
         case "session.error": failed = true
         case "session.closed":
             closed = true
+            if event["payload"]?.object?["reason"] == .string("error") { failed = true }
             wake()
         default: return
         }
@@ -104,7 +105,9 @@ extension OpenClawGateway {
         }
         await dictation.finish(within: 8)
         try Task.checkCancellation()
-        guard !dictation.failed || !dictation.words.isEmpty else {
+        // Words that came before a failure can be part of a message, which must not go out as all of it.
+        // The caller uses what the phone heard itself then.
+        guard dictation.closed, !dictation.failed else {
             throw WorkspaceClientError.rejected(code: "transcription_failed")
         }
         var answer: Object = ["ok": .boolean(true), "transcript": .string(dictation.words.joined(separator: " "))]

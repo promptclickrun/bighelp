@@ -146,42 +146,44 @@ struct OpenClawComputerOperationsTests {
         return (scripted, DirectHermesProfileLifecycleClient(rpc: host, http: host, owner: owner, currentOwner: { owner }))
     }
 
-    /// OpenClaw keeps a bot's instructions, its memory and the person's files in one folder. Hermes leaves a
-    /// bot's working folder alone, so this one stays too, and what goes to the Trash is an empty one.
-    @Test func deleteBotLeavesItsFolderAndEveryFileInIt() async throws {
+    /// The Gateway can trash an entire workspace, including files it never lists.
+    /// Neither a predictable sibling nor an existing suffix proves that the folder is ours.
+    @Test(arguments: ["sibling", "suffix", "ordinary", "missing"])
+    func unverifiedBotFoldersNeverReachAnUpdateOrDelete(_ scenario: String) async throws {
         let folders = Folders()
+        let sibling = "/home/sample/thesis-bighelp-deleted-tidy"
+        if scenario == "sibling" || scenario == "suffix" {
+            folders.files[sibling] = ["unrelated.md": 1_798_514_600_000]
+        }
         let (scripted, client) = try bots(folders: folders)
+        var row = try #require(scripted.agents[2].object)
+        if scenario == "suffix" { row["workspace"] = .string(sibling) }
+        if scenario == "missing" { row["workspace"] = nil }
+        scripted.agents[2] = .object(row)
+        let original = folders.files
+        let roster = scripted.agents
         let review = try await client.prepareDelete(profileID: "tidy")
-        _ = try await client.delete(reviewed: review) { _ in }
-        #expect(folders.files["/home/sample/thesis"]?.keys.contains("chapter1.md") == true)
-        #expect(folders.trash == ["/home/sample/thesis-bighelp-deleted-tidy"])
-        #expect(!scripted.agents.contains { $0.object?["id"] == .string("tidy") })
-    }
-
-    @Test func aBotThatCouldNotBeDeletedHasItsFolderBack() async throws {
-        let folders = Folders()
-        let (scripted, client) = try bots(folders: folders)
-        let review = try await client.prepareDelete(profileID: "spare")
-        await #expect(throws: (any Error).self) { try await client.delete(reviewed: review) { _ in } }
-        #expect(scripted.agents[1].object?["workspace"] == .string("/home/sample/workspace/spare"))
-        // Beside the default bot's folder: inside it, the empty one would stay there for good.
-        #expect(scripted.calls.filter { $0.method == "agents.update" }.map { $0.params["workspace"] }
-            == [.string("/home/sample/workspace-bighelp-deleted-spare"), .string("/home/sample/workspace/spare")])
+        await #expect(throws: HermesProfileLifecycleError.rejected(OpenClawWorkspace.deletionUnavailable)) {
+            try await client.delete(reviewed: review) { _ in Issue.record("Retired a profile on a refused deletion") }
+        }
+        #expect(!scripted.methods.contains("agents.update"))
+        #expect(!scripted.methods.contains("agents.delete"))
+        #expect(scripted.agents == roster)
+        #expect(folders.files == original)
         #expect(folders.trash.isEmpty)
     }
 
-    /// The folder of a deleted bot is still there under its name.
-    @Test func aNewBotNeverStartsInTheFolderOfADeletedOne() async throws {
+    /// Old instructions next door do not make the next numbered folder disposable.
+    @Test func creatingABotNeverReassignsItToAGuessedSibling() async throws {
         let folders = Folders()
-        folders.files["/home/sample/workspace/sam"] = ["SOUL.md": 1_798_000_000_000, "MEMORY.md": 1_798_000_100_000]
-        folders.files["/home/sample/workspace/sam-2"] = ["SOUL.md": 1_798_000_200_000]
+        let sibling = "/home/sample/workspace/sam-2"
+        folders.files["/home/sample/workspace/sam"] = ["MEMORY.md": 1_798_000_100_000]
+        folders.files[sibling] = ["IDENTITY.md": 1_798_600_000_000, "unrelated.md": 1_798_600_000_000]
+        let original = folders.files[sibling]
         let (scripted, _) = try bots(folders: folders)
         _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("sam")])
-        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/sam-3"))
-        #expect(folders.files["/home/sample/workspace/sam"]?["SOUL.md"] == 1_798_000_000_000)
-        // One whose name nobody had stays where OpenClaw put it.
-        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("robin")])
-        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/robin"))
+        #expect(!scripted.methods.contains("agents.update"))
+        #expect(folders.files[sibling] == original)
     }
 
     /// The plugin keeps a bot's choices by its name, also after the bot is gone.
@@ -199,61 +201,32 @@ struct OpenClawComputerOperationsTests {
         #expect(try await scripted.gateway.workspace.sharedRead("sam", "display")?.value == ["description": .string("New")])
     }
 
-    /// Without the plugin they are on this device.
-    @Test func whatThisDeviceKeptForABotGoesWithIt() async throws {
+    @Test func aRefusedDeleteKeepsTheBotsDeviceSettings() async throws {
         let (scripted, client) = try bots()
         let workspace = try #require(scripted.gateway.workspace as OpenClawWorkspace?)
         let before = try await workspace.speechChoices(agent: "tidy")
         try await workspace.setSpeech(.init(voice: "deep", model: "", speed: nil), before: before) { true }
+        let review = try await client.prepareDelete(profileID: "tidy")
+        await #expect(throws: HermesProfileLifecycleError.rejected(OpenClawWorkspace.deletionUnavailable)) {
+            try await client.delete(reviewed: review) { _ in Issue.record("Retired a profile on a refused deletion") }
+        }
         #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "deep")
-        let review = try await client.prepareDelete(profileID: "tidy")
-        _ = try await client.delete(reviewed: review) { _ in }
-        #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "")
     }
 
-    @Test func deleteBotRemovesItFromTheGateway() async throws {
-        let (scripted, client) = try bots()
-        #expect(scripted.gateway.workspace.canDeleteAgents)
-        let review = try await client.prepareDelete(profileID: "tidy")
-        let result = try await client.delete(reviewed: review) { change in
-            #expect(change == .deleted(profileID: "tidy"))
-        }
-        #expect(result.catalog.profiles.map(\.id) == ["default", "spare"])
-        #expect(scripted.calls.filter { $0.method == "agents.delete" }.count == 1)
-    }
-
-    @Test func aPairingWithoutManageNeverAsksTheGatewayToDeleteABot() async throws {
-        let (scripted, client) = try bots(scopes: Array(Self.admin.dropLast()))
-        #expect(!scripted.gateway.workspace.canDeleteAgents)
-        let review = try await client.prepareDelete(profileID: "tidy")
-        await #expect(throws: HermesProfileLifecycleError.rejected("Deleting a bot needs this computer added with Manage this Gateway on")) {
-            try await client.delete(reviewed: review) { _ in }
-        }
-        #expect(!scripted.methods.contains("agents.delete"))
-        // The adapter's own words, for a caller that shows them.
-        let refused = await #expect(throws: DirectHermesError.self) {
-            try await scripted.gateway.http(.init(path: "/api/profiles/tidy", method: .delete))
-        }
-        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
-        #expect(message.sentence == "OpenClaw said: Deleting a bot needs this computer added with Manage this Gateway on")
-    }
-
-    @Test func aBotTheGatewayKeepsIsStillThereAfterDelete() async throws {
-        let (scripted, client) = try bots()
-        let review = try await client.prepareDelete(profileID: "spare")
-        await #expect(throws: HermesProfileLifecycleError.rejected("OpenClaw did not delete this bot. Agent \"spare\" owns the legacy "
-            + "shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry.")) {
-            try await client.delete(reviewed: review) { _ in }
-        }
-        #expect(scripted.agents.count == 3)
-        // The default bot is never asked about: Hermes' client and the adapter both refuse first.
+    @Test(arguments: [true, false])
+    func evenDirectDeleteRequestsFailClosedWithOrWithoutAdmin(_ admin: Bool) async throws {
+        let (scripted, client) = try bots(scopes: admin ? Self.admin : Array(Self.admin.dropLast()))
         await #expect(throws: HermesProfileLifecycleError.currentProfileProtected) {
             try await client.prepareDelete(profileID: "default")
         }
-        await #expect(throws: WorkspaceClientError.unavailable(.policyRestricted)) {
-            try await scripted.gateway.http(.init(path: "/api/profiles/default", method: .delete))
+        let refused = await #expect(throws: DirectHermesError.self) {
+            try await scripted.gateway.http(.init(path: "/api/profiles/tidy", method: .delete))
         }
-        #expect(scripted.calls.filter { $0.method == "agents.delete" }.count == 1)
+        guard case .rpcRejected(4030, let message) = refused else { Issue.record("Expected a refusal"); return }
+        #expect(message.text == OpenClawWorkspace.deletionUnavailable)
+        #expect(!scripted.methods.contains("agents.delete"))
+        #expect(!scripted.methods.contains("agents.update"))
+        #expect(scripted.agents.count == 3)
     }
 
     // MARK: Clean up chats

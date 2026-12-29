@@ -585,7 +585,7 @@ struct SimpleBotProfileView: View {
                     .accessibilityIdentifier("simple-bots.profile.delete.confirm")
             } message: { profile in
                 // Says what goes from the computer, at the control, every time.
-                Text(AgentDeletionPresentation.message(profile, onOpenClaw: context.deletion?.isOnOpenClaw == true))
+                Text(AgentDeletionPresentation.message(profile))
             }
             .alert("Couldn't delete this bot", isPresented: Binding(get: { deleteError != nil },
                                                                     set: { if !$0 { deleteError = nil } })) {
@@ -616,7 +616,7 @@ struct SimpleBotProfileView: View {
             do {
                 try await deletion.run(profile.id)
             } catch {
-                deleteError = AgentDeletionPresentation.errorMessage(error, onOpenClaw: deletion.isOnOpenClaw)
+                deleteError = AgentDeletionPresentation.errorMessage(error)
             }
         }
     }

@@ -296,6 +296,9 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         reviewed: HermesProfileDeleteReview,
         retireProfileOwnership: @MainActor (HermesProfileLifecycleChange) async throws -> Void
     ) async throws -> HermesProfileLifecycleResult {
+        try requireOwner()
+        // Reject stale actions before retiring the bot's chats or its local state.
+        guard !owner.isOpenClaw else { throw HermesProfileLifecycleError.rejected(OpenClawWorkspace.deletionUnavailable) }
         let current = try await catalog(selectedProfileID: reviewed.profile.id)
         let target = try Self.exactProfile(reviewed.profile.id, in: current)
         guard try Self.reviewToken(target, active: current.active) == reviewed.reviewToken else {

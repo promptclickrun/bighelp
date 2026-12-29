@@ -51,8 +51,6 @@ struct AgentTemplateLibraryTests {
         #expect(!AgentDeletionPresentation.canDelete(.defaultFixture))
         #expect(AgentDeletionPresentation.canDelete(.financeFixture))
         #expect(AgentDeletionPresentation.title(.financeFixture) == "Delete Finley?")
-        // A bot's folder on OpenClaw holds its instructions, its memory and the person's files, and stays.
         #expect(AgentDeletionPresentation.message(.financeFixture).contains("including its instructions, memory, skills, settings and chats"))
-        #expect(AgentDeletionPresentation.message(.financeFixture, onOpenClaw: true).contains("Its folder stays there with everything in it"))
     }
 }

@@ -108,7 +108,13 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
         guard rows.count < DirectHermesAgentProfileService.maximumProfiles else {
             throw WorkspaceClientError.capacityExceeded
         }
-        let id = AgentProfileID.generated(from: draft.name, occupied: Set(rows.map(\.id)))
+        let base = AgentProfileID.generated(from: draft.name, occupied: Set(rows.map(\.id)))
+        // OpenClaw can revive a departed bot's identity, files and sign-ins by ID.
+        // Keep the person's display name, but give a new bot a fresh host ID within
+        // the Gateway's 64-byte limit. Never move a bot to a guessed sibling folder.
+        let id = service.owner.isOpenClaw
+            ? String(base.prefix(31)) + "-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            : base
         var request: [String: BighelpJSONValue] = [
             "name": .string(id), "description": .string(draft.role),
             "no_alias": .boolean(true), "mirror_credentials": .boolean(false),

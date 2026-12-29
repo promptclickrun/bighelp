@@ -74,9 +74,6 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         (rpc as? DirectHermesClient)?.openClaw != nil
             || nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
     }
-    /// Whether Delete bot can work here. Hermes takes it from any sign-in; an OpenClaw Gateway
-    /// only from a pairing with Manage this Gateway.
-    var deletesBots: Bool { (rpc as? DirectHermesClient)?.openClaw?.workspace.canDeleteAgents ?? true }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }

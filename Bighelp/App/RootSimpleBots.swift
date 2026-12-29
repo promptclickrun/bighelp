@@ -345,7 +345,7 @@ extension RootShellView {
                                            isCurrent: { currentWorkspaceOwner == owner })
             } : nil,
             // Manage bots is Hermes' profile page (sticky default, archives, the setup command).
-            // OpenClaw has none of those: a bot is renamed in its editor and deleted from ⋯.
+            // OpenClaw bots can be renamed in the editor. Deletion could trash the person's files.
             onManageBots: workspaceConnections?.hosts.selectedHost?.isOpenClaw != true ? { id in
                 _ = openLifecycleDestination(.profileLifecycle, reattaching: false, profileID: id)
             } : nil,

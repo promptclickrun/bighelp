@@ -4,8 +4,6 @@ import SwiftUI
 /// path: review, retire its chats, delete, then confirm it's gone and refresh
 /// the agent list. Absent where the connection can't delete profiles.
 struct AgentDeletionAction {
-    /// The bot is on an OpenClaw computer, where its instructions, its memory and the person's files share a folder.
-    var isOnOpenClaw = false
     let run: @MainActor (_ profileID: String) async throws -> Void
 }
 
@@ -78,21 +76,14 @@ enum AgentDeletionPresentation {
 
     static func title(_ agent: AgentProfile) -> String { "Delete \(agent.name)?" }
 
-    static func message(_ agent: AgentProfile, onOpenClaw: Bool = false) -> String {
-        guard !onOpenClaw else {
-            return "This permanently deletes \(agent.name) from your computer, with its settings, scheduled tasks and chats. A chat's worktree goes with it, also work that was never pushed. Its folder stays there with everything in it: your files, its instructions, its memory and its skills. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
-        }
-        return "This permanently deletes \(agent.name) from your computer, including its instructions, memory, skills, settings and chats. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
+    static func message(_ agent: AgentProfile) -> String {
+        "This permanently deletes \(agent.name) from your computer, including its instructions, memory, skills, settings and chats. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
     }
 
     static func progress(_ agent: AgentProfile) -> String { "Deleting \(agent.name)…" }
 
-    static func errorMessage(_ error: any Error, onOpenClaw: Bool = false) -> String {
+    static func errorMessage(_ error: any Error) -> String {
         switch error {
-        case HermesProfileLifecycleError.outcomeUnknown where onOpenClaw:
-            BighelpPlatform.isMac
-                ? "OpenClaw didn't confirm the deletion. Refresh the list before trying again."
-                : "OpenClaw didn't confirm the deletion. Pull down to refresh the list before trying again."
         case HermesProfileLifecycleError.currentProfileProtected:
             "Hermes is running as this bot on this connection, so it can't be deleted from here."
         case HermesProfileLifecycleError.activeDefaultProtected:

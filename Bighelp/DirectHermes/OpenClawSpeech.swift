@@ -20,7 +20,7 @@ extension OpenClawWorkspace {
         try Task.checkCancellation()
         let choices = try await speechChoices(agent: agent)
         let overrides = try choices.value.fields()
-        let useTalk = !overrides.isEmpty || !supportsTTS
+        var useTalk = !overrides.isEmpty || !supportsTTS
         guard !useTalk || supportsTalkSpeech else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
 
         // A clip comes whole in one Gateway frame, the Gateway refuses text over
@@ -42,7 +42,16 @@ extension OpenClawWorkspace {
             payload["text"] = .string(texts[index])
             // A synthesis request can be billable. Do not repeat it on another
             // provider after an error or discard a bot's voice selection.
-            let result = try await call(useTalk ? "talk.speak" : "tts.speak", payload)
+            let result: JSON
+            do {
+                result = try await call(useTalk ? "talk.speak" : "tts.speak", payload)
+            } catch let error as DirectHermesError where index == 0 && useTalk && supportsTTS && Self.talkSpeechIsNotSetUp(error) {
+                // The one refusal that is safe to answer with the Gateway's own
+                // voice: it comes before any provider runs. Without this, a bot
+                // with a saved voice never spoke on a Gateway that has only tts.
+                useTalk = false
+                continue
+            }
             try Task.checkCancellation()
             guard try await agentID(profile) == agent else { throw WorkspaceClientError.ownerChanged }
             guard let clip = result.object, let name = clip["provider"]?.string,
@@ -81,6 +90,14 @@ extension OpenClawWorkspace {
         guard let joined else { throw WorkspaceClientError.invalidResponse }
         return .object(["ok": .boolean(true), "provider": .string(provider), "mime_type": .string(joined.mime),
                         "data_url": .string("data:\(joined.mime);base64," + joined.file.base64EncodedString())])
+    }
+
+    /// talk.speak answers this before it reads the text, when the Gateway has
+    /// no Talk speech provider (its reasons talk_unconfigured and
+    /// talk_provider_unsupported, the two it marks fallbackEligible).
+    private static func talkSpeechIsNotSetUp(_ error: DirectHermesError) -> Bool {
+        guard case .rpcRejected(_, let message) = error else { return false }
+        return message.text?.hasPrefix("talk.speak unavailable:") == true
     }
 
     /// Pieces of at most `limit` UTF-16 units (what the Gateway counts), cut

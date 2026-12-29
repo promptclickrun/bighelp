@@ -384,4 +384,48 @@ struct OpenClawSpeechTests {
         hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
         await #expect(throws: WorkspaceClientError.capacityExceeded) { try await scope.perform(.voiceSpeak, request) }
     }
+
+    // MARK: A bot with its own voice
+
+    @Test func aSavedVoiceSpeaksWithTheGatewayVoiceWhenTalkSpeechIsNotSetUp() async throws {
+        let notSetUp = try refusal(#"{"code":"UNAVAILABLE","message":"talk.speak unavailable: talk provider not configured","details":{"reason":"talk_unconfigured","fallbackEligible":true}}"#)
+        var calls = [String]()
+        let workspace = OpenClawWorkspace(scope: UUID().uuidString) { method, params in
+            if method == "agents.list" { return directory }
+            calls.append(method)
+            if method == "talk.speak" {
+                #expect(params["voiceId"] == .string("nova"))
+                throw notSetUp
+            }
+            #expect(method == "tts.speak")
+            #expect(Set(params.keys) == ["text"])
+            return .object(["audioBase64": .string(first), "provider": .string("tts-local-cli"),
+                            "outputFormat": .string("wav"), "mimeType": .string("audio/wav"),
+                            "fileExtension": .string(".wav")])
+        }
+        let before = try await workspace.speechChoices(agent: "main")
+        try await workspace.setSpeech(.init(voice: "nova"), before: before, current: { true })
+        let clip = try await workspace.speech(request("default", "Hello there."), supportsTalkSpeech: true)
+        #expect(clip.object?["data_url"] == .string("data:audio/wav;base64," + first))
+        #expect(calls == ["talk.speak", "tts.speak"])
+        try await workspace.setSpeech(.init(), before: try await workspace.speechChoices(agent: "main"), current: { true })
+    }
+
+    @Test func aTalkVoiceThatFailedIsNotMadeAgainOnAnotherProvider() async throws {
+        // Reason synthesis_failed: the provider may have run, so nothing is repeated.
+        let failed = try refusal(#"{"code":"UNAVAILABLE","message":"talk synthesis failed","details":{"reason":"synthesis_failed","fallbackEligible":false}}"#)
+        var calls = [String]()
+        let workspace = OpenClawWorkspace(scope: UUID().uuidString) { method, _ in
+            if method == "agents.list" { return directory }
+            calls.append(method)
+            throw failed
+        }
+        let before = try await workspace.speechChoices(agent: "main")
+        try await workspace.setSpeech(.init(voice: "nova"), before: before, current: { true })
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32000)) {
+            try await workspace.speech(request("default", "Hello there."), supportsTalkSpeech: true)
+        }
+        #expect(calls == ["talk.speak"])
+        try await workspace.setSpeech(.init(), before: try await workspace.speechChoices(agent: "main"), current: { true })
+    }
 }

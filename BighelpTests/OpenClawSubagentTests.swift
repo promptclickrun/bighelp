@@ -286,7 +286,7 @@ extension OpenClawSubagentTests {
         let step = try #require(try fixture.events(Self.toolStep).first)
         #expect(step.type == "subagent.tool")
         #expect(step.sessionID == fixture.parent.id)
-        #expect(step.payload["tool_name"] == .string("exec"))
+        #expect(step.payload["tool_name"] == .string("terminal"))
         #expect(step.payload["tool_count"] == .integer(1))
         #expect(step.payload["subagent_id"] == .string(Self.workerID + ":" + Self.workerRun))
         // The same step is never counted twice.

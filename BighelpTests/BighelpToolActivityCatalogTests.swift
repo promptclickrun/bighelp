@@ -56,6 +56,21 @@ struct BighelpToolActivityCatalogTests {
         }
     }
 
+    /// OpenClaw's tools that Hermes has no equal for keep their names (`OpenClawTool` gives the others Hermes').
+    @Test func openClawsOwnToolsReadInPlainWords() {
+        let expected: [String: String] = [
+            "exec": "Running code…", "wait": "Waiting for code to finish…", "code_execution": "Running code…",
+            "browser": "Browsing the web…", "computer": "Using the computer…", "memory_search": "Searching memory…",
+            "memory_get": "Reading memory…", "pdf": "Reading a PDF…", "music_generate": "Making music…",
+            "skills_search": "Looking through skills…", "skill_workshop": "Working on a skill…",
+            "sessions_send": "Sending a message…", "sessions_yield": "Waiting for helpers…",
+            "agents_wait": "Waiting for helpers…", "subagents": "Checking on helpers…", "progress_card": "Updating the plan…",
+        ]
+        for (tool, label) in expected {
+            #expect(BighelpToolActivityCatalog.activity(forTool: tool).label == label, "\(tool)")
+        }
+    }
+
     @Test func unknownMissingOrOversizedNamesSayUsingTools() {
         for name in [nil, "", "   ", "some_new_plugin_tool", "mcp_github_create_issue", String(repeating: "x", count: 500)] {
             let activity = BighelpToolActivityCatalog.activity(forTool: name)

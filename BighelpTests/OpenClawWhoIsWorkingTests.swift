@@ -88,7 +88,7 @@ struct OpenClawWhoIsWorkingTests {
         _ = try scripted.events(Self.runBegan)
         _ = try scripted.events(Self.toolBegan)
         #expect(try await states(scripted) == [
-            ["agentId": .string("default"), "state": .string("working"), "tool": .string("exec")],
+            ["agentId": .string("default"), "state": .string("working"), "tool": .string("terminal")],
             ["agentId": .string("helper"), "state": .string("working")]])
         // No chat was opened, resumed or read to learn it.
         #expect(Set(scripted.methods).isSubset(of: ["sessions.list", "exec.approval.list", "plugin.approval.list", "question.list"]))

@@ -84,7 +84,8 @@ def alerted(observes, calls="completions"):
             detail = next(value["detail"] for key, value in notifier._work.items() if key[2] == work["turnId"])
             return {"phase": work["phase"], "helpers": work["activeSubagentCount"], "ask": detail["ask"],
                     "question": detail["question"], "goals": list(detail["goals"].values()),
-                    "model": detail["model"], "used": detail["used"], "window": detail["window"]}
+                    "model": detail["model"], "used": detail["used"], "window": detail["window"],
+                    "tool": detail["tool"], "trail": [(step["t"], step["c"]) for step in detail["trail"]]}
 
         async def run():
             send = lambda name, **fields: host.dispatch({"op": "event", "id": "2", "name": name, **fields, **chat})
@@ -109,6 +110,13 @@ def alerted(observes, calls="completions"):
             steps["question"] = card()
             await send("tool_end", runId="run1", tool="ask_user", toolCallId=question, questions=[])
             steps["answered"] = card()
+            # OpenClaw's own tools, one with no equal on Hermes and one of an MCP server.
+            for tool in ("read", "read", "memory_search", "notes__read"):
+                await send("tool_start", runId="run1", tool=tool, toolCallId="call_steps")
+                await send("tool_end", runId="run1", tool=tool, toolCallId="call_steps")
+            await send("tool_start", runId="run1", tool="exec", toolCallId="call_last")
+            steps["working"] = card()
+            await send("tool_end", runId="run1", tool="exec", toolCallId="call_last")
             # A helper that outlives the turn that started it.
             child = "agent:main:subagent:fc6758a1-5922-4b8c-a2ec-7f238e9498aa"
             await send("helper_start", runId="run1", child=child, goal="count the files")
@@ -262,6 +270,9 @@ class HostTests(unittest.TestCase):
         self.assertEqual((seen["question"]["phase"], seen["question"]["ask"], seen["question"]["question"]),
                          ("waiting", "q", "Which color should the report use?"))
         self.assertEqual(seen["answered"]["phase"], "using_tool")
+        # The phone words a step by Hermes' names. A tool Hermes doesn't have keeps its own.
+        self.assertEqual(seen["working"]["tool"], "terminal")
+        self.assertEqual(seen["working"]["trail"][:3], [["notes__read", 1], ["memory_search", 1], ["read_file", 2]])
         self.assertEqual((seen["delegating"]["phase"], seen["delegating"]["helpers"], seen["delegating"]["goals"]),
                          ("delegating", 1, ["count the files"]))
         self.assertEqual((seen["done"]["phase"], seen["done"]["helpers"]), ("completed", 0))

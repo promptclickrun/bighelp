@@ -218,7 +218,7 @@ struct OpenClawRecordedPromptTests {
         guard case .event(let note) = try #require(watcher.published.first) else { throw DirectHermesError.invalidResponse }
         #expect(watcher.published.count == 1 && watcher.methods == ["exec.approval.list"])
         #expect(note.type == "tool.progress" && note.sessionID == Self.sessionID)
-        #expect(note.payload["tool_id"] == .string("call_fake_64") && note.payload["name"] == .string("exec"))
+        #expect(note.payload["tool_id"] == .string("call_fake_64") && note.payload["name"] == .string("terminal"))
         #expect(note.payload["args"] == .object(["command": .string("touch ops-watcher.txt")]))
         #expect(note.payload["context"]?.string?.contains("the device that sent") == true)
 

@@ -34,8 +34,9 @@ final class OpenClawSession {
     var commands = Set<String>()
     var commandAnswers: [String: Object] = [:]
     var commandWaits: [String: CheckedContinuation<Object, any Error>] = [:]
-    /// Tool Search's `dispatch_action` calls under way, each with the tool it runs.
-    var dispatched: [String: String] = [:]
+    /// The tool calls under way, each with the name its first frame gave it: the later ones carry no arguments
+    /// to tell it by. Tool Search's `dispatch_action` has the name of the tool it runs.
+    var calls: [String: (name: String, isDispatched: Bool)] = [:]
     /// A name is being found for the chat.
     var naming = false
     var usageCheck: Task<Void, Never>?

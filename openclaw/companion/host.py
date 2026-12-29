@@ -391,6 +391,9 @@ class Host:
                        assistant_response=text if name == "end" else "", tool_name=data.get("tool", ""),
                        tool_call_id=data.get("toolCallId", ""), args=data.get("args", {}),
                        completed=name == "end", interrupted=name == "cancel", failed=name == "error")
+        if name == "error":
+            # The notifier skips a failure that has no words.
+            payload["error"] = text or "The reply could not be finished."
         hooks = {
             "start": ("pre_llm_call",), "end": ("post_llm_call", "on_session_end"),
             "error": ("on_session_end",), "cancel": ("on_session_end",),

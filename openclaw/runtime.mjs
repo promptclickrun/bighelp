@@ -152,7 +152,8 @@ function start(api, sdk, { stateDir, config }) {
         "Add \"bighelp\" to tools.alsoAllow (or to that agent's tools.allow) in openclaw.json.");
     }
   }
-  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed };
+  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
+    runs: new Map(), stopped: new Set() };
   const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed],
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
@@ -359,6 +360,8 @@ export function register(api, sdk) {
   function hook(eventName, observe) {
     api.on(eventName, async (event, ctx) => {
       const runtime = current();
+      // A stopped run was reported when it was stopped. Its own end says "failed".
+      if (eventName === "agent_end" && runtime?.stopped.delete(ctx.runId ?? event.runId)) return;
       const binding = scope(ctx, runtime);
       if (!binding || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
       try {
@@ -383,9 +386,12 @@ export function register(api, sdk) {
     runtime.budgets.delete(binding.sessionId);
     if (ctx.contextTokenBudget > 0) runtime.budgets.set(binding.sessionId, ctx.contextTokenBudget);
     if (runtime.budgets.size > 256) runtime.budgets.delete(runtime.budgets.keys().next().value);
-    const latest = event.messages?.findLast(message => message?.role === "user");
-    const text = event.currentUserMessage ?? (typeof latest?.content === "string" ? latest.content : "");
-    await send("start", { text });
+    const runId = ctx.runId ?? event.runId;
+    if (runId) runtime.runs.set(runId, binding);
+    if (runtime.runs.size > 256) runtime.runs.delete(runtime.runs.keys().next().value);
+    // The request is the prompt. The messages hold only the turns before it.
+    const text = event.currentUserMessage ?? event.prompt;
+    await send("start", { text: typeof text === "string" ? text : "" });
     const brief = await send("brief");
     ctx.hookInvocation?.assertActive();
     return { prependContext: brief };
@@ -400,6 +406,22 @@ export function register(api, sdk) {
       runtime.allowed.add(binding.profile);
       await runtime.worker.call({ op: "tools", profiles: [...runtime.allowed] }, 3000);
     }
-    await send(event.success ? "end" : "error", { text: event.success ? finalText(event.messages) : "" });
+    runtime.runs.delete(ctx.runId ?? event.runId);
+    await send(event.success ? "end" : "error",
+      { text: event.success ? finalText(event.messages) : String(event.error ?? "").slice(0, 300) });
+  });
+  // OpenClaw calls this before the stopped runs end, with no session ID and without
+  // waiting. The stopped run's own agent_end is read-only and unsuccessful.
+  api.on("run_stopped", event => {
+    const runtime = current();
+    if (!runtime || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
+    for (const runId of event.runIds ?? []) {
+      const binding = runtime.runs.get(runId);
+      if (!binding || !runtime.runs.delete(runId)) continue;
+      runtime.stopped.add(runId);
+      if (runtime.stopped.size > 256) runtime.stopped.delete(runtime.stopped.values().next().value);
+      runtime.worker.call({ op: "event", ...binding, name: "cancel", runId }, 3000)
+        .catch(() => api.logger.warn("Bighelp companion observer unavailable"));
+    }
   });
 }

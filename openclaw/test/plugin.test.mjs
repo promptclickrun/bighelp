@@ -111,13 +111,14 @@ test("only Gateway-authorized operator requests enter the companion", async () =
 });
 
 const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to the pinned bighelp-plugin checkout" };
-async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }) {
+async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   const workspace = join(stateDir, "main");
   await mkdir(workspace);
   await mkdir(join(stateDir, "other"));
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
   plugin.stateDir = stateDir;
+  if (python) plugin.api.pluginConfig.python = python;
   const config = { gateway: { auth: { mode: "token" } }, tools,
     plugins: { entries: { bighelp: { hooks: { allowConversationAccess: true } } } } };
   if (!tools.alsoAllow) plugin.log = [];
@@ -462,6 +463,40 @@ test("the bot is told what the tools are for, in OpenClaw's own terms", real, as
     assert.equal((await p.tool(name, JSON.parse(body))).error, undefined, name);
   }
   for (const [name] of skill.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) assert.ok(names.has(name), name);
+});
+
+test("a turn's request is its own message, and a stopped turn is told as stopped", real, async t => {
+  // Keeps what the plugin sends its worker, between the plugin and the real worker.
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const sent = join(folder, "sent.jsonl");
+  await writeFile(join(folder, "python"), `#!/bin/sh\ntee -a "${sent}" | "${process.env.PYTHON ?? "python3"}" "$@"\n`);
+  await chmod(join(folder, "python"), 0o700);
+  const { plugin: p } = await launch(t, false, false, undefined, join(folder, "python"));
+  const events = async () => (await readFile(sent, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    .filter(message => message.op === "event" && message.name !== "brief");
+  // OpenClaw 2026.12.22 gives before_prompt_build the prompt and the turns before it, and no currentUserMessage.
+  const history = [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" }];
+  await p.hooks.before_prompt_build({ prompt: "Second question", messages: history }, ctx);
+  await p.hooks.after_tool_call({ toolName: "read", toolCallId: "call1" }, ctx);
+  await p.hooks.agent_end({ success: true, messages: [...history, { role: "assistant", content: "Second answer" }], runId: ctx.runId }, ctx);
+  const [row] = (await p.post("board/activity", { agentId: "default" })).activity;
+  assert.equal(row.request, "Second question");
+  assert.equal(row.summary, "Second answer");
+  // chat.abort: run_stopped comes first, with no session ID, then the run's own end, read-only and failed.
+  const stopped = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "A long job", messages: history }, stopped);
+  p.hooks.run_stopped({ source: "client", sessions: [{ agentId, sessionKey }], runIds: [stopped.runId] }, { agentId, sessionKey });
+  await p.hooks.agent_end({ success: false, messages: history, runId: stopped.runId }, { ...stopped, readOnly: true });
+  // A run that fails by itself still says so, with the Gateway's reason.
+  const failed = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "Another job", messages: history }, failed);
+  await p.hooks.agent_end({ success: false, error: "The model refused.", messages: history, runId: failed.runId }, failed);
+  await p.request("context");
+  assert.deepEqual((await events()).filter(message => message.runId !== ctx.runId).map(({ name, runId, text }) => [name, runId, text]), [
+    ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
+    ["start", failed.runId, "Another job"], ["error", failed.runId, "The model refused."],
+  ]);
 });
 
 // The worker of one test Gateway: its state folder is in its arguments.

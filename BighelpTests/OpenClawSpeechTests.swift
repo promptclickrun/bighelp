@@ -643,10 +643,13 @@ struct OpenClawSpeechTests {
         let subscription = try await voiceStatus(gateway, provider: "codex_subscription")
         #expect(subscription["available"] == .boolean(false))
         #expect(subscription["enabled"] == .boolean(true))
+        #expect(subscription["reason"] == .string("openclaw_use_api_key"))
         let key = try await voiceStatus(gateway, provider: "api_key")
         #expect(key["available"] == .boolean(true))
         #expect(asked == [
             ["sessionKey": .string(chat), "provider": .string("openai"), "model": .string("gpt-live-1.1-codex")],
+            // Only when the call can't start: could the other GPT-Live choice? The screen then says so.
+            ["sessionKey": .string(chat), "provider": .string("openai"), "model": .string("gpt-live-1")],
             ["sessionKey": .string(chat), "provider": .string("openai"), "model": .string("gpt-live-1")]
         ])
     }

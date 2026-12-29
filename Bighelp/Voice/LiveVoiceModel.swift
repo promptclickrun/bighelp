@@ -243,6 +243,10 @@ final class LiveVoiceModel {
                 try requireCurrent(token)
                 supportsSpeechInterrupt = status["interruptSupported"]?.boolean == true
                 guard status["available"]?.boolean != false, status["enabled"]?.boolean != false else {
+                    // An OpenClaw Gateway says why it can't start this GPT-Live choice, and which it could.
+                    if let reason = status["reason"]?.string {
+                        throw WorkspaceClientError.rejected(code: "voice_provider_" + reason)
+                    }
                     throw selectedProvider == .gemini ? LiveVoiceControlError.geminiKeyMissing : .unavailable
                 }
                 let nextPeer = makePeer()
@@ -790,7 +794,8 @@ final class LiveVoiceModel {
         case .rejected(let code, _)? where code == "profile_not_found":
             return String(localized: "This bot is no longer on your computer.")
         case .rejected(let code?, _)? where code.hasPrefix("voice_provider_"):
-            return providerMessage(String(code.dropFirst("voice_provider_".count)))
+            let reason = String(code.dropFirst("voice_provider_".count))
+            return LiveVoiceUnavailable.openClawMessage(reason) ?? providerMessage(reason)
         case .ownerChanged?:
             return String(localized: "Your connection to your computer changed. Close voice and open it again.")
         case .some:

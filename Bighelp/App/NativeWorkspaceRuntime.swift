@@ -466,7 +466,8 @@ final class NativeWorkspaceRuntime {
             LiveVoiceUnavailable.reason(
                 connected: ground.workspace != nil, features: ground.workspace?.voiceFeatures,
                 plugin: ground.owner.map { pluginStates.state(for: $0) } ?? .unknown,
-                isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil
+                isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil,
+                openClaw: ground.workspace?.usesOpenClaw == true
             )
         }
         features.configureLiveVoiceFactory(check: { voiceCheck($0, voiceGround($0)) }) { [weak connections] session, agent, chat in

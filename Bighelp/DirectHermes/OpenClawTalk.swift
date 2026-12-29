@@ -228,7 +228,17 @@ extension OpenClawGateway {
         let model = try Self.talkModel(fields)
         if op == "native.voice.status" {
             let available = try await talkAvailable(session.key, model: model)
-            return ["enabled": .boolean(true), "available": .boolean(available), "interruptSupported": .boolean(false)]
+            var status: Object = ["enabled": .boolean(true), "available": .boolean(available),
+                                  "interruptSupported": .boolean(false)]
+            if !available {
+                // The two GPT-Live choices need different sign-ins on the Gateway. Say which one
+                // it could start, so the call screen can name the way out.
+                let other = model == "gpt-live-1" ? "gpt-live-1.1-codex" : "gpt-live-1"
+                let reason = (try? await talkAvailable(session.key, model: other)) != true ? "openclaw_not_set_up"
+                    : other == "gpt-live-1" ? "openclaw_use_api_key" : "openclaw_use_subscription"
+                status["reason"] = .string(reason)
+            }
+            return status
         }
         guard op == "native.voice.offer", !local.isEmpty, local.utf8.count <= 128,
               talks[local] == nil, talks.count < 2, let exchangeTalkOffer,
@@ -239,11 +249,18 @@ extension OpenClawGateway {
         let current = OpenClawTalk(session: session, localID: local)
         talks[local] = current
         do {
-            let response = try await call("talk.client.create", [
-                "sessionKey": key, "model": .string(model), "provider": .string("openai"), "voice": .string(voice),
-                "transport": .string("webrtc"), "brain": .string("agent-consult"), "mode": .string("realtime"),
-                "capabilities": .array([.string("gateway-control-v1"), .string("voice-transcript")])
-            ]).object
+            let response: Object?
+            do {
+                response = try await call("talk.client.create", [
+                    "sessionKey": key, "model": .string(model), "provider": .string("openai"), "voice": .string(voice),
+                    "transport": .string("webrtc"), "brain": .string("agent-consult"), "mode": .string("realtime"),
+                    "capabilities": .array([.string("gateway-control-v1"), .string("voice-transcript")])
+                ]).object
+            } catch DirectHermesError.rpcRejected(_, let message) {
+                // The Gateway's own words stay off the call screen, which has words for these two reasons.
+                let unset = message.text.map { $0.contains("is not configured") || $0.contains("No realtime voice provider") } == true
+                throw WorkspaceClientError.rejected(code: unset ? "voice_provider_openclaw_not_set_up" : "voice_provider_refused")
+            }
             guard let remote = response?["voiceSessionId"]?.string, !remote.isEmpty, remote.utf8.count <= 256,
                   !talks.values.contains(where: { $0.remoteID == remote }) else { throw WorkspaceClientError.invalidResponse }
             current.remoteID = remote

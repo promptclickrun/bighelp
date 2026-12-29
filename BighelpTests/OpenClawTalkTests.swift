@@ -217,4 +217,84 @@ struct OpenClawTalkTests {
         _ = try computer.gateway.receive(Self.decoded(elsewhere))
         #expect(try await computer.events(after: 2).isEmpty)
     }
+
+    // MARK: Why a call can't start
+
+    /// talk.catalog asked for one model, as recorded with only an OpenAI API key on the Gateway.
+    private static func catalog(configured: Bool) throws -> JSON {
+        try decoded(#"{"realtime":{"ready":\#(configured),"providers":[{"id":"openai","label":"OpenAI Realtime Voice","configured":\#(configured),"modes":["realtime"],"brains":["agent-consult"],"supportsBrowserSession":true,"defaultModel":"gpt-live-1","models":["gpt-realtime-2.1","gpt-realtime-2.1-mini","gpt-realtime-2","gpt-live-1","gpt-live-1.2","gpt-live-1-codex","gpt-live-1.1-codex"],"transports":["webrtc","gateway-relay"]}]}}"#)
+    }
+
+    @Test func aGatewayThatCanStartOnlyTheOtherGPTLiveChoiceSaysWhichOne() async throws {
+        let row: Object = ["key": .string(Self.key), "sessionId": .string(Self.stored), "agentId": .string("main")]
+        var ready: Set<String> = ["gpt-live-1"]
+        let gateway = OpenClawGateway(scope: UUID().uuidString) { method, params in
+            switch method {
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "talk.catalog": return try Self.catalog(configured: ready.contains(params["model"]?.string ?? ""))
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+                       "talk.catalog", "talk.client.create", "talk.client.close"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"),
+                                 "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        try gateway.remember(row, profile: "default").attached = true
+        func status(_ provider: String) async throws -> Object {
+            try await gateway.talk("native.voice.status", ["agentId": .string("default"), "sessionId": .string(Self.stored),
+                                                           "provider": .string(provider)])
+        }
+        // Only an API key: the subscription choice can't start, and the screen is told what could.
+        var answer = try await status("codex_subscription")
+        #expect(answer["available"] == .boolean(false))
+        #expect(answer["reason"] == .string("openclaw_use_api_key"))
+        answer = try await status("api_key")
+        #expect(answer["available"] == .boolean(true))
+        #expect(answer["reason"] == nil)
+        // Only a ChatGPT sign-in.
+        ready = ["gpt-live-1.1-codex"]
+        #expect(try await status("api_key")["reason"] == .string("openclaw_use_subscription"))
+        // Neither.
+        ready = []
+        #expect(try await status("api_key")["reason"] == .string("openclaw_not_set_up"))
+        #expect(try await status("codex_subscription")["reason"] == .string("openclaw_not_set_up"))
+    }
+
+    @Test func aCallTheGatewayRefusesToStartSaysItIsNotSetUpThere() async throws {
+        let row: Object = ["key": .string(Self.key), "sessionId": .string(Self.stored), "agentId": .string("main")]
+        var closed = 0
+        let gateway = OpenClawGateway(scope: UUID().uuidString) { method, _ in
+            switch method {
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "talk.client.create":
+                // Recorded: UNAVAILABLE, as the adapter's codec hands a refusal on.
+                throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                    "Error: Realtime voice provider \"openai\" is not configured", openClaw: true))
+            case "talk.client.close":
+                closed += 1
+                return .object(["ok": .boolean(true)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+                       "talk.catalog", "talk.client.create", "talk.client.close"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"),
+                                 "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        gateway.exchangeTalkOffer = { _, _ in "answer" }
+        try gateway.remember(row, profile: "default").attached = true
+        await #expect(throws: WorkspaceClientError.rejected(code: "voice_provider_openclaw_not_set_up")) {
+            try await gateway.talk("native.voice.offer", ["agentId": .string("default"), "sessionId": .string(Self.stored),
+                "voiceId": .string("local"), "voice": .string("cove"), "provider": .string("codex_subscription"),
+                "sdp": .string("audio")])
+        }
+        #expect(gateway.talks.isEmpty)
+        // No call was made, so there is none to close on the Gateway.
+        #expect(closed == 0)
+    }
 }

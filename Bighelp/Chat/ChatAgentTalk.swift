@@ -39,8 +39,9 @@ struct AgentTalkCall: Equatable, Sendable {
             else { return nil }
             return AgentTalkCall(targetID: target, message: nonempty(object["message"] as? String), route: .message)
         case "sessions_send":
-            // OpenClaw: one bot runs another bot's chat and waits for the answer. A send that names
-            // no other agent goes to one of the bot's own chats.
+            // OpenClaw: one bot runs another bot's chat and waits for the answer. A send that names the
+            // chat by its key has its bot filled in by the adapter (`OpenClawGateway.addressed`); one
+            // that names no other agent goes to one of the bot's own chats.
             guard let object = jsonObject(arguments),
                   let target = (object["agentId"] as? String).flatMap(AgentTalkIdentity.agentID(fromHandle:))
             else { return nil }

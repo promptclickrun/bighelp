@@ -863,6 +863,44 @@ struct OpenClawComputerOperationsTests {
         #expect(AgentTalkReply.parse(hermes, result: #"{"output":"","exit_code":1}"#, lifecycle: .succeeded)?.outcome == .failed)
     }
 
+    /// OpenClaw's guide has a bot send to another bot's chat by its key. The same call as above, as the Gateway
+    /// recorded it with `sessionKey` in place of `agentId`, live and in the chat read again.
+    @Test func aBotAskingAnotherByItsChatsKeyReadsAsAgentTalk() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [])
+        let gateway = try #require(scripted.gateway)
+        _ = try await gateway.workspace.roster()
+        let frames = try #require(try OpenClawScriptedGateway.json(Self.sendFrames).array)
+        let row = try #require(frames.first?.object?["payload"]?.object?["session"]?.object)
+        let session = try gateway.remember(row, profile: "default")
+        session.attached = true
+        func asked(_ arguments: String, by asker: OpenClawSession) throws -> AgentTalkCall? {
+            let given = try OpenClawScriptedGateway.json(arguments)
+            return AgentTalkCall.parse(toolName: "sessions_send", arguments: DirectHermesProjection.jsonText(
+                gateway.addressed(.string("sessions_send"), given, by: asker)))
+        }
+        let call = try #require(try asked(#"{"sessionKey":"agent:helper:main","message":"Reply with exactly PEER_OK."}"#, by: session))
+        #expect(call.targetID == "helper" && call.message == "Reply with exactly PEER_OK." && call.route == .chat)
+        // The live frames carry it to the chat.
+        var frame = try #require(frames.first?.object)
+        var payload = try #require(frame["payload"]?.object), data = try #require(payload["data"]?.object)
+        data["args"] = .object(["sessionKey": .string("agent:helper:main"), "message": .string("Ready?")])
+        payload["data"] = .object(data)
+        frame["payload"] = .object(payload)
+        let start = try #require(try scripted.events(.object(frame)).first { $0.type == "tool.start" })
+        #expect(start.payload["args"]?.object?["agentId"] == .string("helper"))
+        // The bot's own chats, by key or by the name they have for the bot itself, are nobody else.
+        for own in ["agent:main:main", "agent:MAIN:bighelp:7eda8d26-836c-4a13-a466-9be12aca9eb2", "main"] {
+            #expect(try asked(#"{"message":"hello","sessionKey":"\#(own)"}"#, by: session) == nil)
+        }
+        // Another bot asking the Gateway's default one: the app knows that bot as "default".
+        let helper = OpenClawSession(id: "helper-chat", profile: "helper", key: "agent:helper:main", row: [:])
+        #expect(try asked(#"{"message":"hello","sessionKey":"agent:main:main"}"#, by: helper)?.targetID == "default")
+        #expect(try asked(#"{"message":"hello","sessionKey":"agent:helper:notes"}"#, by: helper) == nil)
+        // Every other tool keeps its arguments.
+        let given = JSON.object(["sessionKey": .string("agent:helper:main")])
+        #expect(gateway.addressed(.string("sessions_history"), given, by: session) == given)
+    }
+
     // MARK: The computer's page
 
     /// `update.status` for an admin pairing on a Gateway that found nothing newer.

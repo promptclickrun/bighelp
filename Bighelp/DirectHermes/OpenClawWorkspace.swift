@@ -84,6 +84,9 @@ final class OpenClawWorkspace {
         return result
     }
 
+    /// The app's name for a bot the roster has listed; nil for one it hasn't.
+    func listedProfile(_ agentID: String) -> String? { directory.first { $0.id == agentID }?.profile }
+
     func agent(_ profile: String) async throws -> Agent {
         let agents = try await roster()
         if let existing = agents.first(where: { $0.profile == profile }) { return existing }

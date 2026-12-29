@@ -102,6 +102,20 @@ extension OpenClawSession {
 }
 
 extension OpenClawGateway {
+    /// A bot asks another with `sessions_send`, and OpenClaw's guide has it name the other bot's chat by key
+    /// (`agent:helper:main`) as often as the bot itself. The app reads who was asked from `agentId`, so the
+    /// key of another bot's chat fills that in. One of the bot's own chats names nobody.
+    func addressed(_ tool: JSON?, _ arguments: JSON?, by session: OpenClawSession) -> JSON? {
+        guard tool == .string("sessions_send"), var fields = arguments?.object, fields["agentId"] == nil,
+              let key = fields["sessionKey"]?.string?.split(separator: ":", maxSplits: 2), key.count == 3, key[0] == "agent",
+              let own = session.key.split(separator: ":", maxSplits: 2).dropFirst().first,
+              key[1].lowercased() != own.lowercased() else { return arguments }
+        fields["agentId"] = .string(workspace.listedProfile(String(key[1])) ?? String(key[1]))
+        return .object(fields)
+    }
+}
+
+extension OpenClawGateway {
     static func text(_ value: JSON?) -> String {
         if let text = value?.string { return text }
         return (value?.array ?? []).compactMap { part -> String? in
@@ -190,6 +204,7 @@ extension OpenClawGateway {
                     if phase == "result" { session.dispatched[toolID] = nil }
                 }
             }
+            p["args"] = addressed(p["name"], p["args"], by: session)
             p["result"] = tool["result"] ?? tool["partialResult"]
             if tool["isError"]?.boolean == true {
                 // A steer ends the wait for a running tool so the bot can read it. The tool did not fail.
@@ -448,6 +463,7 @@ extension OpenClawGateway {
                         name = inner
                         arguments = arguments.object?["args"] ?? .object([:])
                     }
+                    arguments = addressed(.string(name), arguments, by: session) ?? arguments
                     var call: Object = ["id": .string(id), "function": .object(["name": .string(name), "arguments": arguments])]
                     call["parent"] = block["parentToolCallId"]
                     return .object(call)

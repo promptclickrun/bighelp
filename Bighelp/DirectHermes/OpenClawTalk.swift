@@ -16,6 +16,8 @@ final class OpenClawTalk {
     private var sequence = 0
     private var closed = false
     private var started = false
+    /// Work the call started in its chat and that still runs.
+    private var consults = Set<String>()
 
     init(session: OpenClawSession, localID: String) {
         self.session = session
@@ -41,8 +43,30 @@ final class OpenClawTalk {
                   text.utf8.count <= 32_768 else { return }
             value = ["kind": .string(type.hasSuffix(".done") ? "transcript_done" : "transcript_delta"),
                      "role": .string(type.hasPrefix("output.") ? "assistant" : "user"), "text": .string(text)]
+        case "turn.cancelled":
+            // The reply was cut off: what the screen showed of it is no longer being said.
+            value["kind"] = .string("audio_cleared")
         default: return // Never dispatch a tool from a caption or a transport event.
         }
+        post(value)
+    }
+
+    /// A chat event of the call's own chat. The Gateway runs what the voice model asks the bot for
+    /// as a run there, under an ID it starts with "talk-"; the call screen shows that as working,
+    /// where Hermes' call says so itself.
+    func observe(_ payload: Object) {
+        guard !closed, remoteID != nil, payload["sessionKey"] == .string(session.key),
+              let run = payload["runId"]?.string, run.hasPrefix("talk-"), run.utf8.count <= 180,
+              let state = payload["state"]?.string else { return }
+        if ["final", "error", "aborted"].contains(state) {
+            guard consults.remove(run) != nil else { return }
+            post(["kind": .string("delegation_status"), "state": .string("result_sent"), "delegationId": .string(run)])
+        } else if consults.count < 8, consults.insert(run).inserted {
+            post(["kind": .string("delegation_status"), "state": .string("working"), "delegationId": .string(run)])
+        }
+    }
+
+    private func post(_ value: Object) {
         sequence += 1
         events.append(.object(["sequence": .integer(sequence), "event": .object(value)]))
         if events.count > 128 { events.removeFirst() }

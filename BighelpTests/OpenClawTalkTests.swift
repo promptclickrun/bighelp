@@ -175,4 +175,46 @@ struct OpenClawTalkTests {
         #expect(try await computer.gateway.handlesTalk("native.voice.transcript", other, hasCompanion: true) == false)
         #expect(try await computer.gateway.handlesTalk("native.voice.transcript", other, hasCompanion: false) == false)
     }
+
+    // MARK: What the call screen is told
+
+    @Test func aCutOffReplyClearsItsCaption() async throws {
+        let computer = try Computer()
+        try await computer.call()
+        try computer.hear("session.ready", turn: nil, payload: .object(["voiceSessionId": .string(Self.remote)]))
+        try computer.hear("output.text.delta", payload: .object(["text": .string("Two things: the rep")]))
+        // The person talks over the reply: the provider cancels its response and the Gateway ends the turn so.
+        try computer.hear("turn.cancelled", final: true, payload: .object([:]))
+        // A turn that simply ends says nothing more to the screen.
+        try computer.hear("turn.ended", final: true, payload: .object([:]))
+        let kinds = try await computer.events().compactMap { $0["kind"]?.string }
+        #expect(kinds == ["started", "transcript_delta", "audio_cleared"])
+    }
+
+    @Test func workTheCallStartsInItsChatShowsAsWorkingUntilItEnds() async throws {
+        let computer = try Computer()
+        try await computer.call()
+        // Recorded: a call's consult runs in the call's chat under a run ID the Gateway starts with "talk-".
+        let run = "talk-5189cc11374a080edd1581e667d301701c1891d14e5e27bb0520e9b67a912df4"
+        let frames = [
+            #"{"type":"event","event":"chat","payload":{"runId":"\#(run)","sessionKey":"\#(Self.key)","agentId":"main","seq":1,"state":"status","phase":"preparing_workspace"},"recipientProfileId":"gateway-owner"}"#,
+            #"{"type":"event","event":"chat","payload":{"runId":"\#(run)","sessionKey":"\#(Self.key)","agentId":"main","seq":6,"state":"delta","deltaText":"CONSU","message":{"role":"assistant","content":[{"type":"text","text":"CONSU"}],"timestamp":1798512656838}},"recipientProfileId":"gateway-owner"}"#,
+            #"{"type":"event","event":"chat","payload":{"runId":"\#(run)","sessionKey":"\#(Self.key)","agentId":"main","seq":11,"state":"final","stopReason":"stop","message":{"role":"assistant","content":[{"type":"text","text":"CONSULT_OK"}],"timestamp":1798512656943,"openclawDisplayContent":[]}},"recipientProfileId":"gateway-owner"}"#,
+        ]
+        _ = try computer.gateway.receive(Self.decoded(frames[0]))
+        _ = try computer.gateway.receive(Self.decoded(frames[1]))
+        var events = try await computer.events()
+        #expect(events == [["kind": .string("delegation_status"), "state": .string("working"), "delegationId": .string(run)]])
+        _ = try computer.gateway.receive(Self.decoded(frames[2]))
+        events = try await computer.events(after: 1)
+        #expect(events == [["kind": .string("delegation_status"), "state": .string("result_sent"), "delegationId": .string(run)]])
+
+        // A message the person types into the chat meanwhile is a turn of the chat, not work of the call.
+        let typed = frames[0].replacingOccurrences(of: run, with: "0d1a65a2-6a2c-4b93-8a67-0c6a2f2a3a10")
+        _ = try computer.gateway.receive(Self.decoded(typed))
+        // Nor is another chat's work this call's.
+        let elsewhere = frames[0].replacingOccurrences(of: Self.key, with: "agent:main:bighelp:another-chat")
+        _ = try computer.gateway.receive(Self.decoded(elsewhere))
+        #expect(try await computer.events(after: 2).isEmpty)
+    }
 }

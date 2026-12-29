@@ -110,6 +110,7 @@ final class OpenClawGateway {
             for dictation in dictations.values { dictation.receive(payload) }
             return []
         }
+        if name == "chat" { for voice in talks.values { voice.observe(payload) } }
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }

@@ -35,7 +35,6 @@ final class OpenClawGateway {
     var helpers: [String: OpenClawSubagent] = [:]
     /// The tool each running chat is in, by session key.
     var working: [String: String] = [:]
-    var selectedProjects: [String: String] = [:]
     var coreReads: [String: (workspace: String, version: JSON)] = [:]
     var publish: (([Wire]) -> Void)?
     var questions = Set<String>()
@@ -60,6 +59,7 @@ final class OpenClawGateway {
         workspace = OpenClawWorkspace(scope: scope, call: call)
         self.call = call
         projectState.scope = scope
+        workspace.forgetProjects = { [projectState] in projectState.forget($0) }
     }
 
     func receive(_ frame: JSON) throws -> [Wire] {
@@ -168,6 +168,10 @@ final class OpenClawGateway {
         return task.session
     }
 
+    /// What the Gateway refuses in an archived chat (`bringBack`).
+    private static let startsWork: Set<String> = ["prompt.submit", "session.queue", "prompt.background", "prompt.btw",
+        "slash.exec", "command.dispatch", "session.compress", "session.undo"]
+
     func rpc(_ method: String, _ params: Object) async throws -> JSON {
         if method == "profiles.create" {
             guard scopes.contains("operator.admin"), methods.contains("agents.create") else {
@@ -220,6 +224,7 @@ final class OpenClawGateway {
                 for alias in aliases.prefix(32) where items.count < 2048 {
                     guard alias.hasPrefix("/"), (2...128).contains(alias.utf8.count),
                           !alias.contains(where: { $0.isWhitespace || $0.isNewline }),
+                          !Self.emptiesChat.contains(alias.lowercased()),
                           seen.insert(alias.lowercased()).inserted else { continue }
                     let detail = command["description"]?.string ?? ""
                     items.append(.array([.string(alias), .string(String(detail.prefix(512)))]))
@@ -236,6 +241,7 @@ final class OpenClawGateway {
             let stored = ["session.resume", "session.archive", "session.set_hidden", "session.delete"]
             let session = try await resolve(id: id, profile: params["profile"]?.string)
             guard session.attached || stored.contains(method) else { throw DirectHermesError.rpcRejected(code: 4001) }
+            if Self.startsWork.contains(method) { try await bringBack(session) }
             switch method {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)

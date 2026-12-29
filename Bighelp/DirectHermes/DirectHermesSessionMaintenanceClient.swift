@@ -9,6 +9,8 @@ struct HermesSessionStoreStats: Equatable, Sendable {
     let messages: Int
     let bySource: [String: Int]
     let emptyEndedCount: Int
+    /// An OpenClaw computer added without Manage this Gateway. Never so on Hermes.
+    var deletesArchivedOnly = false
 }
 
 struct HermesSessionMaintenanceItem: Identifiable, Equatable, Sendable {
@@ -24,13 +26,15 @@ struct HermesSessionMaintenanceItem: Identifiable, Equatable, Sendable {
     let archived: Bool
     let hidden: Bool
     let active: Bool
+    /// The branch of the worktree that goes with the chat. OpenClaw only: Hermes keeps worktrees.
+    var worktreeBranch: String? = nil
 
     func withRuntimeActive(_ active: Bool) -> Self {
         .init(
             id: id, profileID: profileID, title: title, source: source,
             preview: preview, startedAt: startedAt, lastActive: lastActive,
             endedAt: endedAt, messageCount: messageCount, archived: archived,
-            hidden: hidden, active: active
+            hidden: hidden, active: active, worktreeBranch: worktreeBranch
         )
     }
 }
@@ -346,7 +350,8 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
             archived: try Self.count(row["archived"]),
             messages: try Self.count(row["messages"]),
             bySource: bySource,
-            emptyEndedCount: empty
+            emptyEndedCount: empty,
+            deletesArchivedOnly: row["openclaw_deletes_archived_only"]?.boolean == true
         )
     }
 
@@ -1091,14 +1096,33 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
         }
         for id in sessionIDs {
             try requireOwner()
-            let response = try await native.nativeResponse(.init(
-                path: "/api/sessions/\(try Self.pathComponent(id))", method: .get,
-                query: [.init(name: "profile", value: profileID)], maximumResponseBytes: 64 * 1_024
-            ), requestGuard: nil)
+            let response: DirectHermesHTTP.Response
+            do {
+                response = try await native.nativeResponse(.init(
+                    path: "/api/sessions/\(try Self.pathComponent(id))", method: .get,
+                    query: [.init(name: "profile", value: profileID)], maximumResponseBytes: 64 * 1_024
+                ), requestGuard: nil)
+            } catch DirectHermesError.rpcRejected(code: -32601, _) {
+                // An OpenClaw computer has no such route to answer 404. Its list, archived and hidden chats
+                // too, says what is gone.
+                return try await requireUnlisted(profileID: profileID, sessionIDs: sessionIDs)
+            }
             try requireOwner()
             guard response.http.statusCode == 404 else {
                 throw HermesSessionMaintenanceError.outcomeUnknown
             }
+        }
+    }
+
+    private func requireUnlisted(profileID: String, sessionIDs: [String]) async throws {
+        let value = try await requestRPC("session.list", params: [
+            "profile": .string(profileID), "include_hidden": .boolean(true),
+            "limit": .integer(Self.maximumSessionCount),
+        ])
+        guard let rows = value.object?["sessions"]?.array else { throw HermesSessionMaintenanceError.outcomeUnknown }
+        let listed = Set(rows.compactMap { $0.object?["id"]?.string.map { Data($0.utf8) } })
+        guard listed.isDisjoint(with: sessionIDs.map { Data($0.utf8) }) else {
+            throw HermesSessionMaintenanceError.outcomeUnknown
         }
     }
 
@@ -1110,7 +1134,11 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
 
     private func mutateHTTP(_ request: DirectHermesHTTPRequest) async throws -> BighelpJSONValue {
         do { return try await requestHTTP(request) }
-        catch {
+        catch DirectHermesError.rpcRejected(code: 4030, let refusal) where refusal.openClaw && refusal.text != nil {
+            // OpenClaw's adapter says what was not done, and why. Hermes' refusals never carry the mark.
+            try requireOwner()
+            throw DirectHermesError.rpcRejected(code: 4030, message: refusal)
+        } catch {
             try requireOwner()
             throw HermesSessionMaintenanceError.outcomeUnknown
         }
@@ -1151,7 +1179,8 @@ final class DirectHermesSessionMaintenanceClient: HermesSessionMaintenanceManagi
             endedAt: endedAt, messageCount: try optionalCount(row["message_count"]) ?? 0,
             archived: try flag(row["archived"], fallback: false),
             hidden: try flag(row["hidden"], fallback: false),
-            active: try flag(row["is_active"], fallback: endedAt == nil)
+            active: try flag(row["is_active"], fallback: endedAt == nil),
+            worktreeBranch: try optionalText(row["openclaw_worktree_branch"], maximum: 1_024)
         )
     }
 

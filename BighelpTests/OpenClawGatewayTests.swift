@@ -317,10 +317,12 @@ extension OpenClawGatewayTests {
             #expect(method == "commands.list")
             return .object(["commands": .array([
                 .object(["name": .string("help"), "textAliases": .array([.string("/help"), .string("/h"), .string("/H")])]),
+                .object(["name": .string("new"), "scope": .string("both"), "textAliases": .array([.string("/new")])]),
+                .object(["name": .string("reset"), "scope": .string("both"), "textAliases": .array([.string("/reset")])]),
                 .object(["name": .string("internal"), "scope": .string("native")])])])
         }
         let catalog = try await client.rpc("commands.catalog", [:])
-        // And Hermes' /plan, which the adapter answers itself.
+        // And Hermes' /plan, which the adapter answers itself. Never the two that wipe the chat (`turn`).
         #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h", "/plan"])
         let reader = try gateway(scopes: ["operator.read"]) { _, _ in .object(["commands": .array([])]) }
         #expect(try await reader.rpc("commands.catalog", [:]).object?["pairs"] == .array([]))

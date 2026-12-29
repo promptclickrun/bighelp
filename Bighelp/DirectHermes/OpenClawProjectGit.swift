@@ -303,7 +303,7 @@ extension OpenClawGateway {
         }
     }
 
-    private func worktreeGone(kept: Bool) -> String {
+    func worktreeGone(kept: Bool) -> String {
         guard kept else {
             return "This chat's worktree was removed, and its changes can't be brought back. Start a new chat to go on "
                 + "with the project"

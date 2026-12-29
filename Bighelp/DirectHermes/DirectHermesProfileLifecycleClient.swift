@@ -516,7 +516,11 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
 
     private func mutateHTTP(_ request: DirectHermesHTTPRequest) async throws -> BighelpJSONValue {
         do { return try await requestHTTP(request) }
-        catch {
+        catch DirectHermesError.rpcRejected(code: 4030, let refusal) where refusal.openClaw && refusal.text != nil {
+            // OpenClaw's adapter says why nothing was done. Hermes' refusals never carry the mark.
+            try requireOwner()
+            throw HermesProfileLifecycleError.rejected(refusal.text ?? "")
+        } catch {
             try requireOwner()
             throw HermesProfileLifecycleError.outcomeUnknown
         }

@@ -288,6 +288,10 @@ extension OpenClawGateway {
         return events
     }
 
+    /// Hermes' two for a new chat leave the one they are typed in as it is. The Gateway's start the same chat over:
+    /// its messages leave it for good, as far as the app can show them.
+    static let emptiesChat = ["/new", "/reset"]
+
     private static func isCommand(_ text: String) -> Bool {
         text.drop(while: \.isWhitespace).first.map { "/!".contains($0) } ?? false
     }
@@ -307,6 +311,11 @@ extension OpenClawGateway {
         if method == "slash.exec" || method == "command.dispatch", let task = Self.argument(of: "/plan", in: text) {
             // Hermes' own answer to /plan: the prompt to send as the person's message. Nothing has run.
             return .object(["type": .string("send"), "message": .string(Self.planPrompt(task))])
+        }
+        for command in Self.emptiesChat where Self.argument(of: command, in: text.lowercased()) != nil {
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "\(command) empties this chat on OpenClaw, and nothing here brings it back. Start another one with New chat",
+                openClaw: true))
         }
         // Hermes calls it /compress. The Gateway's command is /compact, with the same words after it.
         if let focus = Self.argument(of: "/compress", in: text) { text = focus.isEmpty ? "/compact" : "/compact " + focus }

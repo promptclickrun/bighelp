@@ -32,7 +32,10 @@ struct OpenClawTool: Equatable {
         "conversations_send": ("send_message", [:]), "conversations_turn": ("send_message", [:]),
         "skills_read": ("skill_view", ["relativePath": "file_path"]),
         "automations": ("cronjob_manage", [:]), "cron": ("cronjob_manage", [:]),
-        "ask_user": ("clarify", [:])
+        "ask_user": ("clarify", [:]),
+        // Hermes has these two under the same names, and words them as any other tool. OpenClaw's have words of
+        // their own (`BighelpToolActivityCatalog`), so they need another name.
+        "tool_search": ("openclaw_tool_search", [:]), "tool_describe": ("openclaw_tool_describe", [:])
     ]
 
     /// `arguments` is nil where a call's arguments aren't known: a helper's step, a bot at work. `details` is

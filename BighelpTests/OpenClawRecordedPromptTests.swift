@@ -45,6 +45,11 @@ struct OpenClawRecordedPromptTests {
     {"type":"event","event":"agent","payload":{"runId":"37295140-b1db-41ff-b630-569d3dabaaaf","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","sessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff","stream":"lifecycle","data":{"phase":"waiting-approval","approvalId":"8c6d44ae-178d-42ab-8446-86665d457082","toolCallId":"call_fake_64","command":"touch ops-watcher.txt","host":"gateway"},"agentId":"main","seq":10,"ts":1798510827135},"seq":13,"recipientProfileId":"gateway-owner"}
     """#
 
+    /// The next thing it is told, once the yes was given. The command itself says nothing until it is done.
+    static let waitIsOver = #"""
+    {"type":"event","event":"agent","payload":{"runId":"37295140-b1db-41ff-b630-569d3dabaaaf","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","sessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff","stream":"lifecycle","data":{"phase":"approval-resolved","approvalId":"8c6d44ae-178d-42ab-8446-86665d457082","toolCallId":"call_fake_64"},"agentId":"main","seq":10,"ts":1798510827135},"seq":14,"recipientProfileId":"gateway-owner"}
+    """#
+
     static let runStarted = #"""
     {"type":"event","event":"chat","payload":{"runId":"37295140-b1db-41ff-b630-569d3dabaaaf","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","agentId":"main","seq":1,"state":"status","phase":"preparing_workspace"},"seq":2,"recipientProfileId":"gateway-owner"}
     """#
@@ -243,6 +248,48 @@ struct OpenClawRecordedPromptTests {
         _ = try stopped.gateway.receive(try Self.event(Self.runStopped))
         for _ in 0..<100 { await Task.yield() }
         #expect(stopped.published.isEmpty)
+    }
+
+    /// The command then runs, for minutes at times. Its row must not go on saying that it waits.
+    @Test func theLineGoesOnceTheOtherDeviceAnswered() async throws {
+        let watcher = try Recorded()
+        _ = try watcher.gateway.receive(try Self.event(Self.runStarted))
+        _ = try watcher.gateway.receive(try Self.event(Self.waitsElsewhere))
+        for _ in 0..<100 where watcher.published.isEmpty { await Task.yield() }
+        _ = try watcher.gateway.receive(try Self.event(Self.waitIsOver))
+        guard case .event(let cleared) = try #require(watcher.published.last) else { throw DirectHermesError.invalidResponse }
+        #expect(watcher.published.count == 2 && cleared.type == "tool.progress")
+        #expect(cleared.payload["tool_id"] == .string("call_fake_64") && cleared.payload["context"] == .string(""))
+        #expect(cleared.payload["args"] == .object(["command": .string("touch ops-watcher.txt")]))
+        _ = try watcher.gateway.receive(try Self.event(Self.waitIsOver))
+        #expect(watcher.published.count == 2)
+
+        // Answered before this device had looked: no line at all.
+        let late = try Recorded()
+        _ = try late.gateway.receive(try Self.event(Self.runStarted))
+        _ = try late.gateway.receive(try Self.event(Self.waitsElsewhere))
+        _ = try late.gateway.receive(try Self.event(Self.waitIsOver))
+        for _ in 0..<100 { await Task.yield() }
+        #expect(late.published.isEmpty)
+    }
+
+    /// The Gateway can say that the run waits after the person has answered: the card is gone by then, and so
+    /// is the request from the Gateway's list.
+    @Test func aDeviceThatAnsweredAtOnceNeverReadsThatItWaitsForAnother() async throws {
+        let asked = try Recorded()
+        _ = try asked.gateway.receive(try Self.event(Self.runStarted))
+        var listed = try Self.payload(Self.execRequested)
+        listed["id"] = .string("8c6d44ae-178d-42ab-8446-86665d457082")
+        var requested = try #require(try Self.event(Self.execRequested).object)
+        requested["payload"] = .object(listed)
+        guard case .request(let request) = try #require(try asked.gateway.receive(.object(requested)).first) else {
+            throw DirectHermesError.invalidResponse
+        }
+        asked.replies["exec.approval.resolve"] = [.ok(.object(["ok": .boolean(true)]))]
+        #expect(await asked.gateway.answer(request, response: .result(.object(["choice": .string("once"), "all": .boolean(false)]))))
+        _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
+        for _ in 0..<100 { await Task.yield() }
+        #expect(asked.published.isEmpty)
     }
 
     /// The card the chat draws for a request, as the app's prompt store reads it.

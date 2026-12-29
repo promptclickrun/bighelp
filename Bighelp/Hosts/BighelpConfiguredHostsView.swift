@@ -171,7 +171,6 @@ private struct OpenClawGatewayRows: View {
     let registry: BighelpHostRegistry
     @State private var status = OpenClawGatewayStatus()
     @State private var showsRestart = false
-    @State private var note: String?
 
     private var connection: UUID? {
         registry.selectedWorkspace.flatMap { $0.isConnected ? $0.connectionGeneration : nil }
@@ -181,51 +180,47 @@ private struct OpenClawGatewayRows: View {
         registry.selectedWorkspace?.nativeClient?.gatewayAdministration(profile: "default", current: { true })
     }
 
+    private func restart() {
+        var send: (@MainActor () async throws -> Void)?
+        if let service { send = { try await service.restartGateway() } }
+        Task { await status.restart(send) }
+    }
+
     var body: some View {
-        Group {
-            if let toolsNote = status.toolsNote {
-                Label(toolsNote, systemImage: "exclamationmark.triangle")
-                    .accessibilityIdentifier("hosts.openclaw.tools")
+        // The row that is always there reads for all of them: a `.task` on a `Group` with nothing in it never
+        // runs, and before the first answer the other rows have nothing to show.
+        LabeledContent("Version", value: status.facts?.version ?? (connection == nil ? String(localized: "Not connected") : "…"))
+            .accessibilityIdentifier("hosts.openclaw.version")
+            // Read again on each connection: the Gateway comes back from a restart with other answers.
+            .task(id: [registry.generation, connection]) {
+                guard connection != nil, let host = registry.selectedHost else { return }
+                await status.read(facts: {
+                    guard let service else { throw WorkspaceClientError.transportUnavailable }
+                    return try await service.gatewayFacts()
+                }, plugin: {
+                    guard let workspace = registry.selectedWorkspace else { throw WorkspaceClientError.transportUnavailable }
+                    return try await workspace.openClawPluginContext(for: host, generation: registry.generation)
+                })
             }
-            if let facts = status.facts {
-                LabeledContent("Version", value: facts.version)
-                if let update = facts.updateAvailable {
-                    LabeledContent("Update available", value: update)
-                }
-                if facts.canRestart {
-                    Button("Restart Gateway") { showsRestart = true }
-                        .accessibilityIdentifier("hosts.openclaw.restart")
-                }
+            .alert("Restart the OpenClaw Gateway?", isPresented: $showsRestart) {
+                Button("Restart", role: .destructive) { restart() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts.")
             }
-            if let note {
-                Text(note).foregroundStyle(.secondary)
-            }
+        if let update = status.facts?.updateAvailable {
+            LabeledContent("Update available", value: update)
         }
-        // Read again on each connection: the Gateway comes back from a restart with other answers.
-        .task(id: [registry.generation, connection]) {
-            guard connection != nil, let host = registry.selectedHost else { return }
-            await status.read(facts: {
-                guard let service else { throw WorkspaceClientError.transportUnavailable }
-                return try await service.gatewayFacts()
-            }, plugin: {
-                guard let workspace = registry.selectedWorkspace else { throw WorkspaceClientError.transportUnavailable }
-                return try await workspace.openClawPluginContext(for: host, generation: registry.generation)
-            })
+        if let toolsNote = status.toolsNote {
+            Label(toolsNote, systemImage: "exclamationmark.triangle")
+                .accessibilityIdentifier("hosts.openclaw.tools")
         }
-        .alert("Restart the OpenClaw Gateway?", isPresented: $showsRestart) {
-            Button("Restart", role: .destructive) {
-                Task {
-                    do {
-                        try await service?.restartGateway()
-                        note = "The Gateway is restarting. Bighelp connects again by itself."
-                    } catch {
-                        note = "The Gateway did not confirm the restart."
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts.")
+        if status.facts?.canRestart == true, connection != nil {
+            Button("Restart Gateway") { showsRestart = true }
+                .accessibilityIdentifier("hosts.openclaw.restart")
+        }
+        if let note = status.note {
+            Text(note).foregroundStyle(.secondary)
         }
     }
 }

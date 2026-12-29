@@ -3,8 +3,8 @@ import Testing
 @testable import Bighelp
 
 /// The app's own Hermes clients, pointed at the adapter the way `DirectHermesClient` points them:
-/// socket calls go to `rpc`, HTTP routes to `http`. A plain HTTP read of a Hermes route goes to the
-/// Gateway's own web server, which answered 404 "Not Found" for every one tried.
+/// socket calls go to `rpc`, HTTP routes to `http`. A read of a Hermes route past the adapter never
+/// leaves the app on an OpenClaw computer (`DirectHermesAuthenticator.authenticatedResponse`).
 @MainActor
 final class OpenClawAdaptedHost: DirectHermesRPC, DirectHermesAuthenticatedHTTP, DirectHermesNativeHTTP {
     var onEvent: ((DirectHermesEvent) -> Void)?
@@ -30,6 +30,7 @@ final class OpenClawAdaptedHost: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
 
     func nativeResponse(_ request: DirectHermesHTTPRequest,
                         requestGuard: DirectHermesNativeRequestGuard?) async throws -> DirectHermesHTTP.Response {
+        guard request.path.hasPrefix("/api/plugins/loopdy/") else { throw DirectHermesError.rpcRejected(code: -32601) }
         let url = try #require(URL(string: "https://gateway.example" + request.path))
         let answer = try #require(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil,
                                                   headerFields: ["Content-Type": "text/plain; charset=utf-8"]))
@@ -52,7 +53,7 @@ struct OpenClawComputerOperationsTests {
     static let roster = #"""
     [{"id":"main","name":"Main","workspace":"/home/sample/workspace","workspaceGit":false,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full"},
      {"id":"spare","name":"spare","identity":{"name":"spare"},"workspace":"/home/sample/workspace/spare","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514416389},
-     {"id":"tidy","name":"tidy","identity":{"name":"tidy"},"workspace":"/home/sample/workspace/tidy","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514414660}]
+     {"id":"tidy","name":"tidy","identity":{"name":"tidy"},"workspace":"/home/sample/thesis","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514414660}]
     """#
     static let skillNames = #"{"skills":[{"name":"canvas"},{"name":"github"},{"name":"healthcheck"}]}"#
     static let deleted = #"""
@@ -62,25 +63,152 @@ struct OpenClawComputerOperationsTests {
     static let needsAdmin = #"{"code":"FORBIDDEN","message":"missing scope: operator.admin","details":{"code":"MISSING_SCOPE","missingScope":"operator.admin","requiredScopes":["operator.admin"]}}"#
     static let legacyOwner = #"{"code":"INVALID_REQUEST","message":"Agent \"spare\" owns the legacy shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry."}"#
 
-    /// A Gateway with three bots that removes one the way the real one did.
-    private func bots(scopes: [String] = admin) throws -> (OpenClawScriptedGateway, DirectHermesProfileLifecycleClient) {
-        let scripted = try OpenClawScriptedGateway(methods: ["agents.delete", "skills.status"], scopes: scopes)
+    /// The folders on the Gateway's computer: each with its files and when they were written, in milliseconds.
+    @MainActor private final class Folders {
+        /// The real roster's folders, as `workspace` in `agents.list`. `tidy` got one of the person's own.
+        var files: [String: [String: Int]] = [
+            "/home/sample/workspace/spare": ["SOUL.md": 1_798_514_416_000],
+            "/home/sample/thesis": ["SOUL.md": 1_798_514_414_000, "MEMORY.md": 1_798_514_500_000, "chapter1.md": 1_798_514_600_000]]
+        var trash: [String] = []
+
+        /// OpenClaw writes its templates into a bot's folder where they are missing, and leaves what is there.
+        func seed(_ folder: String, at time: Int) {
+            for name in ["AGENTS.md", "SOUL.md", "USER.md", "BOOTSTRAP.md"] where files[folder]?[name] == nil {
+                files[folder, default: [:]][name] = time
+            }
+        }
+    }
+
+    /// A Gateway with three bots that makes, moves and removes them the way the real one did.
+    private func bots(scopes: [String] = admin, folders: Folders? = nil, plugin: [String: Object]? = nil)
+        throws -> (OpenClawScriptedGateway, DirectHermesProfileLifecycleClient) {
+        let scripted = try OpenClawScriptedGateway(methods: ["agents.create", "agents.update", "agents.delete", "agents.files.list",
+            "skills.status", "chat.send"] + (plugin == nil ? [] : ["bighelp.preferences"]), scopes: scopes)
+        let folders = folders ?? Folders()
         scripted.agents = try #require(try OpenClawScriptedGateway.json(Self.roster).array)
+        var saved = plugin ?? [:]
+        var revisions = saved.mapValues { _ in 1 }
+        func index(_ id: JSON?) throws -> Int {
+            try #require(scripted.agents.firstIndex { $0.object?["id"] == id })
+        }
+        func folder(_ id: JSON?) throws -> String { try #require(scripted.agents[index(id)].object?["workspace"]?.string) }
         scripted.answer = { [unowned scripted] method, params in
             switch method {
             case "skills.status": return try OpenClawScriptedGateway.json(Self.skillNames)
+            case "agents.create":
+                #expect(Set(params.keys) == ["name", "agentId", "onboarding"])
+                let made = 1_798_600_000_000
+                let path = "/home/sample/workspace/" + (try #require(params["agentId"]?.string))
+                folders.seed(path, at: made - 800)
+                scripted.agents.append(.object(["id": params["agentId"] ?? .null, "name": params["name"] ?? .null,
+                                                "workspace": .string(path), "createdAt": .integer(made)]))
+                return .object(["ok": .boolean(true), "agentId": params["agentId"] ?? .null, "workspace": .string(path)])
+            case "agents.update":
+                let at = try index(params["agentId"])
+                let path = try #require(params["workspace"]?.string)
+                folders.seed(path, at: 1_798_600_001_000)
+                scripted.agents[at] = .object((scripted.agents[at].object ?? [:]).merging(["workspace": .string(path)]) { $1 })
+                return .object(["ok": .boolean(true), "agentId": params["agentId"] ?? .null])
+            case "agents.files.list":
+                let path = try folder(params["agentId"])
+                let files = ["AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md"].map { name -> JSON in
+                    guard let time = folders.files[path]?[name] else { return .object(["name": .string(name), "missing": .boolean(true)]) }
+                    return .object(["name": .string(name), "missing": .boolean(false), "updatedAtMs": .integer(time)])
+                }
+                return .object(["agentId": params["agentId"] ?? .null, "workspace": .string(path), "files": .array(files)])
             case "agents.delete":
                 if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
                 if params["agentId"] == .string("spare") { throw try scripted.refusal(Self.legacyOwner) }
                 #expect(params == ["agentId": .string("tidy")])
+                let path = try folder(params["agentId"])
                 scripted.agents.removeAll { $0.object?["id"] == .string("tidy") }
+                // A folder that another bot's folder holds, or lies in, stays. Any other goes to the Trash whole.
+                let shared = scripted.agents.compactMap { $0.object?["workspace"]?.string }.contains {
+                    $0 == path || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/")
+                }
+                if !shared, folders.files.removeValue(forKey: path) != nil { folders.trash.append(path) }
                 return try OpenClawScriptedGateway.json(Self.deleted)
+            case "bighelp.preferences":
+                guard params["agent"]?.string != nil, let item = params["item"]?.string,
+                      (try? index(params["agent"])) != nil else { throw DirectHermesError.invalidResponse }
+                if let value = params["value"]?.object {
+                    #expect(params["revision"]?.integer == revisions[item] ?? 0)
+                    saved[item] = value
+                    revisions[item, default: 0] += 1
+                    return .object(["revision": .integer(revisions[item] ?? 0)])
+                }
+                return .object(["revision": .integer(revisions[item] ?? 0), "value": saved[item].map(JSON.object) ?? .null])
             default: throw DirectHermesError.invalidResponse
             }
         }
         let host = try OpenClawAdaptedHost(scripted)
         let owner = host.owner
         return (scripted, DirectHermesProfileLifecycleClient(rpc: host, http: host, owner: owner, currentOwner: { owner }))
+    }
+
+    /// OpenClaw keeps a bot's instructions, its memory and the person's files in one folder. Hermes leaves a
+    /// bot's working folder alone, so this one stays too, and what goes to the Trash is an empty one.
+    @Test func deleteBotLeavesItsFolderAndEveryFileInIt() async throws {
+        let folders = Folders()
+        let (scripted, client) = try bots(folders: folders)
+        let review = try await client.prepareDelete(profileID: "tidy")
+        _ = try await client.delete(reviewed: review) { _ in }
+        #expect(folders.files["/home/sample/thesis"]?.keys.contains("chapter1.md") == true)
+        #expect(folders.trash == ["/home/sample/thesis-bighelp-deleted-tidy"])
+        #expect(!scripted.agents.contains { $0.object?["id"] == .string("tidy") })
+    }
+
+    @Test func aBotThatCouldNotBeDeletedHasItsFolderBack() async throws {
+        let folders = Folders()
+        let (scripted, client) = try bots(folders: folders)
+        let review = try await client.prepareDelete(profileID: "spare")
+        await #expect(throws: (any Error).self) { try await client.delete(reviewed: review) { _ in } }
+        #expect(scripted.agents[1].object?["workspace"] == .string("/home/sample/workspace/spare"))
+        // Beside the default bot's folder: inside it, the empty one would stay there for good.
+        #expect(scripted.calls.filter { $0.method == "agents.update" }.map { $0.params["workspace"] }
+            == [.string("/home/sample/workspace-bighelp-deleted-spare"), .string("/home/sample/workspace/spare")])
+        #expect(folders.trash.isEmpty)
+    }
+
+    /// The folder of a deleted bot is still there under its name.
+    @Test func aNewBotNeverStartsInTheFolderOfADeletedOne() async throws {
+        let folders = Folders()
+        folders.files["/home/sample/workspace/sam"] = ["SOUL.md": 1_798_000_000_000, "MEMORY.md": 1_798_000_100_000]
+        folders.files["/home/sample/workspace/sam-2"] = ["SOUL.md": 1_798_000_200_000]
+        let (scripted, _) = try bots(folders: folders)
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("sam")])
+        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/sam-3"))
+        #expect(folders.files["/home/sample/workspace/sam"]?["SOUL.md"] == 1_798_000_000_000)
+        // One whose name nobody had stays where OpenClaw put it.
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("robin")])
+        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/robin"))
+    }
+
+    /// The plugin keeps a bot's choices by its name, also after the bot is gone.
+    @Test func aNewBotHasNoneOfTheChoicesSavedForADeletedOne() async throws {
+        let old: [String: Object] = ["voice": ["voiceId": .string("deep")], "personalities": ["gruff": .object(["system_prompt": .string("Be gruff.")])],
+                                     "projects": ["abc": .object(["archived": .string("1")])], "avatar": ["found": .boolean(true)],
+                                     "display": ["description": .string("The old one")]]
+        let (scripted, _) = try bots(plugin: old)
+        #expect(scripted.gateway.workspace.sharedAvailable)
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("sam"), "description": .string("New")])
+        for item in ["voice", "personalities", "projects"] {
+            #expect(try await scripted.gateway.workspace.sharedRead("sam", item)?.value == [:])
+        }
+        #expect(try await scripted.gateway.workspace.sharedRead("sam", "avatar")?.value == ["found": .boolean(false)])
+        #expect(try await scripted.gateway.workspace.sharedRead("sam", "display")?.value == ["description": .string("New")])
+    }
+
+    /// Without the plugin they are on this device.
+    @Test func whatThisDeviceKeptForABotGoesWithIt() async throws {
+        let (scripted, client) = try bots()
+        let workspace = try #require(scripted.gateway.workspace as OpenClawWorkspace?)
+        let before = try await workspace.speechChoices(agent: "tidy")
+        try await workspace.setSpeech(.init(voice: "deep", model: "", speed: nil), before: before) { true }
+        #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "deep")
+        let review = try await client.prepareDelete(profileID: "tidy")
+        _ = try await client.delete(reviewed: review) { _ in }
+        #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "")
     }
 
     @Test func deleteBotRemovesItFromTheGateway() async throws {
@@ -98,7 +226,7 @@ struct OpenClawComputerOperationsTests {
         let (scripted, client) = try bots(scopes: Array(Self.admin.dropLast()))
         #expect(!scripted.gateway.workspace.canDeleteAgents)
         let review = try await client.prepareDelete(profileID: "tidy")
-        await #expect(throws: HermesProfileLifecycleError.outcomeUnknown) {
+        await #expect(throws: HermesProfileLifecycleError.rejected("Deleting a bot needs this computer added with Manage this Gateway on")) {
             try await client.delete(reviewed: review) { _ in }
         }
         #expect(!scripted.methods.contains("agents.delete"))
@@ -113,7 +241,8 @@ struct OpenClawComputerOperationsTests {
     @Test func aBotTheGatewayKeepsIsStillThereAfterDelete() async throws {
         let (scripted, client) = try bots()
         let review = try await client.prepareDelete(profileID: "spare")
-        await #expect(throws: HermesProfileLifecycleError.outcomeUnknown) {
+        await #expect(throws: HermesProfileLifecycleError.rejected("OpenClaw did not delete this bot. Agent \"spare\" owns the legacy "
+            + "shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry.")) {
             try await client.delete(reviewed: review) { _ in }
         }
         #expect(scripted.agents.count == 3)
@@ -139,25 +268,30 @@ struct OpenClawComputerOperationsTests {
     static let pearOrder = "442f2437-68ad-4e04-b325-22a08476a67e"
     static let botChat = "20a25b54-0769-4ceb-8f32-63ff146efafc"
     /// A chat that is gone, or whose ID is not the one sent.
+    static let mainChat = #"{"code":"INVALID_REQUEST","message":"Cannot delete the main session (agent:clerk:main)."}"#
+    static let notArchived = #"{"code":"INVALID_REQUEST","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd is not archived. Archive it first, then delete it."}"#
+    static let stillActive = #"{"code":"UNAVAILABLE","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd is still active; try again in a moment."}"#
     static let changed = #"{"code":"INVALID_REQUEST","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd changed before deletion. Retry.","details":{"reason":"session-changed"}}"#
 
     /// The bot's chats as the Gateway kept them. `sessions.describe` answered the list's row without
     /// its last message and with `activitySummary`; a delete took the row away. Times are moved to
-    /// end today, the pear order 100 days ago and the archived apple order 200 days ago.
-    private func chats(scopes: [String] = admin, unsaid: String? = nil) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
+    /// end today, the blank chats half a day ago, the pear order 100 days ago and the archived apple order 200 days ago.
+    private func chats(scopes: [String] = admin, unsaid: String? = nil, busy: String? = nil,
+                       change: [String: Object] = [:]) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
         let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "sessions.delete"], scopes: scopes)
         scripted.agents = [.object(["id": .string("main")]), .object(["id": .string("clerk")])]
         let recorded = try #require(try OpenClawScriptedGateway.json(Self.clerkChats).array).compactMap(\.object)
         let shift = Date().timeIntervalSince1970 * 1000 - 1_798_515_234_777
         var rows = recorded.map { row -> Object in
             var row = row
-            let age: Double = row["sessionId"] == .string(Self.pearOrder) ? 100 : row["sessionId"] == .string(Self.appleOrder) ? 200 : 0
+            let ages = [Self.pearOrder: 100.0, Self.appleOrder: 200, Self.blankOne: 0.5, Self.blankTwo: 0.5]
+            let age = ages[row["sessionId"]?.string ?? ""] ?? 0
             for field in ["createdAt", "updatedAt", "lastActivityAt", "lastInteractionAt", "startedAt"] {
                 if let time = row[field]?.number { row[field] = .number((time + shift - age * 86_400_000).rounded()) }
             }
             // `unsaid`: a row from a Gateway that doesn't say whether the chat has messages.
             if row["sessionId"]?.string == unsaid { row["hasMessages"] = nil }
-            return row
+            return row.merging(change[row["sessionId"]?.string ?? ""] ?? [:]) { _, new in new }
         }
         scripted.answer = { [unowned scripted] method, params in
             switch method {
@@ -172,9 +306,13 @@ struct OpenClawComputerOperationsTests {
                 row["activitySummary"] = .object(["state": .string("unavailable"), "canEnsure": .boolean(true)])
                 return .object(["session": .object(row)])
             case "sessions.delete":
-                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                let archivedOnly = params["archivedOnly"] == .boolean(true)
+                if !scopes.contains("operator.admin"), !archivedOnly { throw try scripted.refusal(Self.needsAdmin) }
                 guard let index = rows.firstIndex(where: { $0["key"] == params["key"] && $0["sessionId"] == params["expectedSessionId"] })
                 else { throw try scripted.refusal(Self.changed) }
+                if rows[index]["isMain"] == .boolean(true) { throw try scripted.refusal(Self.mainChat) }
+                if archivedOnly, rows[index]["archived"] != .boolean(true) { throw try scripted.refusal(Self.notArchived) }
+                if rows[index]["sessionId"]?.string == busy { throw try scripted.refusal(Self.stillActive) }
                 rows.remove(at: index)
                 return .object(["ok": .boolean(true), "key": params["key"] ?? .null, "deleted": .boolean(true),
                                 "archived": .array([.string("/home/sample/state/agents/clerk/sessions/chat.jsonl.deleted.zst")])])
@@ -226,6 +364,16 @@ struct OpenClawComputerOperationsTests {
         #expect(deletions(scripted) == [Self.blankOne])
     }
 
+    /// Another device can have New chat open, with a message half typed. Hermes leaves out what has not ended.
+    @Test func aBlankChatSomeoneJustMadeIsNotAnEmptyChatToDelete() async throws {
+        let made = Date().timeIntervalSince1970 * 1000 - 600_000
+        let (scripted, client) = try chats(change: [Self.blankTwo: ["createdAt": .number(made)]])
+        let review = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(review.count == 1)
+        _ = try await client.deleteEmpty(reviewed: review)
+        #expect(deletions(scripted) == [Self.blankOne])
+    }
+
     @Test func aChatWhoseRowDoesNotSayIsNeverCountedAsEmpty() async throws {
         let (scripted, client) = try chats(unsaid: Self.pearOrder)
         let review = try await client.prepareEmptyDelete(profileID: "clerk")
@@ -263,16 +411,113 @@ struct OpenClawComputerOperationsTests {
         }
     }
 
-    @Test func aPairingWithoutManageDeletesNoChatAndIsToldWhy() async throws {
+    /// Hermes leaves pinned chats out of both.
+    @Test func aPinnedChatIsNeverPrunedNorDeletedAsEmpty() async throws {
+        let pinned: Object = ["pinned": .boolean(true)]
+        let (scripted, client) = try chats(change: [Self.pearOrder: pinned, Self.blankOne: pinned])
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        let empty = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(empty.count == 1)
+        _ = try await client.deleteEmpty(reviewed: empty)
+        #expect(deletions(scripted) == [Self.blankTwo])
+        // Someone who picks one still deletes it.
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.pearOrder])
+        #expect(try await client.deleteBulk(reviewed: review).deleted == 1)
+    }
+
+    /// Deleting a chat deletes its worktree and its branch, pushed or not: OpenClaw has no way to keep them.
+    @Test func aChatWithAWorktreeIsNeverPrunedAndItsDeleteNamesTheBranch() async throws {
+        let tree: Object = ["worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work"),
+            "repoRoot": .string("/home/sample/orchard"), "canonicalWorkspaceDir": .string("/home/sample/orchard")])]
+        var nothingLeft = tree
+        nothingLeft["worktreeState"] = .string("removed-fresh")
+        let (scripted, client) = try chats(change: [Self.pearOrder: tree, Self.blankOne: tree, Self.appleOrder: nothingLeft])
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        #expect(try await client.prepareEmptyDelete(profileID: "clerk").count == 1)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.pearOrder, Self.appleOrder])
+        #expect(review.sessions.map(\.worktreeBranch) == ["openclaw/pear-work", nil])
+        #expect(try await client.deleteBulk(reviewed: review).deleted == 2)
+        #expect(deletions(scripted) == [Self.pearOrder, Self.appleOrder])
+    }
+
+    /// The bot's OpenClaw main chat: the Gateway never deletes it.
+    @Test func theBotsMainChatNeverStopsACleanUp() async throws {
+        let main: Object = ["isMain": .boolean(true)]
+        let (scripted, client) = try chats(change: [Self.pearOrder: main, Self.blankOne: main])
+        let empty = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(empty.count == 1)
+        #expect(try await client.deleteEmpty(reviewed: empty).deleted == 1)
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        // Picked by hand, it is refused by name before any chat beside it goes.
+        let before = deletions(scripted)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
+        let words = try await refusal { try await client.deleteBulk(reviewed: review) }
+        #expect(words == "“pear order” is the bot's main chat and can't be deleted. Take it out of the selection")
+        #expect(deletions(scripted) == before)
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
+    }
+
+    /// A chat that starts to work between the review and its turn.
+    @Test func aDeleteThatStopsPartWaySaysHowFarItWent() async throws {
+        let (scripted, client) = try chats(busy: Self.pearOrder)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder, Self.blankOne])
+        let words = try await refusal { try await client.deleteBulk(reviewed: review) }
+        #expect(words == "1 of 3 chats deleted. “pear order” and what came after it stay: it is still working. Try again in a moment")
+        #expect(deletions(scripted) == [Self.appleOrder, Self.pearOrder])
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
+    }
+
+    /// What the page shows then: the reason, the list as it is now, and no review of chats that are gone.
+    @Test func cleanUpChatsShowsTheReasonAndTheListAsItIsNow() async throws {
+        let (_, client) = try chats(busy: Self.pearOrder)
+        let store = SessionMaintenanceStore(hostName: "Office", profileID: "clerk", client: client)
+        await store.load()
+        store.selectedSessionIDs = [Self.appleOrder, Self.pearOrder]
+        await store.prepareBulkDelete()
+        #expect(store.bulkReview?.sessions.count == 2)
+        await store.deleteReviewedBulk()
+        #expect(store.errorMessage == "1 of 2 chats deleted. “pear order” and what came after it stay: it is still working. Try again in a moment.")
+        #expect(store.bulkReview == nil && store.sessions.count == 4 && store.selectedSessionIDs == [Self.pearOrder])
+    }
+
+    private func refusal(_ work: () async throws -> some Any) async throws -> String? {
+        let error = await #expect(throws: DirectHermesError.self) { _ = try await work() }
+        guard case .rpcRejected(4030, let message) = error, message.openClaw else { Issue.record("not a refusal"); return nil }
+        return message.text
+    }
+
+    private static let needsManage = "Deleting a chat that isn't archived needs this computer added with Manage this Gateway on"
+
+    @Test func aPairingWithoutManageIsToldWhyBeforeAnyChatIsDeleted() async throws {
         let (scripted, client) = try chats(scopes: Array(Self.admin.dropLast()))
         let review = try await client.prepareEmptyDelete(profileID: "clerk")
-        await #expect(throws: HermesSessionMaintenanceError.outcomeUnknown) { try await client.deleteEmpty(reviewed: review) }
+        #expect(try await refusal { try await client.deleteEmpty(reviewed: review) } == Self.needsManage)
+        // One of the two could go. Half a selection never does.
+        let mixed = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
+        #expect(try await refusal { try await client.deleteBulk(reviewed: mixed) } == Self.needsManage)
+        #expect(deletions(scripted).isEmpty)
         #expect(try await client.statistics(profileID: "clerk").total == 5)
-        let refused = await #expect(throws: DirectHermesError.self) {
+        #expect(try await refusal {
             try await scripted.gateway.rpc("session.delete", ["session_id": .string(Self.pearOrder), "profile": .string("clerk")])
-        }
-        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
-        #expect(message.sentence == "OpenClaw said: Deleting a chat needs this computer added with Manage this Gateway on")
+        } == Self.needsManage)
+    }
+
+    /// Clean up chats asks before it shows a delete that this pairing can't do.
+    @Test func cleanUpChatsKnowsWhatThePairingMayDelete() async throws {
+        let (_, ordinary) = try chats(scopes: Array(Self.admin.dropLast()))
+        let (_, managing) = try chats()
+        #expect(try await ordinary.statistics(profileID: "clerk").deletesArchivedOnly)
+        #expect(try await !managing.statistics(profileID: "clerk").deletesArchivedOnly)
+    }
+
+    /// OpenClaw takes the delete of an archived chat from any pairing that may write (`archivedOnly`).
+    @Test func aPairingWithoutManageDeletesAnArchivedChat() async throws {
+        let (scripted, client) = try chats(scopes: Array(Self.admin.dropLast()))
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder])
+        #expect(try await client.deleteBulk(reviewed: review).verifiedAbsentIDs == [Self.appleOrder])
+        #expect(scripted.calls.last { $0.method == "sessions.delete" }?.params["archivedOnly"] == .boolean(true))
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
     }
 
     // MARK: A chat's Files

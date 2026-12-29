@@ -262,10 +262,15 @@ struct SessionMaintenanceView: View {
 
     private var cleanupSection: some View {
         Section {
+            if deletesArchivedOnly {
+                needsManage.foregroundStyle(.secondary)
+                    .accessibilityIdentifier("session-maintenance.needs-manage")
+            }
             Button("Review Empty Chats", systemImage: "rectangle.stack.badge.minus") {
                 Task { await store.prepareEmptyDelete() }
             }
-            .disabled(store.isBusy || (store.statistics?.emptyEndedCount ?? 0) == 0)
+            // An empty chat is never an archived one.
+            .disabled(store.isBusy || deletesArchivedOnly || (store.statistics?.emptyEndedCount ?? 0) == 0)
 
             Stepper(
                 "Ended at least \(Int(store.pruneFilter.olderThanDays ?? 90)) days ago",
@@ -281,8 +286,22 @@ struct SessionMaintenanceView: View {
             .disabled(store.isBusy)
         } header: { Text("Cleanup") }
           footer: {
-              Text("Preview deletes nothing. Before pruning, Bighelp repeats the preview and requires the complete list of chats to match.")
+              if hasHermesStoreTools {
+                  Text("Preview deletes nothing. Before pruning, Bighelp repeats the preview and requires the complete list of chats to match.")
+              } else {
+                  Text("Preview deletes nothing. Pinned chats, a bot's main chat and chats with a worktree are left out.")
+              }
           }
+    }
+
+    /// This pairing deletes archived chats and no others.
+    private var deletesArchivedOnly: Bool { store.statistics?.deletesArchivedOnly == true }
+    private var needsManage: Text {
+        Text("Deleting a chat that isn't archived needs this computer added with Manage this Gateway on.")
+    }
+
+    private func canDelete(_ sessions: [HermesSessionMaintenanceItem]) -> Bool {
+        !deletesArchivedOnly || sessions.allSatisfy(\.archived)
     }
 
     @ViewBuilder
@@ -510,9 +529,17 @@ struct SessionMaintenanceView: View {
                     Button("Delete These Chats", role: .destructive) {
                         Task { await store.deleteReviewedBulk() }
                     }
-                    .disabled(store.isBusy)
+                    .disabled(store.isBusy || !canDelete(review.sessions))
                 } footer: {
-                    Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
+                    if hasHermesStoreTools {
+                        Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
+                    } else if !canDelete(review.sessions) {
+                        needsManage
+                    } else if review.sessions.contains(where: { $0.worktreeBranch != nil }) {
+                        Text("A chat's worktree goes with it: the branch named above, with any work that was never pushed. This can't be undone.")
+                    } else {
+                        Text("This can't be undone.")
+                    }
                 }
             }
             .navigationTitle("Review Selected Chats")
@@ -564,9 +591,13 @@ struct SessionMaintenanceView: View {
                         Button("Prune These Chats", role: .destructive) {
                             Task { await store.pruneReviewedSessions() }
                         }
-                        .disabled(store.isBusy)
+                        .disabled(store.isBusy || !canDelete(review.sessions))
                     } footer: {
-                        Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                        if canDelete(review.sessions) {
+                            Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                        } else {
+                            needsManage
+                        }
                     }
                 }
             }
@@ -667,6 +698,9 @@ struct SessionMaintenanceView: View {
             Text(session.id).font(.bighelp(.caption).monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             Text("\(session.source) • \(session.messageCount) messages\(session.archived ? " • Archived" : "")\(session.hidden ? " • Hidden" : "")\(session.active ? " • Active" : "")")
                 .font(.bighelp(.caption)).foregroundStyle(.secondary)
+            if let branch = session.worktreeBranch {
+                Text("Worktree \(branch)").font(.bighelp(.caption)).foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, BighelpTokens.space4)
     }

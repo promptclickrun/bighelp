@@ -17,6 +17,10 @@ struct OpenClawBotChatTests {
         let scripted: OpenClawScriptedGateway
         let host: OpenClawAdaptedHost
         private(set) var rows: [String: Object] = [:]
+        static let noPin = #"{"code":"INVALID_REQUEST","message":"cannot pin an archived session; restore it first"}"#
+        /// A chat whose worktree is gone, with the copy OpenClaw kept of it for 30 days.
+        static let copyGone = #"{"code":"UNAVAILABLE","message":"Session worktree snapshot is missing or unavailable. Restore the original repository snapshot, or start a new worktree task. The conversation is preserved.","retryable":true}"#
+        static let isArchived = #"{"code":"INVALID_REQUEST","message":"Session \"agent:main:bighelp:bot-chat\" is archived. Restore it before starting new work."}"#
 
         init() throws {
             scripted = try OpenClawScriptedGateway(methods: ["sessions.create", "sessions.describe", "sessions.patch", "chat.send"])
@@ -36,6 +40,11 @@ struct OpenClawBotChatTests {
                     return .object(["ok": .boolean(true), "key": .string(key), "sessionId": .string(id), "entry": .object(entry)])
                 case "sessions.patch":
                     guard var row = rows[key], row["sessionId"] == params["expectedSessionId"] else { throw DirectHermesError.invalidResponse }
+                    if params["pinned"] == .boolean(true), row["archived"] == .boolean(true) { throw try scripted.refusal(Self.noPin) }
+                    if params["archived"] == .boolean(false), row["copyGone"] != nil { throw try scripted.refusal(Self.copyGone) }
+                    // Who archived it first stays: archiving an archived chat changes nothing.
+                    if params["archived"] == .boolean(false) { row["archiveReason"] = nil }
+                    else if params["archived"] == .boolean(true), row["archived"] != .boolean(true) { row["archiveReason"] = .string("manual") }
                     for field in ["category", "archived", "label", "pinned"] {
                         if let value = params[field] { row[field] = value == .null ? nil : value }
                     }
@@ -43,6 +52,12 @@ struct OpenClawBotChatTests {
                     if let label = row["label"] { row["displayName"] = label }
                     rows[key] = row
                     return .object(["ok": .boolean(true), "key": .string(key), "entry": .object(row)])
+                case "chat.send":
+                    let key = params["sessionKey"]?.string ?? ""
+                    guard let row = rows[key], row["sessionId"] == params["expectedSessionId"] else { throw DirectHermesError.invalidResponse }
+                    guard row["archived"] != .boolean(true) else { throw try scripted.refusal(Self.isArchived) }
+                    return .object(["runId": params["idempotencyKey"] ?? .null, "status": .string("started")])
+                case "chat.history": return .object(["messages": .array([])])
                 case "sessions.describe": return .object(["session": rows[key].map(JSON.object) ?? .null])
                 case "sessions.list":
                     return .object(["sessions": .array(rows.values.map(JSON.object)), "hasMore": .boolean(false), "nextOffset": .null])
@@ -57,6 +72,12 @@ struct OpenClawBotChatTests {
         func change(_ id: String, _ fields: Object) {
             guard let key = rows.first(where: { $0.value["sessionId"] == .string(id) })?.key else { return }
             rows[key]?.merge(fields) { _, new in new }
+        }
+
+        /// What the Gateway does by itself with a chat nobody used for a month.
+        func sweep(_ id: String) {
+            change(id, ["archived": .boolean(true), "archivedAt": .integer(1_798_528_150_436), "archiveReason": .string("age-retention"),
+                        "hasMessages": .boolean(true)])
         }
 
         func catalog() -> DirectHermesSessionCatalogClient {
@@ -165,6 +186,115 @@ struct OpenClawBotChatTests {
         // The bot's own one gone, the other is all it has.
         chats.change("chat-2", ["archived": .boolean(true)])
         #expect(try await opens(chats) == "chat-1")
+    }
+
+    /// OpenClaw archives a chat by itself after a month without use. Nobody put it away.
+    @Test func aBotNotUsedForAMonthKeepsItsBotChat() async throws {
+        let chats = try Chats()
+        _ = try await botChat(chats)
+        chats.sweep("chat-1")
+        #expect(try await opens(chats) == "chat-1")
+        #expect(try await chats.catalog().list().filter(\.isBotChat).map(\.remoteStoredID) == ["chat-1"])
+        let again = try await chats.scripted.gateway.rpc("session.create", [
+            "profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)])
+        #expect(again.object?["session_id"] == .string("chat-1") && chats.rows.count == 1)
+        #expect(try await chats.catalog().archivedChats().isEmpty)
+        // The next message brings it back first: the Gateway takes none for an archived chat.
+        let sent = try await chats.scripted.gateway.rpc("prompt.submit", [
+            "session_id": .string("chat-1"), "text": .string("Hello"), "submission_id": .string(UUID().uuidString.lowercased())])
+        #expect(sent.object?["status"] == .string("streaming"))
+        #expect(chats.row("chat-1")["archived"] == .boolean(false))
+        #expect(chats.scripted.methods.suffix(3) == ["sessions.patch", "sessions.describe", "chat.send"])
+    }
+
+    @Test func anIdleChatStaysInTheListAndCanBePinnedOrPutAway() async throws {
+        let chats = try Chats()
+        for name in ["Orchard plan", "Pear order"] {
+            _ = try await chats.scripted.gateway.rpc("session.create", ["profile": .string("default"), "title": .string(name)])
+        }
+        for id in ["chat-1", "chat-2"] { chats.sweep(id) }
+        let catalog = chats.catalog()
+        let records = try await catalog.list()
+        #expect(records.map(\.title).sorted() == ["Orchard plan", "Pear order"])
+        let found = try await chats.scripted.gateway.http(.init(path: "/api/sessions/search", method: .get, query: [
+            .init(name: "profile", value: "default"), .init(name: "q", value: "pear")]))
+        #expect(found.object?["results"]?.array?.map { $0.object?["id"] } == [.string("chat-2")])
+        #expect(try await catalog.archivedChats().isEmpty)
+        try await catalog.setPinned(try #require(records.first { $0.remoteStoredID == "chat-1" }), pinned: true)
+        #expect(chats.row("chat-1")["pinned"] == .boolean(true) && chats.row("chat-1")["archived"] == .boolean(false))
+        // Put away by the person, it is theirs: it leaves the list for Archived Chats.
+        try await catalog.archive(try #require(records.first { $0.remoteStoredID == "chat-2" }))
+        #expect(chats.row("chat-2")["archiveReason"] == .string("manual"))
+        #expect(try await catalog.archivedChats().map(\.storedID) == ["chat-2"])
+        #expect(try await catalog.list().map(\.title) == ["Orchard plan"])
+    }
+
+    /// Its worktree went into the archive with it. Deleting the chat is the end of both, and Archived Chats says so.
+    @Test func anArchivedChatWithAWorktreeSaysWhatItsDeleteTakes() async throws {
+        let chats = try Chats()
+        for name in ["Orchard plan", "Pear order"] {
+            _ = try await chats.scripted.gateway.rpc("session.create", ["profile": .string("default"), "title": .string(name)])
+        }
+        let put: Object = ["archived": .boolean(true), "archiveReason": .string("manual")]
+        chats.change("chat-1", put)
+        chats.change("chat-2", put.merging(["worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work")])]) { $1 })
+        let archived = try await chats.catalog().archivedChats()
+        let plain = try #require(archived.first { $0.storedID == "chat-1" })
+        #expect(plain.worktreeWarning == nil)
+        let coding = try #require(archived.first { $0.storedID == "chat-2" })
+        #expect(coding.worktreeWarning == "It and its history are removed from this computer, and so is its worktree: "
+            + "the branch openclaw/pear-work, with any work that was never pushed. This can't be undone.")
+    }
+
+    /// A coding chat is out of use for good once its worktree's copy is gone: OpenClaw never takes it out of the
+    /// archive again. The person can still put it away, and take it back out to read.
+    @Test func aCodingChatLeftForMonthsCanBePutAwayAndReadAgain() async throws {
+        let chats = try Chats()
+        _ = try await chats.scripted.gateway.rpc("session.create", ["profile": .string("default"), "title": .string("Pear code")])
+        chats.sweep("chat-1")
+        chats.change("chat-1", ["copyGone": .boolean(true), "worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work")])])
+        let catalog = chats.catalog()
+        let record = try #require(try await catalog.list().first)
+        let refused = await #expect(throws: DirectHermesError.self) {
+            _ = try await chats.scripted.gateway.rpc("prompt.submit", ["session_id": .string("chat-1"), "text": .string("Go on")])
+        }
+        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
+        #expect(message.text == "This chat's worktree was removed, and its changes can't be brought back. Start a new chat to go on with the project")
+        #expect(!chats.scripted.methods.contains("chat.send"))
+        try await catalog.archive(record)
+        #expect(try await catalog.list().isEmpty)
+        let away = try #require(try await catalog.archivedChats().first)
+        try await catalog.restoreArchivedChat(away)
+        #expect(try await catalog.archivedChats().isEmpty)
+        #expect(try await catalog.list().map(\.title) == ["Pear code"])
+        // So can one that the person archived, long enough ago.
+        chats.change("chat-1", ["archiveReason": .string("manual"), "category": .null])
+        let own = try #require(try await catalog.archivedChats().first)
+        try await catalog.restoreArchivedChat(own)
+        #expect(try await catalog.list().map(\.title) == ["Pear code"])
+        #expect(chats.row("chat-1")["archived"] == .boolean(true))
+    }
+
+    /// On Hermes these leave the chat as it is. OpenClaw takes them, from a pairing that manages it, for "empty
+    /// this chat": what was said is gone from it, and no screen of the app shows it again.
+    @Test func aCommandThatEmptiesTheChatIsNeverSent() async throws {
+        let chats = try Chats()
+        let gateway = try #require(chats.scripted.gateway)
+        _ = try await gateway.rpc("session.create", ["profile": .string("default")])
+        func send(_ method: String, _ fields: Object) async throws -> JSON {
+            try await gateway.rpc(method, fields.merging(["session_id": .string("chat-1")]) { $1 })
+        }
+        for (method, fields) in [("slash.exec", ["command": JSON.string("/new")]), ("prompt.submit", ["text": .string(" /Reset now")]),
+                                 ("command.dispatch", ["name": .string("new"), "arg": .string("gpt")])] as [(String, Object)] {
+            let refused = await #expect(throws: DirectHermesError.self) { _ = try await send(method, fields) }
+            guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); continue }
+            #expect(message.text?.hasSuffix("empties this chat on OpenClaw, and nothing here brings it back. Start another one with New chat") == true)
+        }
+        #expect(!chats.scripted.methods.contains("chat.send"))
+        _ = try await send("prompt.submit", ["text": .string("/newsletter draft")])
+        #expect(chats.scripted.methods.last == "chat.send")
     }
 
     @Test func noOtherChatTakesTheBotChatsName() async throws {

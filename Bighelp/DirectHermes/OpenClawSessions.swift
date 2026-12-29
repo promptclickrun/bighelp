@@ -37,6 +37,10 @@ final class OpenClawSession {
     /// The tool calls under way, each with the name its first frame gave it: the later ones carry no arguments
     /// to tell it by. Tool Search's `dispatch_action` has the name of the tool it runs.
     var calls: [String: (name: String, isDispatched: Bool)] = [:]
+    /// Steps whose row says that another device is asked for a yes, by tool call (`noteApprovalElsewhere`), and
+    /// the approvals the Gateway said were answered.
+    var waitingElsewhere: [String: Object] = [:]
+    var answeredApprovals = Set<String>()
     /// A name is being found for the chat.
     var naming = false
     var usageCheck: Task<Void, Never>?
@@ -52,6 +56,31 @@ final class OpenClawSession {
         self.row = row
     }
 
+    /// OpenClaw archived the chat by itself: nobody used it for a month, there were too many, or a restart did.
+    /// Hermes marks what its own idle sweep archives (`auto_archived`) and keeps it in the lists. A reason that
+    /// is missing says nothing, so that archive counts as the person's.
+    var isSwept: Bool {
+        guard row["archived"] == .boolean(true) else { return false }
+        switch row["category"]?.string {
+        case Self.putAwayMark: return false
+        case Self.takenOutMark: return true
+        default: return !["manual", nil].contains(row["archiveReason"]?.string)
+        }
+    }
+    /// The person's choice for a chat that the Gateway can't take out of the archive any more: its worktree is
+    /// gone, with the copy it keeps for 30 days. Put away it is in Archived Chats, taken out in the list, to read.
+    static let putAwayMark = "bighelp-archived", takenOutMark = "bighelp-unarchived"
+    /// Someone put the chat away.
+    var isPutAway: Bool { row["archived"] == .boolean(true) && !isSwept }
+
+    /// The branch of the chat's own worktree, while the Gateway has it or a copy of it. Deleting the chat deletes
+    /// both, pushed or not (`sessions.delete` has no option for it, and the Gateway's next cleanup takes one that
+    /// was restored afterwards). What is gone already is nothing to warn of.
+    var worktreeBranch: String? {
+        guard !["removed-fresh", "unavailable"].contains(row["worktreeState"]?.string) else { return nil }
+        return row["worktree"]?.object?["branch"]?.string
+    }
+
     var running: Bool { acceptedRun != nil || !runs.isEmpty || announced || row["hasActiveRun"]?.boolean == true }
     static func isBotChatKey(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
@@ -60,7 +89,7 @@ final class OpenClawSession {
     var superseded = false
     var canonical: Bool { mayBeCanonical && !superseded }
     var mayBeCanonical: Bool {
-        Self.isBotChatKey(key) && row["archived"] != .boolean(true) &&
+        Self.isBotChatKey(key) && !isPutAway &&
             !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
     }
     /// A Bot Chat stays out of the list until someone shows it there. It is the bot's either way, as on Hermes.
@@ -83,10 +112,14 @@ final class OpenClawSession {
             "id": .string(id), "session_key": .string(id), "profile": .string(profile),
             "title": .string(title), "source": .string("bighelp"), "is_active": .boolean(running),
             "hidden": .boolean(hidden), "pinned": row["pinned"] ?? .boolean(false),
-            "archived": row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
+            // The bot's own chat is never away: Hermes' sweep leaves it out, and the app takes an archived one
+            // as set aside.
+            "archived": canonical ? .boolean(false) : row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
             "started_at": .number((row["createdAt"]?.number ?? updated) / 1000),
             "last_active": .number((row["lastActivityAt"]?.number ?? updated) / 1000)
         ]
+        if isSwept, !canonical { result["auto_archived"] = .boolean(true) }
+        result["openclaw_worktree_branch"] = worktreeBranch.map(JSON.string)
         result["preview"] = row["lastMessagePreview"]
         result["cwd"] = row["workspaceDir"] ?? row["spawnedCwd"] ?? row["cwd"] ?? row["sessionRoot"]
         result["model"] = row["model"]
@@ -423,7 +456,7 @@ extension OpenClawGateway {
             list = try await inventory(profile)
         }
         if method == "session.most_recent" {
-            return .object(["session_id": list.first(where: { !$0.hidden && $0.row["archived"] != .boolean(true) }).map { .string($0.id) } ?? .null])
+            return .object(["session_id": list.first(where: { !$0.hidden && !$0.isPutAway }).map { .string($0.id) } ?? .null])
         }
         if method == "session.active_list" {
             let rows = list.map { session -> JSON in
@@ -454,20 +487,23 @@ extension OpenClawGateway {
         }
         var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(id)]
         if delete {
-            let reply: JSON
-            do {
-                reply = try await call("sessions.delete", patch)
-            } catch DirectHermesError.rpcRejected(code: 4030, _) {
-                // The Gateway deletes a chat only for an admin pairing. Say so in plain words.
-                throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
-                    "Deleting a chat needs this computer added with Manage this Gateway on", openClaw: true))
-            }
+            try requireDeletable(session)
+            if !scopes.contains("operator.admin") { patch["archivedOnly"] = .boolean(true) }
+            let reply = try await call("sessions.delete", patch)
             guard reply.object?["deleted"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             keyIndex[session.key] = nil
             sessions[id] = nil
             if session.canonical { workspace.canonicalSessions[session.profile] = nil }
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
         }
+        let mark = session.row["category"]?.string
+        let isMarked = [OpenClawSession.putAwayMark, OpenClawSession.takenOutMark].contains(mark)
+        if fields["archived"] == .boolean(true), session.isSwept, session.row["worktree"] != nil, mark == nil || isMarked {
+            // It is in the archive already. Taking it out only to put it back would check out the whole worktree.
+            return try await choose(OpenClawSession.putAwayMark, for: session, archived: true)
+        }
+        // The Gateway pins no archived chat, and one it archived itself would stay its own and not the person's.
+        if fields["pinned"] == .boolean(true) || fields["archived"] == .boolean(true) { try await bringBack(session) }
         let title = fields["title"]?.string
         if fields["hidden"] != nil || fields["archived"] != nil || (title != nil && session.canonical) {
             try await refresh(session)
@@ -490,15 +526,20 @@ extension OpenClawGateway {
         if retires || restores || (fields["hidden"] != nil && hides != session.hidden) {
             // Preserve categories managed by other clients.
             if let category = session.row["category"]?.string,
-               !["bighelp-hidden", "bighelp-retired", "bighelp-shown"].contains(category) {
+               !["bighelp-hidden", "bighelp-retired", "bighelp-shown"].contains(category), !isMarked {
                 throw DirectHermesError.rpcRejected(code: 4090)
             }
             patch["category"] = staysTheBots ? (hides ? .null : .string("bighelp-shown"))
                 : hides ? .string("bighelp-hidden") : isBotChat ? .string("bighelp-retired") : .null
         }
         for key in ["pinned", "unread", "archived"] { patch[key] = fields[key] }
+        if fields["archived"] != nil, isMarked, patch["category"] == nil { patch["category"] = .null }
         if patch.count > 2 {
-            let reply = try await call("sessions.patch", patch)
+            let reply: JSON
+            do { reply = try await call("sessions.patch", patch) } catch DirectHermesError.rpcRejected(_, let refusal)
+                where fields["archived"] == .boolean(false) && Self.saysCopyIsGone(refusal) && (mark == nil || isMarked) {
+                return try await choose(OpenClawSession.takenOutMark, for: session, archived: false)
+            }
             guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             try await refresh(session)
             for field in ["category", "pinned", "unread", "archived"] {
@@ -510,11 +551,57 @@ extension OpenClawGateway {
                 workspace.canonicalSessions[session.profile] = nil
             }
         }
-        var result = session.summary
-        result["ok"] = .boolean(true)
-        result["session_id"] = .string(id)
-        result["pending"] = .boolean(false)
-        return .object(result)
+        return receipt(session)
+    }
+
+    private func receipt(_ session: OpenClawSession) -> JSON {
+        .object(session.summary.merging(["ok": .boolean(true), "session_id": .string(session.id), "pending": .boolean(false)]) { $1 })
+    }
+
+    private func choose(_ mark: String, for session: OpenClawSession, archived: Bool) async throws -> JSON {
+        let reply = try await call("sessions.patch", ["key": .string(session.key),
+            "expectedSessionId": .string(session.id), "category": .string(mark)])
+        guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
+        try await refresh(session)
+        return .object((receipt(session).object ?? [:]).merging(["archived": .boolean(archived)]) { $1 })
+    }
+
+    /// "… is missing or expired", "… is missing or unavailable", and "source repository is missing".
+    private static func saysCopyIsGone(_ refusal: HermesRefusalMessage) -> Bool {
+        refusal.text?.wholeMatch(of: /Session worktree (snapshot|source repository) is missing.*/) != nil
+    }
+
+    /// Takes a chat that OpenClaw archived by itself out of the archive. The Gateway starts no work in an archived
+    /// chat ("Restore it before starting new work"), and a worktree the chat had comes back with it.
+    func bringBack(_ session: OpenClawSession) async throws {
+        guard session.isSwept else { return }
+        do {
+            let reply = try await call("sessions.patch", ["key": .string(session.key),
+                "expectedSessionId": .string(session.id), "archived": .boolean(false)])
+            guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
+        } catch DirectHermesError.rpcRejected(_, let refusal) {
+            if Self.saysCopyIsGone(refusal) { throw Self.kept(worktreeGone(kept: false)) }
+            throw Self.kept("OpenClaw archived this chat because nobody used it for a while, and it could not be brought back"
+                + (refusal.text.map { ": " + $0 } ?? ""))
+        }
+        try await refresh(session)
+    }
+
+    /// The Gateway never deletes a bot's main chat, and deletes a chat that isn't archived only for an admin
+    /// pairing. Said before anything is sent, in plain words.
+    private func requireDeletable(_ session: OpenClawSession) throws {
+        if session.row["isMain"] == .boolean(true) {
+            throw Self.kept("A bot's main chat can't be deleted")
+        }
+        if !scopes.contains("operator.admin"), session.row["archived"] != .boolean(true) {
+            throw Self.kept("Deleting a chat that isn't archived needs this computer added with Manage this Gateway on")
+        }
+    }
+
+    private static func short(_ title: String) -> String { title.count > 60 ? title.prefix(59) + "…" : title }
+
+    private static func kept(_ words: String) -> DirectHermesError {
+        .rpcRejected(code: 4030, message: HermesRefusalMessage(words, openClaw: true))
     }
 
     private func search(_ candidates: [OpenClawSession], profile: String, query: String, limit: Int) async throws -> JSON {
@@ -562,13 +649,34 @@ extension OpenClawGateway {
         let chats = try await inventory(profile)
         // A blank chat on screen, or a chat that works, is still in use.
         func idle(_ chat: OpenClawSession) -> Bool { !chat.attached && !chat.running }
+        // A pin says "keep", as on Hermes, and the Gateway never deletes a bot's main chat. A chat with a
+        // worktree goes only when someone picks it: its age says nothing about work that was never pushed.
+        func mayGo(_ chat: OpenClawSession) -> Bool {
+            !chat.canonical && chat.row["pinned"] != .boolean(true) && chat.row["isMain"] != .boolean(true)
+                && chat.worktreeBranch == nil
+        }
         func remove(_ targets: [OpenClawSession]) async throws -> JSON {
-            for chat in targets { _ = try await edit(chat, fields: [:], delete: true) }
+            // Hermes deletes a selection in one step. Here each chat goes by itself, so what is known to be
+            // refused is refused before the first one is gone.
+            for chat in targets { try requireDeletable(chat) }
+            for (done, chat) in targets.enumerated() {
+                do { _ = try await edit(chat, fields: [:], delete: true) } catch DirectHermesError.rpcRejected(_, let refusal) {
+                    let words = refusal.text ?? ""
+                    let reason = words.contains("still active") ? "it is still working. Try again in a moment"
+                        : words.contains("changed before deletion") ? "it changed in the meantime. Refresh, and look at it again"
+                        : words
+                    guard targets.count > 1 else { throw Self.kept("This chat stays: \(reason)") }
+                    throw Self.kept("\(done) of \(targets.count) chats deleted. “\(Self.short(chat.title))” and what came after it stay: \(reason)")
+                }
+            }
             return .integer(targets.count)
         }
-        // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty".
+        // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty", and one made
+        // within the hour can be open on another device, with a message half typed.
+        let anHourAgo = (Date().timeIntervalSince1970 - 3_600) * 1_000
         let blank = chats.filter {
-            $0.row["hasMessages"] == .boolean(false) && $0.row["archived"] != .boolean(true) && !$0.canonical && idle($0)
+            $0.row["hasMessages"] == .boolean(false) && ($0.row["createdAt"]?.number ?? .infinity) < anHourAgo
+                && $0.row["archived"] != .boolean(true) && mayGo($0) && idle($0)
         }
         switch (request.method, route) {
         case (.get, "stats"):
@@ -577,7 +685,8 @@ extension OpenClawGateway {
             let messages = chats.reduce(0) { $0 + ($1.summary["message_count"]?.integer ?? 0) }
             return .object(["total": .integer(chats.count), "active_store": .integer(chats.count - archived),
                 "archived": .integer(archived), "messages": .integer(messages),
-                "by_source": .object(chats.isEmpty ? [:] : ["bighelp": .integer(chats.count)])])
+                "by_source": .object(chats.isEmpty ? [:] : ["bighelp": .integer(chats.count)]),
+                "openclaw_deletes_archived_only": .boolean(!scopes.contains("operator.admin"))])
         case (.get, "empty/count"): return .object(["count": .integer(blank.count)])
         case (.delete, "empty"): return .object(["ok": .boolean(true), "deleted": try await remove(blank)])
         case (.post, "bulk-delete"):
@@ -588,6 +697,9 @@ extension OpenClawGateway {
             let chosen = try ids.map { id -> OpenClawSession in
                 guard let chat = chats.first(where: { $0.id == id }) else { throw DirectHermesError.rpcRejected(code: 4001) }
                 return chat
+            }
+            if let main = chosen.first(where: { $0.row["isMain"] == .boolean(true) }) {
+                throw Self.kept("“\(Self.short(main.title))” is the bot's main chat and can't be deleted. Take it out of the selection")
             }
             return .object(["ok": .boolean(true), "deleted": try await remove(chosen)])
         case (.post, "prune"):
@@ -601,7 +713,7 @@ extension OpenClawGateway {
             let cutoff = (Date().timeIntervalSince1970 - days * 86_400) * 1_000
             // The Bot Chat is the bot's ongoing chat, however long ago it last spoke.
             let old = chats.filter {
-                !$0.canonical && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
+                mayGo($0) && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
                     && ($0.row["lastActivityAt"]?.number ?? $0.row["updatedAt"]?.number ?? .infinity) < cutoff
             }
             let targets = old.filter(idle).sorted { $0.id < $1.id }
@@ -631,11 +743,11 @@ extension OpenClawGateway {
             // reads those one by one and checks them against it.
             var hidden = 0
             let rows = try await inventory(profile).filter { session in
-                let archived = session.row["archived"]?.boolean == true
                 switch q["archived"]?.string {
                 case "include": break
-                case "only": if !archived { return false }
-                default: if archived { return false }
+                case "only": if session.summary["archived"] != .boolean(true) { return false }
+                // What the search and a plain list leave out is what someone put away.
+                default: if session.isPutAway { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
                 // Archiving a Bot Chat hides it too. Archived Chats is the one place it can come back from.

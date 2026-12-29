@@ -106,9 +106,10 @@ enum BighelpToolActivityCatalog {
         "bighelp_request_secure_input": make(.glyph(.lock), "Asking for secure input…", "Asked for secure input"),
         "iphone_location": make(.symbol("location"), "Checking where you are…", "Checked where you are"),
         "iphone_health": make(.symbol("heart"), "Reading Apple Health…", "Read Apple Health"),
-        // OpenClaw's Tool Search, on the way to a tool the model was not handed
-        "tool_search": lookingUpTool,
-        "tool_describe": lookingUpTool,
+        // OpenClaw's Tool Search, on the way to a tool the model was not handed. The adapter gives it these
+        // names: Hermes' own search is `tool_search` too, and keeps the words of any other tool.
+        "openclaw_tool_search": lookingUpTool,
+        "openclaw_tool_describe": lookingUpTool,
         // OpenClaw's own tools that Hermes has no equal for. The adapter gives the others Hermes' names (`OpenClawTool`).
         "exec": runningCode,
         "wait": make(.glyph(.terminal), "Waiting for code to finish…", "Waited for code to finish"),

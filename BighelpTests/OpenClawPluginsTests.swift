@@ -242,4 +242,18 @@ struct OpenClawPluginsTests {
         await left.value
         #expect(status.facts == Self.running && context.reads == before)
     }
+
+    /// Restart Gateway says it is restarting only when it asked for one, and only until it is back.
+    @Test func restartSaysWhatHappenedAndGoesQuietOnceTheGatewayIsBack() async {
+        let status = OpenClawGatewayStatus()
+        status.wait = .zero
+        await status.restart(nil)
+        #expect(status.note == "Not connected. Try again when this computer is connected.")
+        await status.restart { throw DirectHermesError.disconnected(outcomeUnknown: true) }
+        #expect(status.note == "The Gateway did not confirm the restart.")
+        await status.restart {}
+        #expect(status.note == "The Gateway is restarting. Bighelp connects again by itself.")
+        await status.read(facts: { .init(version: "2026.12.22", updateAvailable: nil, canRestart: true) }, plugin: { nil })
+        #expect(status.note == nil && status.facts?.version == "2026.12.22")
+    }
 }

@@ -328,7 +328,9 @@ extension RootShellView {
         guard nativeRuntime != nil, workspaceConnections != nil, currentWorkspaceOwner != nil else { return nil }
         // An OpenClaw pairing without Manage this Gateway can't delete a bot: the row stays out.
         guard workspaceConnections?.workspace?.deletesBots != false else { return nil }
-        return AgentDeletionAction { profileID in try await deleteAgentProfile(profileID) }
+        return AgentDeletionAction(isOnOpenClaw: workspaceConnections?.hosts.selectedHost?.isOpenClaw == true) { profileID in
+            try await deleteAgentProfile(profileID)
+        }
     }
 
     /// Deletes the agent on the computer, then takes the person back to where they were before

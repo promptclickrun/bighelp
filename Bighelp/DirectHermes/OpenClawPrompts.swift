@@ -224,11 +224,19 @@ final class OpenClawPrompts {
         let request = DirectHermesServerRequest(id: localID, method: method, params: params)
         entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
                                       request: request, questions: questions, locked: locked)
+        if method == "approval" {
+            asked.append(id)
+            if asked.count > 64 { asked.removeFirst() }
+        }
         return request
     }
 
+    /// Approvals this device had a card for, newest last. The Gateway can say that a run waits after the
+    /// person answered, when the card is gone and so is the request from the Gateway's list.
+    private var asked: [String] = []
+
     func offers(approval id: String) -> Bool {
-        existing(id: id, method: "approval") != nil
+        existing(id: id, method: "approval") != nil || asked.contains(id)
     }
 
     func origin(of request: DirectHermesServerRequest) -> String? {
@@ -472,12 +480,23 @@ extension OpenClawGateway {
     /// The Gateway asks for a yes only on the device that sent the message and on devices paired
     /// to manage it, but it tells every device that the run waits. On a device that was not asked
     /// the chat only looked busy, for up to half an hour. Say why on the command's own row.
+    /// It says that the wait is over too, and then nothing until the command is done: the line goes then.
     func noteApprovalElsewhere(_ payload: Object) {
         guard payload["stream"]?.string == "lifecycle", let data = payload["data"]?.object,
-              data["phase"]?.string == "waiting-approval", let approval = data["approvalId"]?.string,
+              let phase = data["phase"]?.string, ["waiting-approval", "approval-resolved"].contains(phase),
+              let approval = data["approvalId"]?.string,
               let tool = data["toolCallId"]?.string, let key = payload["sessionKey"]?.string,
               let run = payload["runId"]?.string, let id = keyIndex[key], let session = sessions[id],
-              session.attached, !prompts.offers(approval: approval) else { return }
+              session.attached else { return }
+        guard phase == "waiting-approval" else {
+            session.answeredApprovals.insert(approval)
+            guard var row = session.waitingElsewhere.removeValue(forKey: tool) else { return }
+            // Without the field the row would keep the words it has.
+            row["context"] = .string("")
+            publish?([session.event("tool.progress", row)])
+            return
+        }
+        guard !prompts.offers(approval: approval) else { return }
         let list = approval.hasPrefix("plugin:") ? "plugin.approval.list" : "exec.approval.list"
         Task { @MainActor [weak self] in
             // The request can come after this event. The list holds what this device may answer.
@@ -485,7 +504,7 @@ extension OpenClawGateway {
             guard let self, let rows = try? await self.promptLists(list, [:]).array,
                   !rows.contains(where: { $0.object?["id"]?.string == approval }),
                   !self.prompts.offers(approval: approval), self.sessions[id] === session, session.attached,
-                  session.runs.contains(run) else { return }
+                  session.runs.contains(run), !session.answeredApprovals.contains(approval) else { return }
             var row: Object = ["tool_id": .string(tool),
                                "context": .string("Waiting for approval on the device that sent this message")]
             if let command = data["command"] {
@@ -493,6 +512,7 @@ extension OpenClawGateway {
                 row["name"] = .string(call.name)
                 row["args"] = call.arguments
             }
+            session.waitingElsewhere[tool] = row
             self.publish?([session.event("tool.progress", row)])
         }
     }

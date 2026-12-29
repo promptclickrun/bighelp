@@ -608,11 +608,14 @@ struct OpenClawSpeechTests {
     @MainActor
     private final class Relay {
         let id = "5b0f6f0e-7f3c-4a55-9d55-2f4e5f0f7c11"
+        var open = 0
+        var closes = [[String: JSON]]()
         var deliver: ((JSON) throws -> Void)?
         private var sequence = 0
 
         func created() -> JSON {
-            .object(["mode": .string("transcription"), "transport": .string("gateway-relay"),
+            open += 1
+            return .object(["mode": .string("transcription"), "transport": .string("gateway-relay"),
                 "transcriptionSessionId": .string(id), "sessionId": .string(id), "brain": .string("none"),
                 "audio": .object(["inputEncoding": .string("g711_ulaw"), "inputSampleRateHz": .integer(8_000)])])
         }
@@ -653,6 +656,35 @@ struct OpenClawSpeechTests {
             await #expect(throws: WorkspaceClientError.rejected(code: "transcription_failed")) {
                 try await gateway.http(transcribe(recording(seconds: 1)))
             }
+            #expect(gateway.dictations.isEmpty)
+        }
+    }
+
+    @Test func aCancelledTranscriptionIsClosedOnTheGateway() async throws {
+        // The Gateway allows two of these sessions on a connection and keeps one for thirty minutes.
+        for stage in ["talk.session.create", "talk.session.appendAudio", "talk.session.close"] {
+            let relay = Relay()
+            var turn: Task<JSON, any Error>?
+            let gateway = try gateway { method, params in
+                if method == "agents.list" { return directory }
+                // As the real connection does: it sends nothing for a task that was cancelled.
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: false) }
+                var answer: JSON = .object(["ok": .boolean(true)])
+                if method == "talk.session.create" { answer = relay.created() }
+                if method == "talk.session.close" {
+                    relay.closes.append(params)
+                    if params["discard"] == .boolean(true) { relay.open -= 1 }
+                }
+                if method == stage { turn?.cancel() }
+                // Sent already, so the Gateway did it; the cancelled caller just isn't told.
+                guard !Task.isCancelled else { throw DirectHermesError.cancelled(outcomeUnknown: true) }
+                return answer
+            }
+            turn = Task { try await gateway.http(transcribe(recording(seconds: 1))) }
+            await #expect(throws: (any Error).self) { try await turn?.value }
+            for _ in 0..<100 where relay.open > 0 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(relay.open == 0, "cancelled during \(stage)")
+            #expect(relay.closes.last == ["sessionId": .string(relay.id), "discard": .boolean(true)])
             #expect(gateway.dictations.isEmpty)
         }
     }

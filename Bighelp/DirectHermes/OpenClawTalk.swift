@@ -191,7 +191,7 @@ extension OpenClawGateway {
         }
         guard let id = voice.remoteID else { return }
         voice.remoteID = nil
-        _ = try? await call("talk.client.close", ["voiceSessionId": .string(id), "sessionKey": .string(voice.session.key)])
+        _ = try? await callThrough("talk.client.close", ["voiceSessionId": .string(id), "sessionKey": .string(voice.session.key)])
     }
 
     func talk(_ op: String, _ fields: Object) async throws -> Object {
@@ -251,7 +251,7 @@ extension OpenClawGateway {
         do {
             let response: Object?
             do {
-                response = try await call("talk.client.create", [
+                response = try await callThrough("talk.client.create", [
                     "sessionKey": key, "model": .string(model), "provider": .string("openai"), "voice": .string(voice),
                     "transport": .string("webrtc"), "brain": .string("agent-consult"), "mode": .string("realtime"),
                     "capabilities": .array([.string("gateway-control-v1"), .string("voice-transcript")])

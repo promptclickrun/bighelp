@@ -411,4 +411,12 @@ extension OpenClawGateway {
     static func expiresAlone(_ method: String) -> Bool {
         voiceWork.contains(method) || pageReads.contains(method)
     }
+
+    /// Makes a call that has to reach the Gateway, and be answered, although its task was cancelled. The
+    /// connection sends nothing for a cancelled task: a session it opened stayed open on the Gateway,
+    /// and the ID of one it was opening was lost.
+    func callThrough(_ method: String, _ params: Object) async throws -> JSON {
+        let call = self.call
+        return try await Task { try await call(method, params) }.value
+    }
 }

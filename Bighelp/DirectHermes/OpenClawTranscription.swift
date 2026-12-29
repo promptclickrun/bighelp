@@ -69,7 +69,7 @@ extension OpenClawGateway {
 
         let created: Object?
         do {
-            created = try await call("talk.session.create", [
+            created = try await callThrough("talk.session.create", [
                 "mode": .string("transcription"), "transport": .string("gateway-relay"), "brain": .string("none")
             ]).object
         } catch DirectHermesError.rpcRejected(_, let message) {
@@ -99,8 +99,10 @@ extension OpenClawGateway {
             try Task.checkCancellation()
             _ = try await call("talk.session.close", ["sessionId": .string(id)])
         } catch {
-            // Nobody waits for these words any more: have the provider drop them.
-            _ = try? await call("talk.session.close", ["sessionId": .string(id), "discard": .boolean(true)])
+            // Nobody waits for these words any more: have the provider drop them. The Gateway keeps a
+            // session for half an hour and allows two on a connection. In a task of its own, because a
+            // cancelled one sends nothing, and because the phone's own words don't wait for this.
+            Task { _ = try? await call("talk.session.close", ["sessionId": .string(id), "discard": .boolean(true)]) }
             throw error
         }
         await dictation.finish(within: 8)

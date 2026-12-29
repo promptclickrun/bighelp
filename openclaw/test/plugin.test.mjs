@@ -1047,6 +1047,9 @@ test("a call's spoken lines are written into its chat once, and never while a tu
   p.running = true;
   const busy = await send(lines);
   assert.deepEqual([busy.statusCode, busy.body.error.code, p.transcript.length], [409, "voice_chat_busy", 0]);
+  // The app's connection dropped and it sent the same lines again. Neither may be told the chat has them.
+  const both = await Promise.all([send(lines), send(lines)]);
+  assert.deepEqual(both.map(({ statusCode, body }) => [statusCode, body.error?.code ?? body]), [[409, "voice_chat_busy"], [409, "voice_chat_busy"]]);
   p.running = false;
   // A write the Gateway refused gives the lines back to the next send.
   p.appendFails = true;

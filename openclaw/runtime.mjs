@@ -317,15 +317,20 @@ async function http(api, sdk, runtime, req, res) {
     if (!chat) return fail(res, 404, "session_not_found");
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
-  const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
-    headers: forwarded, body: body.toString("base64") });
-  authority.assertCurrent(authority.requiredGrantPluginId);
-  if (reply.status === 200 && path.endsWith("/voice/transcript")) {
+  const answered = async () => {
+    const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
+      headers: forwarded, body: body.toString("base64") });
+    authority.assertCurrent(authority.requiredGrantPluginId);
+    if (reply.status !== 200 || !spoken) return reply;
     const answer = await saveSpoken(runtime, sdk, chat, runtime.profiles.get(chat.agentId), reply);
-    // The app sends the lines again when the turn has ended.
-    if (!answer) return fail(res, 409, "voice_chat_busy");
-    reply.body = answer.toString("base64");
-  }
+    return answer && { ...reply, body: answer.toString("base64") };
+  };
+  // The worker claims a call's lines, and gives them back when they can't be written. The same
+  // lines sent again in between would be told that the chat has them.
+  const spoken = path.endsWith("/voice/transcript");
+  const reply = spoken ? await inOrder(runtime.speaking, chat.sessionId, answered) : await answered();
+  // The app sends the lines again when the turn has ended.
+  if (!reply) return fail(res, 409, "voice_chat_busy");
   res.setHeader("cache-control", "no-store");
   for (const key of ["content-type", "etag", "x-loopdy-request-id"]) {
     if (reply.headers[key]) res.setHeader(key, reply.headers[key]);

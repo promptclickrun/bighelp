@@ -206,13 +206,7 @@ final class OpenClawGateway {
                 try await refresh(session)
                 session.attached = true
                 if method == "session.resume" {
-                    await prompts.pending(session.key, sessionID: id) { [self] name, input in
-                        guard methods.contains(name), scopes.contains("operator.admin") ||
-                                scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
-                            throw DirectHermesError.unsupportedAuthentication
-                        }
-                        return try await call(name, input)
-                    }
+                    await prompts.pending(session.key, sessionID: id, call: promptLists)
                 }
                 let omit = params["omit_messages"]?.boolean == true || params["defer_history"]?.boolean == true
                 if !omit {

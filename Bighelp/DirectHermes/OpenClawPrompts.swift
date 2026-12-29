@@ -65,7 +65,10 @@ final class OpenClawPrompts {
     /// Both snapshots are operator-wide. Only retain requests for the exact
     /// resumed session. A resolution received while the RPC was in flight
     /// invalidates that snapshot. Retry once and prefer live events on churn.
-    func pending(_ sessionKey: String, sessionID: String, call: OpenClawWorkspace.Call) async {
+    @discardableResult
+    func pending(_ sessionKey: String, sessionID: String, presenting: (String) -> String? = { $0 },
+                 call: OpenClawWorkspace.Call) async -> [DirectHermesServerRequest] {
+        var admitted: [DirectHermesServerRequest] = []
         for (rpc, method) in [("exec.approval.list", "approval"), ("plugin.approval.list", "approval"),
                               ("question.list", "clarify")] {
             for _ in 0..<2 {
@@ -79,13 +82,15 @@ final class OpenClawPrompts {
                     else { continue }
                     let evidence = needsEvidence(payload) ? await review(payload, call: call) : nil
                     guard revision == resolutionRevision else { break }
-                    _ = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list", evidence: evidence) { key in
+                    if let request = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list",
+                                           evidence: evidence, presenting: presenting, sessionID: { key in
                         key.utf8.elementsEqual(sessionKey.utf8) ? sessionID : nil
-                    }
+                    }) { admitted.append(request) }
                 }
                 break
             }
         }
+        return admitted
     }
 
     func openRequests(_ sessionID: String) -> [JSON] {
@@ -205,6 +210,11 @@ final class OpenClawPrompts {
         entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
                                       request: request, questions: questions)
         return request
+    }
+
+    func origin(of request: DirectHermesServerRequest) -> String? {
+        guard let entry = entries[request.id], entry.request == request else { return nil }
+        return entry.physicalID
     }
 
     func resolve(_ request: DirectHermesServerRequest,
@@ -420,5 +430,56 @@ final class OpenClawPrompts {
                 return .string(label)
             })
         }
+    }
+}
+
+extension OpenClawGateway {
+    /// The three lists are operator-wide. Read only what this pairing may read.
+    var promptLists: OpenClawWorkspace.Call {
+        { [self] name, input in
+            guard methods.contains(name), scopes.contains("operator.admin") ||
+                    scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
+                throw DirectHermesError.unsupportedAuthentication
+            }
+            return try await call(name, input)
+        }
+    }
+
+    /// Gives the Gateway the person's answer. False when only a new socket can tell
+    /// whether the Gateway took it.
+    func answer(_ request: DirectHermesServerRequest, response: DirectHermesServerResponse) async -> Bool {
+        guard let physical = prompts.origin(of: request), let parent = promptParent(physical),
+              parent.id == request.sessionID, let origin = sessions[physical] else {
+            _ = try? prompts.resolve(request, response: response)
+            return true
+        }
+        let resolution: (method: String, params: Object, physicalID: String)
+        do {
+            guard let value = try prompts.resolve(request, response: response) else { return true }
+            resolution = value
+        } catch {
+            await offerAgain(origin)
+            return true
+        }
+        do {
+            try await refresh(origin)
+            guard promptParent(physical) === parent else { return true }
+            _ = try await call(resolution.method, resolution.params)
+        } catch DirectHermesError.rpcRejected(let code, _) {
+            // 4001: the chat is no longer the one that asked. Its next opening reads what waits.
+            if code != 4001 { await offerAgain(origin) }
+        } catch {
+            return false
+        }
+        return true
+    }
+
+    /// The Gateway took nothing: it had settled the request (another device, Stop, the time ran
+    /// out), or it turned the answer down. Hermes ignores a late answer the same way. The card is
+    /// gone by now, so whatever the Gateway still waits for in this chat gets a new one.
+    private func offerAgain(_ origin: OpenClawSession) async {
+        let waiting = await prompts.pending(origin.key, sessionID: origin.id,
+                                            presenting: { self.promptParent($0)?.id }, call: promptLists)
+        publish?(waiting.map(Wire.request))
     }
 }

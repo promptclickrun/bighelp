@@ -1,0 +1,191 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+/// What the bot asks, as an OpenClaw 2026.12.22 Gateway sent it. The frames and refusals below were
+/// recorded from a real Gateway; only the expiry (moved to the future), the socket sequence (removed)
+/// and the working folder (a made-up path) differ.
+@MainActor
+struct OpenClawRecordedPromptTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    static let key = "agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f"
+    static let sessionID = "43920101-0cfb-4fd1-bcd3-ae3a34a261ff"
+
+    static let execRequested = #"""
+    {"type":"event","event":"exec.approval.requested","payload":{"approvalKind":"exec","id":"620bd668-2248-4671-a8fe-70f54fee536b","request":{"command":"touch ops-allow-once.txt","acceptsNote":true,"systemRunBinding":null,"systemRunPlan":null,"cwd":"/home/sample/workspace","nodeId":null,"host":"gateway","security":"allowlist","ask":"on-miss","warningText":null,"scope":null,"commandAnalysis":{"commandCount":1,"nestedCommandCount":0,"riskKinds":[],"warningLines":[]},"unavailableDecisions":["allow-always"],"allowedDecisions":["allow-once","deny"],"agentId":"main","resolvedPath":"/usr/bin/touch","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","sessionId":null,"runId":"4098fc9a-54d1-4e93-b4cb-71270f330cd4","toolCallId":"call_fake_2","turnSourceChannel":"webchat","turnSourceTo":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","turnSourceAccountId":null,"turnSourceThreadId":null,"cronExecutionSource":null,"cronOperationBinding":null},"createdAtMs":1798509423229,"expiresAtMs":1798511223229},"seq":18,"recipientProfileId":"gateway-owner"}
+    """#
+    /// Stop while the approval waited.
+    static let execClosedByStop = #"""
+    {"type":"event","event":"exec.approval.resolved","payload":{"id":"620bd668-2248-4671-a8fe-70f54fee536b","decision":"deny","resolvedBy":"approval-scope-closed","ts":1798509658290},"seq":49,"recipientProfileId":"gateway-owner"}
+    """#
+    static let twoQuestions = #"""
+    {"type":"event","event":"question.requested","payload":{"id":"ask_ae3e3638c0f9e8846bf4b7923e80a04b","questions":[{"questionId":"days","header":"Days","question":"Which days?","options":[{"label":"Mon"},{"label":"Tue"},{"label":"Wed"}],"multiSelect":true,"isOther":true},{"questionId":"size","header":"Size","question":"Which size?","options":[{"label":"Small"},{"label":"Large"}],"isOther":true}],"agentId":"main","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","runId":"ca92f8d3-c71b-4f10-8324-5fec5ce6831b","createdAtMs":1798509587881,"expiresAtMs":1798510487881,"status":"pending"},"seq":40,"recipientProfileId":"gateway-owner"}
+    """#
+    static let secretQuestion = #"""
+    {"type":"event","event":"question.requested","payload":{"id":"ask_d5f9a3491e2e1e4bf70c9a2ca6787cda","questions":[{"questionId":"secret_value","header":"API key","question":"Provide the secret for OPS_SAMPLE_KEY.","options":[],"isSecret":true,"secretStore":{"name":"OPS_SAMPLE_KEY","kind":"secret","allowedHosts":["api.example.com"],"reason":"sample probe"}}],"agentId":"main","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","runId":"d1e6243a-b60a-4677-bd2b-947c16338507","createdAtMs":1798509624551,"expiresAtMs":1798510524551,"status":"pending"},"seq":121,"recipientProfileId":"gateway-owner"}
+    """#
+    static let manualStep = #"""
+    {"type":"event","event":"question.requested","payload":{"id":"ask_8fea409fde690e45a3046793c75e6e3b","questions":[{"questionId":"required_action","header":"Manual step","question":"Sign-in needed\n\nSign in to the sample site, then continue.\n\nhttps://example.com/login","url":"https://example.com/login","options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}],"agentId":"main","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","runId":"2b90c504-2cf5-40dc-aabd-dbe76fab7420","createdAtMs":1798509622971,"expiresAtMs":1798510522971,"status":"pending"},"seq":95,"recipientProfileId":"gateway-owner"}
+    """#
+    static let questionExpired = #"""
+    {"type":"event","event":"question.resolved","payload":{"id":"ask_ae3e3638c0f9e8846bf4b7923e80a04b","status":"expired"},"seq":70,"recipientProfileId":"gateway-owner"}
+    """#
+
+    // The Gateway's own words for an answer it does not take.
+    static let alreadyResolved = #"{"code":"INVALID_REQUEST","message":"approval already resolved","details":{"reason":"APPROVAL_ALREADY_RESOLVED"}}"#
+    static let unknownApproval = #"{"code":"INVALID_REQUEST","message":"unknown or expired approval id","details":{"reason":"APPROVAL_NOT_FOUND","remediation":"Re-request the action; pending approvals are cleared after expiry or restart."}}"#
+    static let alreadyAnswered = #"{"code":"INVALID_REQUEST","message":"question 'ask_ae3e3638c0f9e8846bf4b7923e80a04b' is already answered","details":{"reason":"QUESTION_ALREADY_TERMINAL"}}"#
+    static let answerNotTaken = #"{"code":"INVALID_REQUEST","message":"question 'size' requires an answer","details":{"reason":"QUESTION_INVALID_ANSWER"}}"#
+    static let needsAdmin = #"{"code":"FORBIDDEN","message":"missing scope: operator.admin","details":{"code":"MISSING_SCOPE","missingScope":"operator.admin","requiredScopes":["operator.admin"]}}"#
+
+    static func json(_ text: String) throws -> JSON { try JSONDecoder().decode(JSON.self, from: Data(text.utf8)) }
+
+    /// A recorded event as the socket would hand it over now: still waiting, and next in line.
+    static func event(_ text: String) throws -> JSON {
+        var frame = try #require(try json(text).object)
+        var payload = try #require(frame["payload"]?.object)
+        if payload["expiresAtMs"] != nil {
+            payload["expiresAtMs"] = .integer(Int(Date.now.timeIntervalSince1970 * 1_000) + 600_000)
+        }
+        frame["payload"] = .object(payload)
+        frame["seq"] = nil
+        return .object(frame)
+    }
+
+    static func payload(_ text: String) throws -> Object {
+        try #require(try event(text).object?["payload"]?.object)
+    }
+
+    /// Answers each Gateway method with what the real Gateway answered, in order. A refusal goes
+    /// through the adapter's own reading of an `ok: false` reply, as it does on the socket.
+    @MainActor
+    final class Recorded {
+        enum Reply {
+            case ok(JSON)
+            case refused(String)
+            case lost
+        }
+        var replies: [String: [Reply]] = [:]
+        var calls: [(method: String, params: Object)] = []
+        var published: [DirectHermesWire.Message] = []
+        private(set) var gateway: OpenClawGateway!
+
+        init(scopes: [String] = ["operator.read", "operator.write", "operator.approvals", "operator.questions"],
+             extraMethods: [String] = []) throws {
+            gateway = OpenClawGateway(scope: "recorded") { [unowned self] method, params in
+                calls.append((method, params))
+                guard var queue = replies[method], !queue.isEmpty else { throw DirectHermesError.invalidResponse }
+                let reply = queue.count > 1 ? queue.removeFirst() : queue[0]
+                replies[method] = queue
+                switch reply {
+                case .ok(let value): return value
+                case .lost: throw DirectHermesError.timedOut(outcomeUnknown: true)
+                case .refused(let error):
+                    let frame: JSON = .object(["type": .string("res"), "id": .string("call"), "ok": .boolean(false),
+                                               "error": try OpenClawRecordedPromptTests.json(error)])
+                    guard case .failure(_, let code, _, let message) = try gateway.receive(frame).first else {
+                        throw DirectHermesError.invalidResponse
+                    }
+                    throw DirectHermesError.rpcRejected(code: code, message: message)
+                }
+            }
+            let methods = ["agents.list", "sessions.list", "sessions.create", "sessions.describe", "sessions.patch",
+                           "chat.history", "chat.send", "chat.abort", "config.get", "config.patch",
+                           "exec.approval.list", "exec.approval.resolve", "plugin.approval.list",
+                           "plugin.approval.resolve", "question.list", "question.resolve"] + extraMethods
+            _ = try gateway.receive(.object([
+                "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+                "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                    "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
+                    "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+            gateway.publish = { [unowned self] in published += $0 }
+            let session = try gateway.remember(row, profile: "default")
+            session.attached = true
+            replies["sessions.describe"] = [.ok(.object(["session": .object(row)]))]
+            replies["exec.approval.list"] = [.ok(.array([]))]
+            replies["plugin.approval.list"] = [.ok(.array([]))]
+            replies["question.list"] = [.ok(.object(["questions": .array([])]))]
+        }
+
+        var row: Object = ["key": .string(OpenClawRecordedPromptTests.key),
+                           "sessionId": .string(OpenClawRecordedPromptTests.sessionID), "agentId": .string("main")]
+
+        func request(_ recorded: String) throws -> DirectHermesServerRequest {
+            let messages = try gateway.receive(try OpenClawRecordedPromptTests.event(recorded))
+            guard messages.count == 1, case .request(let request) = messages[0] else {
+                throw DirectHermesError.invalidResponse
+            }
+            return request
+        }
+
+        var methods: [String] { calls.map(\.method) }
+        var requests: [DirectHermesServerRequest] {
+            published.compactMap { if case .request(let request) = $0 { request } else { nil } }
+        }
+    }
+
+    private static let once = DirectHermesServerResponse.result(.object(["choice": .string("once"), "all": .boolean(false)]))
+
+    @Test func aLateAnswerTheGatewayRefusesKeepsTheConnection() async throws {
+        for refusal in [Self.alreadyResolved, Self.unknownApproval] {
+            let recorded = try Recorded()
+            let approval = try recorded.request(Self.execRequested)
+            recorded.replies["exec.approval.resolve"] = [.refused(refusal)]
+            #expect(await recorded.gateway.answer(approval, response: Self.once))
+            #expect(recorded.methods.prefix(2) == ["sessions.describe", "exec.approval.resolve"])
+            #expect(recorded.requests.isEmpty)
+            #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
+        }
+    }
+
+    @Test func anAnswerTheGatewayTurnsDownShowsTheQuestionAgain() async throws {
+        let recorded = try Recorded()
+        let asked = try recorded.request(Self.twoQuestions)
+        recorded.replies["question.resolve"] = [.refused(Self.answerNotTaken), .ok(.object(["status": .string("answered")]))]
+        recorded.replies["question.list"] = [.ok(.object(["questions": .array([.object(try Self.payload(Self.twoQuestions))])]))]
+        let answers: Object = ["days": .string(#"["Mon","Wed"]"#), "size": .string("Large")]
+        #expect(await recorded.gateway.answer(asked, response: .result(.object(["answers": .object(answers)]))))
+        let again = try #require(recorded.requests.first)
+        #expect(recorded.requests.count == 1)
+        #expect(again.id != asked.id)
+        #expect(again.method == "clarify" && again.sessionID == Self.sessionID)
+        #expect(again.params["questions"]?.array?.count == 2)
+        // The card that came back is answered like any other.
+        #expect(await recorded.gateway.answer(again, response: .result(.object(["answers": .object(answers)]))))
+        #expect(recorded.calls.last?.method == "question.resolve")
+        #expect(recorded.calls.last?.params["answers"]?.object?["answers"]?.object?["days"] == .array([.string("Mon"), .string("Wed")]))
+        #expect(recorded.requests.count == 1)
+    }
+
+    @Test func anAnswerTheRequestNeverOfferedBringsTheCardBack() async throws {
+        let recorded = try Recorded()
+        let approval = try recorded.request(Self.execRequested)
+        #expect(approval.params["choices"] == .array([.string("once"), .string("deny")]))
+        recorded.replies["exec.approval.list"] = [.ok(.array([.object(try Self.payload(Self.execRequested))]))]
+        let always = DirectHermesServerResponse.result(.object(["choice": .string("always"), "all": .boolean(false)]))
+        #expect(await recorded.gateway.answer(approval, response: always))
+        #expect(!recorded.methods.contains("exec.approval.resolve"))
+        let again = try #require(recorded.requests.first)
+        #expect(again.id != approval.id && again.params["command"] == approval.params["command"])
+    }
+
+    @Test func anAnswerWithNoReplyStillNeedsANewConnection() async throws {
+        let recorded = try Recorded()
+        let approval = try recorded.request(Self.execRequested)
+        recorded.replies["exec.approval.resolve"] = [.lost]
+        #expect(await recorded.gateway.answer(approval, response: Self.once) == false)
+    }
+
+    @Test func anAnswerForAChatThatWasReplacedGoesNowhere() async throws {
+        let recorded = try Recorded()
+        let approval = try recorded.request(Self.execRequested)
+        var replaced = recorded.row
+        replaced["sessionId"] = .string("5a1e8b75-3895-43b4-8a31-675e426b7144")
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(replaced)]))]
+        #expect(await recorded.gateway.answer(approval, response: Self.once))
+        #expect(recorded.methods == ["sessions.describe"])
+        #expect(recorded.requests.isEmpty)
+    }
+}

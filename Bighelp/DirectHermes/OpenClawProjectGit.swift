@@ -17,6 +17,8 @@ struct OpenClawProjectGit: Equatable {
     let previous: URL?
     let pending: Bool
     let hasReview: Bool
+    /// Names no new worktree can take: a removed one keeps its name while the Gateway can restore it.
+    var takenNames: Set<String> = []
 
     struct Publisher: Equatable {
         let agent: String
@@ -52,29 +54,36 @@ extension OpenClawGateway {
         let primary = selected.flatMap { links[$0] == nil ? nil : $0 } ?? registered
         let physicalID = links[primary] ?? id
         var trees: [Object] = []
-        if methods.contains("worktrees.list"), scopes.contains("operator.admin") {
+        var takenNames = Set<String>()
+        // Reading worktrees and branches, and making a worktree of a registered project, needs write
+        // access only. Removing one needs an admin pairing.
+        if methods.contains("worktrees.list"), canWrite {
             let response = try await call("worktrees.list", [:])
-            trees = try OpenClawWorkspace.rows(response.object?["worktrees"]).filter {
-                $0["repoRoot"] == .string(primary) && $0["path"] != .string(primary) && $0["removedAt"] == nil
-            }
+            let known = try OpenClawWorkspace.rows(response.object?["worktrees"]).filter { $0["repoRoot"] == .string(primary) }
+            takenNames = Set(known.compactMap { $0["name"]?.string })
+            trees = known.filter { $0["path"] != .string(primary) && $0["removedAt"] == nil }
         }
         guard root.utf8.elementsEqual(primary.utf8) || trees.contains(where: {
             $0["path"]?.string?.utf8.elementsEqual(root.utf8) == true
         }) else { throw WorkspaceClientError.conflict }
 
         var refs: Object = [:]
-        if methods.contains("worktrees.branches"), scopes.contains("operator.admin") {
-            let value = try await call("worktrees.branches", ["repoRoot": .string(primary),
-                                                               "includeRepositoryStatus": .boolean(true)])
-            refs = value.object ?? [:]
+        if methods.contains("worktrees.branches"), canWrite {
+            // The first read of a repository can answer empty while the Gateway looks ("refreshing").
+            for attempt in 0..<8 {
+                if attempt > 0 { try await Task.sleep(for: branchesWait) }
+                let value = try await call("worktrees.branches", ["repoRoot": .string(primary),
+                                                                   "includeRepositoryStatus": .boolean(true)])
+                refs = value.object ?? [:]
+                guard refs["refreshing"] == .boolean(true), refs["branches"]?.array?.isEmpty != false else { break }
+            }
         }
         let snapshot = try await index(root)
         let current = root == primary ? refs["headBranch"] : trees.first(where: { $0["path"] == .string(root) })?["branch"]
         var status = snapshot ?? [:]
         var review = status
         var patches: [String: String] = [:]
-        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"])
-            && scopes.contains("operator.admin") && primary == root
+        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"]) && canWrite && primary == root
         let canPublish = methods.isSuperset(of: ["sessions.github.options", "sessions.github.publish",
                                                    "sessions.github.status", "sessions.describe"])
         let needSession = canPublish || snapshot == nil || branch
@@ -185,7 +194,8 @@ extension OpenClawGateway {
         return .init(status: .object(status), review: .object(review), branches: .object(["branches": .array(branches)]),
                      worktrees: .object(["worktrees": .array(worktrees)]), token: snapshot?["token"]?.string,
                      patches: patches, primary: primary, canCreate: canCreate, removable: removable,
-                     publisher: publisher, previous: previous, pending: pending, hasReview: hasReview)
+                     publisher: publisher, previous: previous, pending: pending, hasReview: hasReview,
+                     takenNames: takenNames)
     }
 }
 
@@ -232,7 +242,6 @@ extension OpenClawGateway {
     }
 
     func changeWorktree(_ action: StockGitAction, git: OpenClawProjectGit) async throws {
-        guard scopes.contains("operator.admin") else { throw WorkspaceClientError.conflict }
         switch action {
         case .addWorktree(let name, let branch, let base):
             guard git.canCreate, name.wholeMatch(of: /[a-z0-9][a-z0-9-]{0,63}/) != nil,
@@ -244,7 +253,7 @@ extension OpenClawGateway {
                   created?["branch"] == .string(branch), created?["name"] == .string(name),
                   created?["id"]?.string?.isEmpty == false else { throw WorkspaceClientError.outcomeUnknown }
         case .removeWorktree(let path, let force):
-            guard !force, path != git.primary, let id = git.removable[path] else { throw WorkspaceClientError.conflict }
+            guard scopes.contains("operator.admin"), !force, path != git.primary, let id = git.removable[path] else { throw WorkspaceClientError.conflict }
             let removed = try await call("worktrees.remove", ["id": .string(id), "ifLossless": .boolean(true)]).object
             guard removed?["removed"] == .boolean(true), removed?["snapshotError"] == nil else {
                 throw WorkspaceClientError.outcomeUnknown

@@ -45,6 +45,8 @@ final class OpenClawGateway {
     var announcedCheckInterval: Duration = .seconds(5)
     /// How long a send waits before it asks a starting Gateway again, as the Gateway's refusal says to.
     var startupWait: Duration = .milliseconds(500)
+    /// How long before a repository's branches are asked for again while the Gateway still looks for them.
+    var branchesWait: Duration = .milliseconds(250)
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
@@ -252,7 +254,10 @@ final class OpenClawGateway {
                 session.attached = false
                 session.staged.removeAll()
                 return .object(["closed": .boolean(true)])
-            case "session.history": return .object(["messages": .array(try await history(session))])
+            case "session.history":
+                // Undo and Compress read the chat back through this, and take exactly these two.
+                let messages = try await history(session)
+                return .object(["count": .integer(messages.count), "messages": .array(messages)])
             case "session.title", "session.set_hidden", "session.archive", "session.delete":
                 return try await edit(session, fields: params, delete: method == "session.delete")
             case "prompt.submit", "session.queue", "session.steer", "session.redirect",
@@ -312,9 +317,9 @@ final class OpenClawGateway {
         throw DirectHermesError.rpcRejected(code: -32601)
     }
 
-    var canSend: Bool {
-        methods.contains("chat.send") && !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
-    }
+    var canSend: Bool { methods.contains("chat.send") && canWrite }
+    /// Management covers what write access allows.
+    var canWrite: Bool { !scopes.isDisjoint(with: ["operator.write", "operator.admin"]) }
 
     var manifest: DirectHermesCapabilityManifest {
         let admin = scopes.contains("operator.admin")

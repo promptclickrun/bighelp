@@ -78,7 +78,8 @@ extension OpenClawGateway {
             return try await projectTree(profile, projectID: method == "projects.tree" ? nil
                                          : OpenClawWorkspace.required(params["project_id"]))
         }
-        guard scopes.contains("operator.admin"), methods.contains("projects.list") else {
+        // The active project is Bighelp's own note on this connection. The rest changes the Gateway.
+        guard scopes.contains("operator.admin") || method == "projects.set_active", methods.contains("projects.list") else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         let before = try await projectRecords(agent)

@@ -594,8 +594,12 @@ struct OpenClawComputerOperationsTests {
 
     @Test func undoTakesBackTheLatestMessageAndItsAnswer() async throws {
         let (scripted, actions) = try controls()
+        let before = try await scripted.gateway.rpc("session.history", ["session_id": .string(Self.reactionChatID)])
         let result = try await actions.undo()
         #expect(result.removed == 2)
+        // The page shows what the chat holds now, read back strictly: a count and that many messages.
+        let left = try #require(result.readback?.history)
+        #expect(left.count == left.messages.count && left.count == (before.object?["messages"]?.array?.count ?? 0) - 2)
         #expect(scripted.calls.filter { $0.method == "sessions.rewind" }.count == 1)
         let (limited, standard) = try controls(scopes: Array(Self.admin.dropLast()))
         let refused = await #expect(throws: DirectHermesError.self) { try await standard.undo() }

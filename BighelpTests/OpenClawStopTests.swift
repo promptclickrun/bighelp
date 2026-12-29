@@ -258,6 +258,34 @@ struct OpenClawStopTests {
         }
     }
 
+    /// New chat in those same seconds. It was refused with the Gateway's own words, and nothing was made.
+    @Test func aNewChatWhileTheGatewayStartsIsMadeOnceItIsUp() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["sessions.create"])
+        scripted.gateway.startupWait = .milliseconds(1)
+        var refusals = 3
+        scripted.answer = { [unowned scripted] method, params in
+            guard method == "sessions.create" else { throw DirectHermesError.invalidResponse }
+            refusals -= 1
+            guard refusals < 0 else {
+                // Recorded from a real Gateway the moment it took connections again.
+                throw try scripted.refusal(#"{"code":"UNAVAILABLE","message":"sessions.create unavailable during gateway startup","retryable":true,"retryAfterMs":500,"details":{"reason":"startup-sidecars","method":"sessions.create"}}"#)
+            }
+            return .object(["ok": .boolean(true), "key": params["key"] ?? .null, "sessionId": .string("fresh"),
+                            "entry": .object(["sessionId": .string("fresh")]), "runStarted": .boolean(false)])
+        }
+        let intent = UUID().uuidString.lowercased()
+        let made = try await scripted.gateway.rpc("session.create", ["profile": .string("default"), "idempotency_key": .string(intent)])
+        #expect(made.object?["session_id"] == .string("fresh"))
+        let asked = scripted.calls.filter { $0.method == "sessions.create" }.map(\.params)
+        // The Gateway makes one chat for one key, however often it is asked.
+        #expect(asked.count == 4 && asked.allSatisfy { $0 == asked[0] })
+        #expect(asked[0]["idempotencyKey"] == .string(intent) && asked[0]["key"] == .string("agent:main:bighelp:" + intent))
+        refusals = 100
+        await #expect(throws: DirectHermesError.rpcRejected(code: 4009)) {
+            try await scripted.gateway.rpc("session.create", ["profile": .string("default"), "idempotency_key": .string(UUID().uuidString)])
+        }
+    }
+
     // MARK: - Opening a working chat on a new socket
 
     /// Hermes resumes a running turn: the snapshot says it runs, and nothing starts it a second time.

@@ -114,6 +114,10 @@ struct StockGitSnapshot: Equatable, Sendable {
     var openClawPush: String?
     var openClawPublisher: String?
     var openClawPreviousPR: URL?
+    /// OpenClaw's own names for its worktrees, removed ones too: no new worktree can take one.
+    var openClawWorktreeNames: Set<String> = []
+    /// The pairing manages the Gateway (`operator.admin`), which YOLO needs there.
+    var openClawManages = false
     var publicationPending = false
     var hasReview = true
     var canCreateWorktree = true
@@ -615,6 +619,8 @@ final class DirectHermesStockGitClient: StockGitManaging, ProjectGitClient {
         result.openClawPreviousPR = git.previous
         result.publicationPending = git.pending
         result.canCreateWorktree = git.canCreate
+        result.openClawWorktreeNames = git.takenNames
+        result.openClawManages = gateway.scopes.contains("operator.admin")
         result.hasReview = git.hasReview
         let key = targetKey(target)
         // A new checkout or publisher invalidates even a matching status token.

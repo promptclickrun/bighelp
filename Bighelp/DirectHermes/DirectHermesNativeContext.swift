@@ -138,6 +138,18 @@ struct DirectHermesNativeContext: Equatable, Sendable {
         return result
     }
 
+    /// Why an OpenClaw computer's bots have none of the plugin's tools, and the step that gives them. The
+    /// plugin's own pages work without them, so nothing else shows it: a bot asked for a card just answers in
+    /// text. Nil when the tools are on, on Hermes, and for a plugin too old to say.
+    var openClawToolsNote: String? {
+        let feature = "bighelp-openclaw-tools-v1"
+        guard owner.authority.providerID == "openclaw", !features.contains(feature),
+              let reason = unavailable[feature] else { return nil }
+        let missing = String(localized: "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device.")
+        guard reason == "tools_not_allowed" else { return missing }
+        return missing + " " + String(localized: "On the computer, add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.")
+    }
+
     var projection: [String: BighelpJSONValue] {
         [
             "schemaVersion": .integer(1), "pluginVersion": .string(pluginVersion),

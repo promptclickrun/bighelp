@@ -149,6 +149,27 @@ final class CodeHomeStore {
         }
     }
 
+    /// The name a new worktree's branch gets for `message`. An OpenClaw computer puts its own prefix first.
+    func suggestedBranch(for message: String) -> String {
+        let message = message.isEmpty ? "change" : message
+        if git?.openClawAccess != nil,
+           let name = CodeBranchName.openClawName(for: CodeBranchName.suggested(for: message), in: git) {
+            return CodeBranchName.openClawPrefix + name
+        }
+        return CodeBranchName.suggested(for: message, taken: Set(git?.branches.map(\.name) ?? []))
+    }
+
+    /// Why this computer can't start a session in `mode`; nil when it can.
+    func refusal(of mode: CodeSessionMode) -> String? {
+        guard mode == .yolo, let git, git.openClawAccess != nil, !git.openClawManages else { return nil }
+        return String(localized: "Needs this computer added with Manage this Gateway on.")
+    }
+
+    /// Local works on the branch the folder has: this computer can't switch it to `branch` from here.
+    func isOutOfReach(_ branch: StockGitBranch) -> Bool {
+        placement == .local && git?.canEditIndex == false && !branch.isCheckedOut
+    }
+
     /// Other sessions already working in the main folder: Local warns about them.
     var sessionsInMainFolder: Int {
         guard let project else { return 0 }

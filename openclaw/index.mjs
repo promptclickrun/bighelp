@@ -27,6 +27,7 @@ export default {
       listAgentIds, resolveDefaultAgentId,
       authority: getGatewayRequestAuthorityV1,
       history: readRecentUserAssistantTextForSession,
+      dispatch: dispatchGatewayMethod, append: appendSessionTranscriptMessagesByIdentity,
     });
   },
 };

@@ -249,6 +249,7 @@ def plugin_http(src, routes):
         'image-drafts': ('native_api', '_IMAGE_DRAFTS'),
         'html-apps': ('native_api', '_HTML_APPS'),
         'spaces': ('native_api', '_SPACES'),
+        'browser-previews': ('native_api', '_BROWSER_PREVIEWS'),
     }
     explicit = {
         'attachments': ('native_attachments', 'resolve fetch recent board'),

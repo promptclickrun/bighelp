@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -187,7 +188,7 @@ class ProjectGitTests(unittest.IsolatedAsyncioTestCase):
         owner = native_context.NativeContext(None, None, None, "default", ("bighelp-openclaw-git-v1",),
                                              native_context.RUNTIME_ID)
         app = FastAPI()
-        self.service.mount(app, "/plugin", owner)
+        self.service.mount(app, "/plugin", SimpleNamespace(owner=owner))
         route = "/plugin/native/openclaw/git"
         body = dict(root=str(self.root), action="snapshot")
         headers = {"If-Match": owner.etag, "X-Loopdy-Request-ID": str(uuid.uuid4())}

@@ -32,7 +32,7 @@ LEGACY_EVENT	approval.required	-	-	-	loopdy_plugin/events.py:16
 NOTIFICATION	approval.required	-	-	Bighelp/Notifications/BighelpBuzzKitPresentation.swift:24,Bighelp/Notifications/BighelpLiveAlerts.swift:120,Bighelp/Notifications/BighelpLiveAlerts.swift:316,Bighelp/Notifications/BighelpManagedNotificationLedger.swift:97,Bighelp/Notifications/BighelpManagedNotificationModels.swift:155,Bighelp/Notifications/BighelpManagedNotificationService.swift:1002,Bighelp/Notifications/BighelpPromptAlerts.swift:70	loopdy_plugin/managed_notifications.py:62
 WORKSPACE_OPERATION	approval.respond	approvalRespond	-	Bighelp/Workspace/WorkspaceOperation.swift:85	-
 LEGACY_CAPABILITY	approval_responses	-	-	-	dashboard/plugin_api.py:294
-LIFECYCLE	approval_transport.loopdy	-	-	-	loopdy_plugin/registration.py:169
+LIFECYCLE	approval_transport.loopdy	-	-	-	loopdy_plugin/registration.py:173
 CAPABILITY	approvalsRead	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:11	-
 CAPABILITY	approvalsRespond	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:11	-
 WORKSPACE_OPERATION	attachments.board	attachmentsBoard	-	Bighelp/Workspace/WorkspaceOperation.swift:82	-
@@ -47,10 +47,10 @@ ACTION	backup	-	-	Bighelp/DirectHermes/HermesHostOperationModels.swift:21	-
 CAPABILITY	batchClarification	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:11	-
 TOOL	bighelp_await_form_response	-	-	-	plugin.yaml:68
 TOOL	bighelp_board	-	-	-	plugin.yaml:79
-TOOL	bighelp_catalog_login	-	-	-	plugin.yaml:95
+TOOL	bighelp_catalog_login	-	-	-	plugin.yaml:96
 TOOL	bighelp_draft_contact	-	-	-	plugin.yaml:82
 TOOL	bighelp_draft_event	-	-	-	plugin.yaml:83
-TOOL	bighelp_draft_space	-	-	-	plugin.yaml:87
+TOOL	bighelp_draft_space	-	-	-	plugin.yaml:88
 TOOL	bighelp_get_card_template	-	-	-	plugin.yaml:74
 TOOL	bighelp_offer_photo_action	-	-	-	plugin.yaml:84
 TOOL	bighelp_people	-	-	-	plugin.yaml:80
@@ -75,15 +75,16 @@ TOOL	bighelp_save_ui_template	-	-	-	plugin.yaml:76
 TOOL	bighelp_search_card_templates	-	-	-	plugin.yaml:73
 TOOL	bighelp_send_notification	-	-	-	plugin.yaml:81
 TOOL	bighelp_show_app	-	-	-	plugin.yaml:85
-TOOL	bighelp_space_settings	-	-	-	plugin.yaml:89
-TOOL	bighelp_submit_catalog_template	-	-	-	plugin.yaml:96
-TOOL	bighelp_templates_create_agent	-	-	-	plugin.yaml:93
-TOOL	bighelp_templates_fill	-	-	-	plugin.yaml:92
-TOOL	bighelp_templates_get	-	-	-	plugin.yaml:91
-TOOL	bighelp_templates_search	-	-	-	plugin.yaml:90
+TOOL	bighelp_show_browser_result	-	-	-	plugin.yaml:87
+TOOL	bighelp_space_settings	-	-	-	plugin.yaml:90
+TOOL	bighelp_submit_catalog_template	-	-	-	plugin.yaml:97
+TOOL	bighelp_templates_create_agent	-	-	-	plugin.yaml:94
+TOOL	bighelp_templates_fill	-	-	-	plugin.yaml:93
+TOOL	bighelp_templates_get	-	-	-	plugin.yaml:92
+TOOL	bighelp_templates_search	-	-	-	plugin.yaml:91
 TOOL	bighelp_update_app_data	-	-	-	plugin.yaml:86
-TOOL	bighelp_update_space	-	-	-	plugin.yaml:88
-TOOL	bighelp_workflows	-	-	-	plugin.yaml:94
+TOOL	bighelp_update_space	-	-	-	plugin.yaml:89
+TOOL	bighelp_workflows	-	-	-	plugin.yaml:95
 WORKSPACE_OPERATION	board.accept	boardAccept	-	Bighelp/Workspace/WorkspaceOperation.swift:185	-
 WORKSPACE_OPERATION	board.activity	boardActivity	-	Bighelp/Workspace/WorkspaceOperation.swift:179	-
 WORKSPACE_OPERATION	board.approvals	boardApprovals	-	Bighelp/Workspace/WorkspaceOperation.swift:180	-
@@ -212,24 +213,24 @@ CLI	hermes bighelp catalog	-	-	-	loopdy_plugin/catalog_submissions.py:1042
 CLI	hermes bighelp catalog login	-	-	-	loopdy_plugin/catalog_submissions.py:1044
 CLI	hermes bighelp catalog logout	-	-	-	loopdy_plugin/catalog_submissions.py:1046
 CLI	hermes bighelp catalog status	-	-	-	loopdy_plugin/catalog_submissions.py:1045
-CLI	hermes bighelp configure-apns	-	-	-	loopdy_plugin/registration.py:507
-CLI	hermes bighelp files	-	-	-	loopdy_plugin/registration.py:443
-CLI	hermes bighelp files diff	-	-	-	loopdy_plugin/registration.py:471
-CLI	hermes bighelp files grant	-	-	-	loopdy_plugin/registration.py:448
-CLI	hermes bighelp files list	-	-	-	loopdy_plugin/registration.py:456
-CLI	hermes bighelp files read	-	-	-	loopdy_plugin/registration.py:463
-CLI	hermes bighelp files revoke	-	-	-	loopdy_plugin/registration.py:452
-CLI	hermes bighelp files roots	-	-	-	loopdy_plugin/registration.py:455
-CLI	hermes bighelp files status	-	-	-	loopdy_plugin/registration.py:469
-CLI	hermes bighelp provider	-	-	-	loopdy_plugin/registration.py:504
-CLI	hermes bighelp remove-apns	-	-	-	loopdy_plugin/registration.py:521
-CLI	hermes bighelp space	-	-	-	loopdy_plugin/registration.py:479
-CLI	hermes bighelp space update	-	-	-	loopdy_plugin/registration.py:484
-CLI	hermes bighelp status	-	-	-	loopdy_plugin/registration.py:435
-CLI	hermes bighelp telemetry	-	-	-	loopdy_plugin/registration.py:437
-CLI	hermes bighelp test	-	-	-	loopdy_plugin/registration.py:527
-CLI	hermes bighelp update	-	-	-	loopdy_plugin/registration.py:490
-CLI	hermes bighelp update-status	-	-	-	loopdy_plugin/registration.py:499
+CLI	hermes bighelp configure-apns	-	-	-	loopdy_plugin/registration.py:511
+CLI	hermes bighelp files	-	-	-	loopdy_plugin/registration.py:447
+CLI	hermes bighelp files diff	-	-	-	loopdy_plugin/registration.py:475
+CLI	hermes bighelp files grant	-	-	-	loopdy_plugin/registration.py:452
+CLI	hermes bighelp files list	-	-	-	loopdy_plugin/registration.py:460
+CLI	hermes bighelp files read	-	-	-	loopdy_plugin/registration.py:467
+CLI	hermes bighelp files revoke	-	-	-	loopdy_plugin/registration.py:456
+CLI	hermes bighelp files roots	-	-	-	loopdy_plugin/registration.py:459
+CLI	hermes bighelp files status	-	-	-	loopdy_plugin/registration.py:473
+CLI	hermes bighelp provider	-	-	-	loopdy_plugin/registration.py:508
+CLI	hermes bighelp remove-apns	-	-	-	loopdy_plugin/registration.py:525
+CLI	hermes bighelp space	-	-	-	loopdy_plugin/registration.py:483
+CLI	hermes bighelp space update	-	-	-	loopdy_plugin/registration.py:488
+CLI	hermes bighelp status	-	-	-	loopdy_plugin/registration.py:439
+CLI	hermes bighelp telemetry	-	-	-	loopdy_plugin/registration.py:441
+CLI	hermes bighelp test	-	-	-	loopdy_plugin/registration.py:531
+CLI	hermes bighelp update	-	-	-	loopdy_plugin/registration.py:494
+CLI	hermes bighelp update-status	-	-	-	loopdy_plugin/registration.py:503
 ACTION	hermes-update	-	-	Bighelp/DirectHermes/HermesHostOperationModels.swift:18	-
 WORKSPACE_OPERATION	host.health	hostHealth	-	Bighelp/Workspace/WorkspaceOperation.swift:6	-
 WORKSPACE_OPERATION	html-apps.data	htmlAppsData	-	Bighelp/Workspace/WorkspaceOperation.swift:260	-
@@ -302,50 +303,52 @@ DEVICE	music.search	iphone_music	-	Bighelp/Permissions/DeviceMusicTool.swift:185
 WORKSPACE_OPERATION	my-templates.delete	myTemplatesDelete	-	Bighelp/Workspace/WorkspaceOperation.swift:238	-
 WORKSPACE_OPERATION	my-templates.list	myTemplatesList	-	Bighelp/Workspace/WorkspaceOperation.swift:236	-
 WORKSPACE_OPERATION	my-templates.save	myTemplatesSave	-	Bighelp/Workspace/WorkspaceOperation.swift:237	-
-FEATURE	native-agent-attachments-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:363,Bighelp/DirectHermes/DirectHermesNativeContext.swift:366	loopdy_plugin/native_attachments.py:29,loopdy_plugin/native_context.py:342,loopdy_plugin/native_context.py:345
-FEATURE	native-agent-board-answers-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:879,Bighelp/DirectHermes/DirectHermesNativeContext.swift:591	loopdy_plugin/agent_board.py:44,loopdy_plugin/native_context.py:331
-FEATURE	native-agent-board-feedback-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:874,Bighelp/DirectHermes/DirectHermesNativeContext.swift:585,Bighelp/DirectHermes/DirectHermesNativeContext.swift:588	loopdy_plugin/agent_board.py:36,loopdy_plugin/native_context.py:329
-FEATURE	native-agent-board-files-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:878,Bighelp/DirectHermes/DirectHermesNativeContext.swift:376	loopdy_plugin/agent_board.py:41,loopdy_plugin/native_context.py:346,loopdy_plugin/native_context.py:348
-FEATURE	native-agent-board-goal-categories-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:875	loopdy_plugin/agent_board.py:38,loopdy_plugin/native_context.py:330,loopdy_plugin/native_context.py:609
-FEATURE	native-agent-board-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:873,Bighelp/DirectHermes/DirectHermesNativeContext.swift:382,Bighelp/DirectHermes/DirectHermesNativeContext.swift:385,Bighelp/DirectHermes/DirectHermesNativeContext.swift:388,Bighelp/DirectHermes/DirectHermesNativeContext.swift:391,Bighelp/DirectHermes/DirectHermesNativeContext.swift:394,Bighelp/DirectHermes/DirectHermesNativeContext.swift:582	loopdy_plugin/agent_board.py:34,loopdy_plugin/native_context.py:328,loopdy_plugin/native_context.py:345
+FEATURE	native-agent-attachments-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:363,Bighelp/DirectHermes/DirectHermesNativeContext.swift:366	loopdy_plugin/native_attachments.py:29,loopdy_plugin/native_context.py:343,loopdy_plugin/native_context.py:346
+FEATURE	native-agent-board-answers-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:879,Bighelp/DirectHermes/DirectHermesNativeContext.swift:591	loopdy_plugin/agent_board.py:44,loopdy_plugin/native_context.py:332
+FEATURE	native-agent-board-feedback-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:874,Bighelp/DirectHermes/DirectHermesNativeContext.swift:585,Bighelp/DirectHermes/DirectHermesNativeContext.swift:588	loopdy_plugin/agent_board.py:36,loopdy_plugin/native_context.py:330
+FEATURE	native-agent-board-files-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:878,Bighelp/DirectHermes/DirectHermesNativeContext.swift:376	loopdy_plugin/agent_board.py:41,loopdy_plugin/native_context.py:347,loopdy_plugin/native_context.py:349
+FEATURE	native-agent-board-goal-categories-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:875	loopdy_plugin/agent_board.py:38,loopdy_plugin/native_context.py:331,loopdy_plugin/native_context.py:618
+FEATURE	native-agent-board-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:873,Bighelp/DirectHermes/DirectHermesNativeContext.swift:382,Bighelp/DirectHermes/DirectHermesNativeContext.swift:385,Bighelp/DirectHermes/DirectHermesNativeContext.swift:388,Bighelp/DirectHermes/DirectHermesNativeContext.swift:391,Bighelp/DirectHermes/DirectHermesNativeContext.swift:394,Bighelp/DirectHermes/DirectHermesNativeContext.swift:582	loopdy_plugin/agent_board.py:34,loopdy_plugin/native_context.py:329,loopdy_plugin/native_context.py:346
 FEATURE	native-agent-deliveries-v1	-	-	Bighelp/DirectHermes/DirectHermesAgentTalkReader.swift:140	loopdy_plugin/agent_deliveries.py:23,loopdy_plugin/native_context.py:29
-FEATURE	native-agent-media-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:379	loopdy_plugin/native_attachments.py:31,loopdy_plugin/native_context.py:343
+FEATURE	native-agent-media-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:379	loopdy_plugin/native_attachments.py:31,loopdy_plugin/native_context.py:344
 FEATURE	native-agent-plugin-links-v1	-	-	Bighelp/DirectHermes/DirectHermesAgentProfileService.swift:60	loopdy_plugin/plugin_links.py:33
 FEATURE	native-agent-talk-v1	-	-	Bighelp/DirectHermes/DirectHermesAgentTalkReader.swift:137	loopdy_plugin/agent_talk.py:24
-FEATURE	native-agent-templates-v1	-	-	-	loopdy_plugin/agent_templates.py:38,loopdy_plugin/native_context.py:293
+FEATURE	native-agent-templates-v1	-	-	-	loopdy_plugin/agent_templates.py:38,loopdy_plugin/native_context.py:294
 FEATURE	native-agents-activity-v1	-	-	Bighelp/DirectHermes/DirectHermesBotChatActivityClient.swift:9	loopdy_plugin/agents_activity.py:40
 FEATURE	native-agents-background-v1	-	-	-	loopdy_plugin/agents_background.py:39,loopdy_plugin/native_context.py:27
 FEATURE	native-agents-today-detail-v1	-	-	Bighelp/Board/AgentTodayDetail.swift:10	loopdy_plugin/agents_today.py:21,loopdy_plugin/native_context.py:28
 FEATURE	native-agents-today-v1	-	-	Bighelp/Board/AgentToday.swift:14	loopdy_plugin/agents_today.py:19,loopdy_plugin/native_context.py:27
 FEATURE	native-app-state-v1	-	-	Bighelp/AppState/AppStateWire.swift:8	loopdy_plugin/app_state.py:35,loopdy_plugin/native_context.py:26
 FEATURE	native-bot-chat-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:457	loopdy_plugin/bot_chat.py:29
+FEATURE	native-browser-previews-v1	-	-	-	loopdy_plugin/browser_previews.py:39,loopdy_plugin/native_context.py:31
 FEATURE	native-card-objects-v1	-	-	Bighelp/Cards/BighelpCardObjects.swift:17	loopdy_plugin/card_objects.py:20
-FEATURE	native-card-templates-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:865,Bighelp/DirectHermes/DirectHermesNativeContext.swift:280,Bighelp/DirectHermes/DirectHermesNativeContext.swift:343,Bighelp/DirectHermes/DirectHermesNativeContext.swift:345,Bighelp/DirectHermes/DirectHermesNativeContext.swift:347	loopdy_plugin/native_api.py:401,loopdy_plugin/native_context.py:223,loopdy_plugin/native_context.py:230,loopdy_plugin/native_context.py:232
+FEATURE	native-card-templates-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:865,Bighelp/DirectHermes/DirectHermesNativeContext.swift:280,Bighelp/DirectHermes/DirectHermesNativeContext.swift:343,Bighelp/DirectHermes/DirectHermesNativeContext.swift:345,Bighelp/DirectHermes/DirectHermesNativeContext.swift:347	loopdy_plugin/native_api.py:402,loopdy_plugin/native_context.py:224,loopdy_plugin/native_context.py:231,loopdy_plugin/native_context.py:233
 FEATURE	native-chat-activity-v1	-	-	Bighelp/DirectHermes/DirectHermesAgentTalkReader.swift:138	loopdy_plugin/chat_activity.py:31
 FEATURE	native-chat-live-v1	-	-	Bighelp/DirectHermes/DirectHermesAgentTalkReader.swift:139	loopdy_plugin/chat_live.py:30,loopdy_plugin/native_context.py:29
 FEATURE	native-composio-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:405,Bighelp/DirectHermes/DirectHermesNativeContext.swift:408	loopdy_plugin/composio.py:21
 FEATURE	native-computer-screen-v1	-	-	Bighelp/BotScreen/ComputerScreen.swift:58	loopdy_plugin/computer_screen.py:33,loopdy_plugin/native_context.py:28
-FEATURE	native-context-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:91	loopdy_plugin/native_context.py:201
+FEATURE	native-context-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:91	loopdy_plugin/native_context.py:202
 FEATURE	native-core-files-chat-v1	-	-	Bighelp/SimpleBots/CoreFiles.swift:63	loopdy_plugin/core_files.py:29,loopdy_plugin/native_context.py:26
 FEATURE	native-core-files-v1	-	-	Bighelp/SimpleBots/CoreFiles.swift:62	loopdy_plugin/core_files.py:27,loopdy_plugin/native_context.py:25
 FEATURE	native-device-alarms-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:23	loopdy_plugin/native_device_tools.py:60
-FEATURE	native-device-appearance-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:18	loopdy_plugin/native_context.py:264,loopdy_plugin/native_device_tools.py:54
+FEATURE	native-device-appearance-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:18	loopdy_plugin/native_context.py:265,loopdy_plugin/native_device_tools.py:54
 FEATURE	native-device-contacts-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:20	loopdy_plugin/native_device_tools.py:57
 FEATURE	native-device-focus-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:25	loopdy_plugin/native_device_tools.py:62
 FEATURE	native-device-geofences-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:22	loopdy_plugin/native_device_tools.py:59
-FEATURE	native-device-location-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:17	loopdy_plugin/native_context.py:263,loopdy_plugin/native_device_tools.py:52
+FEATURE	native-device-location-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:17	loopdy_plugin/native_context.py:264,loopdy_plugin/native_device_tools.py:52
 FEATURE	native-device-music-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:24	loopdy_plugin/native_device_tools.py:61
 FEATURE	native-device-navigation-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:19	loopdy_plugin/native_device_tools.py:64
-FEATURE	native-device-permission-request-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:67	loopdy_plugin/native_context.py:25,loopdy_plugin/native_context.py:269,loopdy_plugin/native_device_tools.py:71
+FEATURE	native-device-permission-request-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:67	loopdy_plugin/native_context.py:25,loopdy_plugin/native_context.py:270,loopdy_plugin/native_device_tools.py:71
 FEATURE	native-device-photos-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:21	loopdy_plugin/native_device_tools.py:58
 FEATURE	native-device-shortcuts-v1	-	-	Bighelp/Permissions/DeviceToolPermissions.swift:26	loopdy_plugin/native_device_tools.py:63
-FEATURE	native-device-tools-agents-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:61	loopdy_plugin/native_context.py:267,loopdy_plugin/native_device_tools.py:67
-FEATURE	native-device-tools-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:871,Bighelp/Hosts/HostPluginFeatureSetup.swift:6,Bighelp/Permissions/NativeDeviceToolSession.swift:125	loopdy_plugin/native_context.py:262,loopdy_plugin/native_device_tools.py:50
-FEATURE	native-device-tools-wait-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:64	loopdy_plugin/native_context.py:268,loopdy_plugin/native_device_tools.py:69
+FEATURE	native-device-tools-agents-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:61	loopdy_plugin/native_context.py:268,loopdy_plugin/native_device_tools.py:67
+FEATURE	native-device-tools-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:871,Bighelp/Hosts/HostPluginFeatureSetup.swift:6,Bighelp/Permissions/NativeDeviceToolSession.swift:125	loopdy_plugin/native_context.py:263,loopdy_plugin/native_device_tools.py:50
+FEATURE	native-device-tools-wait-v1	-	-	Bighelp/Permissions/NativeDeviceToolSession.swift:64	loopdy_plugin/native_context.py:269,loopdy_plugin/native_device_tools.py:69
 FEATURE	native-goal-categories-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:594	loopdy_plugin/goal_categories.py:28,loopdy_plugin/native_context.py:30
 FEATURE	native-host-restart-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:258	loopdy_plugin/host_restart.py:18
-FEATURE	native-host-telemetry-v1	-	-	Bighelp/Telemetry/TelemetryController.swift:20	loopdy_plugin/host_telemetry.py:41,loopdy_plugin/native_context.py:493
-FEATURE	native-html-apps-v1	-	-	Bighelp/HTMLApps/HTMLAppWire.swift:8	loopdy_plugin/html_apps.py:40,loopdy_plugin/native_context.py:26
+FEATURE	native-host-telemetry-v1	-	-	Bighelp/Telemetry/TelemetryController.swift:20	loopdy_plugin/host_telemetry.py:41,loopdy_plugin/native_context.py:494
+FEATURE	native-html-apps-v1	-	-	Bighelp/HTMLApps/HTMLAppWire.swift:8	loopdy_plugin/html_apps.py:41,loopdy_plugin/native_context.py:26
+FEATURE	native-html-products-v1	-	-	-	loopdy_plugin/html_apps.py:42,loopdy_plugin/native_context.py:26
 FEATURE	native-image-drafts-v1	-	-	Bighelp/ImageDrafts/ImageDraft.swift:11	loopdy_plugin/image_drafts.py:46
 FEATURE	native-live-alerts-v1	-	-	Bighelp/Notifications/BighelpLiveAlerts.swift:146	loopdy_plugin/live_alerts.py:23
 FEATURE	native-marketplace-v1	-	-	Bighelp/DirectHermes/DirectHermesPluginMarketplaceClient.swift:9	loopdy_plugin/marketplace.py:27,loopdy_plugin/native_context.py:25
@@ -366,23 +369,23 @@ FEATURE	native-uploads-v1	-	-	Bighelp/Uploads/BigFileUploadPlan.swift:8	loopdy_p
 FEATURE	native-usage-activity-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:402	loopdy_plugin/usage_activity.py:19
 FEATURE	native-vault-link-v1	-	-	Bighelp/Vault/CredentialVault.swift:217	loopdy_plugin/vault_link.py:25
 FEATURE	native-voice-catalog-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:468	loopdy_plugin/voice_catalog.py:18
-FEATURE	native-voice-context-v1	-	-	Bighelp/Voice/LiveVoiceCallContext.swift:122	loopdy_plugin/native_context.py:526,loopdy_plugin/native_context.py:528
-FEATURE	native-voice-gemini-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:325,Bighelp/DirectHermes/DirectHermesNativeContext.swift:328	loopdy_plugin/native_context.py:521,loopdy_plugin/native_context.py:523,loopdy_plugin/native_voice.py:39
+FEATURE	native-voice-context-v1	-	-	Bighelp/Voice/LiveVoiceCallContext.swift:122	loopdy_plugin/native_context.py:527,loopdy_plugin/native_context.py:529
+FEATURE	native-voice-gemini-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:325,Bighelp/DirectHermes/DirectHermesNativeContext.swift:328	loopdy_plugin/native_context.py:522,loopdy_plugin/native_context.py:524,loopdy_plugin/native_voice.py:39
 FEATURE	native-voice-history-v1	-	-	Bighelp/Voice/LiveVoiceSpokenTurns.swift:44	loopdy_plugin/native_context.py:30,loopdy_plugin/voice_history.py:33
-FEATURE	native-voice-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:862,Bighelp/DirectHermes/DirectHermesNativeContext.swift:322,Bighelp/Hosts/HostPluginFeatureSetup.swift:6,Bighelp/Voice/LiveVoiceUnavailable.swift:23	loopdy_plugin/native_context.py:224,loopdy_plugin/native_context.py:230,loopdy_plugin/native_context.py:233,loopdy_plugin/native_context.py:520,loopdy_plugin/native_context.py:525,loopdy_plugin/native_context.py:603,loopdy_plugin/native_voice.py:38
+FEATURE	native-voice-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:862,Bighelp/DirectHermes/DirectHermesNativeContext.swift:322,Bighelp/Hosts/HostPluginFeatureSetup.swift:6,Bighelp/Voice/LiveVoiceUnavailable.swift:23	loopdy_plugin/native_context.py:225,loopdy_plugin/native_context.py:231,loopdy_plugin/native_context.py:234,loopdy_plugin/native_context.py:521,loopdy_plugin/native_context.py:526,loopdy_plugin/native_context.py:612,loopdy_plugin/native_voice.py:38
 FEATURE	native-wiki-disconnect-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:864,Bighelp/DirectHermes/DirectHermesNativeContext.swift:359	-
 FEATURE	native-wiki-v1	-	-	Bighelp/App/NativeWorkspaceRuntime.swift:863,Bighelp/DirectHermes/DirectHermesNativeContext.swift:348,Bighelp/DirectHermes/DirectHermesNativeContext.swift:349,Bighelp/DirectHermes/DirectHermesNativeContext.swift:350,Bighelp/DirectHermes/DirectHermesNativeContext.swift:351,Bighelp/DirectHermes/DirectHermesNativeContext.swift:352,Bighelp/DirectHermes/DirectHermesNativeContext.swift:353,Bighelp/DirectHermes/DirectHermesNativeContext.swift:354,Bighelp/DirectHermes/DirectHermesNativeContext.swift:355,Bighelp/DirectHermes/DirectHermesNativeContext.swift:356,Bighelp/DirectHermes/DirectHermesNativeContext.swift:357,Bighelp/DirectHermes/DirectHermesNativeContext.swift:358	-
-FEATURE	native-workflows-code-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:34	loopdy_plugin/native_context.py:423,loopdy_plugin/workflow_api.py:40
-FEATURE	native-workflows-delivery-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:33	loopdy_plugin/native_context.py:420,loopdy_plugin/workflow_api.py:36
-FEATURE	native-workflows-edit-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:288,Bighelp/Workflows/WorkflowsAvailability.swift:14	loopdy_plugin/native_context.py:418,loopdy_plugin/workflow_api.py:30
-FEATURE	native-workflows-outcomes-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:34	loopdy_plugin/native_context.py:421,loopdy_plugin/workflow_api.py:38
-FEATURE	native-workflows-parallel-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:33	loopdy_plugin/native_context.py:419,loopdy_plugin/workflow_api.py:34
-FEATURE	native-workflows-trigger-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:290	loopdy_plugin/native_context.py:422,loopdy_plugin/workflow_api.py:32
-FEATURE	native-workflows-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:286,Bighelp/Workflows/WorkflowsAvailability.swift:13	loopdy_plugin/native_context.py:417,loopdy_plugin/workflow_api.py:28
-FEATURE	native-workspace-files-agents-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:13	loopdy_plugin/native_context.py:312,loopdy_plugin/workspace_artifacts.py:46
-FEATURE	native-workspace-files-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:8	loopdy_plugin/native_context.py:309,loopdy_plugin/workspace_artifacts.py:34
-FEATURE	native-workspace-hermes-home-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:11	loopdy_plugin/native_context.py:311,loopdy_plugin/workspace_artifacts.py:43
-FEATURE	native-workspace-recent-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:9	loopdy_plugin/native_context.py:310,loopdy_plugin/workspace_artifacts.py:39
+FEATURE	native-workflows-code-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:34	loopdy_plugin/native_context.py:424,loopdy_plugin/workflow_api.py:40
+FEATURE	native-workflows-delivery-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:33	loopdy_plugin/native_context.py:421,loopdy_plugin/workflow_api.py:36
+FEATURE	native-workflows-edit-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:288,Bighelp/Workflows/WorkflowsAvailability.swift:14	loopdy_plugin/native_context.py:419,loopdy_plugin/workflow_api.py:30
+FEATURE	native-workflows-outcomes-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:34	loopdy_plugin/native_context.py:422,loopdy_plugin/workflow_api.py:38
+FEATURE	native-workflows-parallel-v1	-	-	Bighelp/Workflows/WorkflowsClient.swift:33	loopdy_plugin/native_context.py:420,loopdy_plugin/workflow_api.py:34
+FEATURE	native-workflows-trigger-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:290	loopdy_plugin/native_context.py:423,loopdy_plugin/workflow_api.py:32
+FEATURE	native-workflows-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:286,Bighelp/Workflows/WorkflowsAvailability.swift:13	loopdy_plugin/native_context.py:418,loopdy_plugin/workflow_api.py:28
+FEATURE	native-workspace-files-agents-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:13	loopdy_plugin/native_context.py:313,loopdy_plugin/workspace_artifacts.py:46
+FEATURE	native-workspace-files-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:8	loopdy_plugin/native_context.py:310,loopdy_plugin/workspace_artifacts.py:34
+FEATURE	native-workspace-hermes-home-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:11	loopdy_plugin/native_context.py:312,loopdy_plugin/workspace_artifacts.py:43
+FEATURE	native-workspace-recent-v1	-	-	Bighelp/DirectHermes/DirectHermesArtifactClient.swift:9	loopdy_plugin/native_context.py:311,loopdy_plugin/workspace_artifacts.py:39
 WORKSPACE_OPERATION	native.context	nativeContext	-	Bighelp/Workspace/WorkspaceOperation.swift:147	-
 WORKSPACE_OPERATION	native.voice.close	nativeVoiceClose	-	Bighelp/Workspace/WorkspaceOperation.swift:152	-
 WORKSPACE_OPERATION	native.voice.gemini.offer	nativeVoiceGeminiOffer	-	Bighelp/Workspace/WorkspaceOperation.swift:157	-
@@ -401,7 +404,7 @@ HOOK	on_room_member_activity	-	-	-	loopdy_plugin/room_activity.py:27
 HOOK	on_session_end	-	-	-	loopdy_plugin/registration.py:48
 HOOK	on_stream_delta	-	-	-	loopdy_plugin/room_activity.py:40
 HOOK	on_stream_start	-	-	-	loopdy_plugin/host_telemetry.py:1194
-LIFECYCLE	on_unload	-	-	-	loopdy_plugin/registration.py:252
+LIFECYCLE	on_unload	-	-	-	loopdy_plugin/registration.py:256
 WORKSPACE_OPERATION	people.speaking	peopleSpeaking	-	Bighelp/Workspace/WorkspaceOperation.swift:191	-
 WORKSPACE_OPERATION	personalities.list	personalitiesList	-	Bighelp/Workspace/WorkspaceOperation.swift:125	-
 CAPABILITY	personalitiesEdit	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:18	-
@@ -416,10 +419,10 @@ DEVICE	photos.get	iphone_photos	-	Bighelp/Permissions/DevicePhotosTool.swift:117
 DEVICE	photos.list	iphone_photos	-	Bighelp/Permissions/DevicePhotosTool.swift:115	loopdy_plugin/device_tool_arguments.py:259
 DEVICE	photos.save	iphone_photos	-	Bighelp/Permissions/DevicePhotosTool.swift:118	loopdy_plugin/device_tool_arguments.py:269
 DEVICE	photos.update	iphone_photos	-	Bighelp/Permissions/DevicePhotosTool.swift:119	loopdy_plugin/device_tool_arguments.py:270
-LIFECYCLE	platform.loopdy	-	-	-	loopdy_plugin/registration.py:137
+LIFECYCLE	platform.loopdy	-	-	-	loopdy_plugin/registration.py:141
 WORKSPACE_OPERATION	plugins.list	pluginsList	-	Bighelp/Workspace/WorkspaceOperation.swift:132	-
 CAPABILITY	pluginsRead	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:19	-
-HOOK	post_api_request	-	-	-	loopdy_plugin/registration.py:232
+HOOK	post_api_request	-	-	-	loopdy_plugin/registration.py:236
 HOOK	post_approval_response	-	-	-	loopdy_plugin/registration.py:60
 HOOK	post_llm_call	-	-	-	loopdy_plugin/registration.py:57
 HOOK	post_tool_call	-	-	-	loopdy_plugin/registration.py:58
@@ -485,7 +488,7 @@ CAPABILITY	schedulesEdit	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:8	-
 CAPABILITY	schedulesRead	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:8	-
 CAPABILITY	schedulesRun	-	-	Bighelp/Workspace/WorkspaceCapabilities.swift:8	-
 ACTION	security-audit	-	-	Bighelp/DirectHermes/HermesHostOperationModels.swift:20	-
-FEATURE	serving-profile-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:99	loopdy_plugin/native_context.py:206,loopdy_plugin/native_context.py:213,loopdy_plugin/native_context.py:215
+FEATURE	serving-profile-v1	-	-	Bighelp/DirectHermes/DirectHermesNativeContext.swift:99	loopdy_plugin/native_context.py:207,loopdy_plugin/native_context.py:214,loopdy_plugin/native_context.py:216
 WORKSPACE_OPERATION	session.activate	sessionActivate	-	Bighelp/Workspace/WorkspaceOperation.swift:27	-
 WORKSPACE_OPERATION	session.active_list	nativeSessionActiveList	-	Bighelp/Workspace/WorkspaceOperation.swift:21	-
 WORKSPACE_OPERATION	session.archive	sessionArchive	-	Bighelp/Workspace/WorkspaceOperation.swift:34	-
@@ -561,7 +564,7 @@ LIFECYCLE	system_prompt_section.bighelp	-	-	-	loopdy_plugin/agent_guide.py:127
 LEGACY_EVENT	task.updated	-	-	-	loopdy_plugin/events.py:22
 WORKSPACE_OPERATION	team.settings	teamSettings	-	Bighelp/Workspace/WorkspaceOperation.swift:234	-
 WORKSPACE_OPERATION	telemetry.set	telemetrySet	-	Bighelp/Workspace/WorkspaceOperation.swift:278	-
-MIDDLEWARE	tool_request	-	-	-	loopdy_plugin/registration.py:291
+MIDDLEWARE	tool_request	-	-	-	loopdy_plugin/registration.py:295
 ACTION	tools-post-setup	-	-	Bighelp/DirectHermes/HermesHostOperationModels.swift:31	-
 LIFECYCLE	toolset.loopdy	-	-	-	loopdy_plugin/naming.py:33
 WORKSPACE_OPERATION	toolsets.list	toolsetsList	-	Bighelp/Workspace/WorkspaceOperation.swift:131	-

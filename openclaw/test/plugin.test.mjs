@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { primaryAgent, register } from "../runtime.mjs";
+import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { chmod } from "node:fs/promises";
+import { Companion, timing } from "../companion/client.mjs";
+import { brief, chatBrief, unattendedTools } from "../brief.mjs";
+import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
 const agentId = "main";
@@ -17,39 +22,63 @@ const guest = { scopes: ["operator.read"] };
 const owner = { scopes: ["operator.write"], assertCurrent() {}, async revalidate() {} };
 
 function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
-  const plugin = { hooks: {}, entry: { sessionId, createdVia: "operator", chatType: "direct",
+  const plugin = { hooks: {}, chats: {}, registrations: [], transcript: [], entry: { sessionId, createdVia: "operator", chatType: "direct",
     participants: [{ identity: { type: "profile", id: "gateway-owner" } }], participantCount: 1,
     createdActor: { type: "human", source: "profile", id: "gateway-owner" } } };
   const config = { gateway: { auth: { mode: "token" } } };
   const api = {
     config, pluginConfig: { companionPath, allowWorkspaceWrites, liveVoice, python: process.env.PYTHON ?? "python3" },
-    runtime: { state: { resolveStateDir: () => workspace }, agent: {
+    runtime: { state: { resolveStateDir: () => workspace }, events: {
+      onAgentEvent: listener => { plugin.agentEvent = listener; },
+      onApprovalDecision: listener => { plugin.approvalDecision = listener; },
+    }, agent: {
       resolveAgentWorkspaceDir: (_, id) => join(workspace, id),
       session: {
         resolveStorePath() {},
         async getSessionEntryByIdAsync(query) {
-          if (query.agentId === agentId && query.sessionId === sessionId) {
-            return { sessionKey, entry: plugin.entry };
-          }
+          if (query.agentId !== agentId) return;
+          if (query.sessionId === sessionId) return { sessionKey, entry: plugin.entry };
+          const other = Object.entries(plugin.chats).find(([, entry]) => entry.sessionId === query.sessionId);
+          if (other) return { sessionKey: other[0], entry: other[1] };
         },
         async getSessionEntryAsync(query) {
-          if (query.agentId === agentId && query.sessionKey === sessionKey) return plugin.entry;
+          if (query.agentId !== agentId) return;
+          return query.sessionKey === sessionKey ? plugin.entry : plugin.chats[query.sessionKey];
         },
       },
     } },
     registerHttpRoute: route => plugin.route = route,
-    registerTool: (factory, options) => Object.assign(plugin, { factory, options }),
+    registerTool: (factory, options) => plugin.registrations.push({ factory, options }),
     registerService: service => plugin.service = service,
     on: (name, observer) => plugin.hooks[name] = observer,
-    logger: { warn(message) { assert.fail(message); } },
+    logger: { warn(message) { plugin.log ? plugin.log.push(message) : assert.fail(message); } },
   };
   const sdk = {
     authority: () => plugin.authority ?? owner,
     resolveDefaultAgentId: () => agentId,
     listAgentIds: () => [agentId, "other"],
     history: () => plugin.history ?? [],
+    // sessions.describe and the transcript append, with the answers OpenClaw 2026.12.22 gave the plugin.
+    dispatch: async (method, params) => {
+      assert.deepEqual([method, params], ["sessions.describe", { key: sessionKey }]);
+      return { ok: true, payload: { session: { key: sessionKey, sessionId, hasActiveRun: plugin.running === true } } };
+    },
+    append: async ({ messages, ...chat }) => {
+      assert.deepEqual(chat, { agentId, sessionKey, sessionId, storePath: undefined });
+      if (plugin.appendFails) throw new Error("Transcript session changed before batch append");
+      plugin.transcript.push(...messages.map(({ message }) => message));
+      return messages.map(() => ({ appended: true }));
+    },
   };
   register(api, sdk);
+  plugin.api = api;
+  // A run's tools are what every registration gives it, as the Gateway puts them together.
+  plugin.factory = context => {
+    const tools = plugin.registrations.flatMap(({ factory }) => factory(context) ?? []);
+    return tools.length ? tools : null;
+  };
+  plugin.options = { optional: plugin.registrations.every(({ options }) => options.optional),
+    names: plugin.registrations.flatMap(({ options }) => options.names) };
   plugin.request = async (path, data, extraHeaders = {}, method) => {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data ?? {}));
     const req = Readable.from(data === undefined ? [] : [body]);
@@ -103,15 +132,19 @@ test("only Gateway-authorized operator requests enter the companion", async () =
   assert.equal((await plugin.request("context")).statusCode, 503);
 });
 
+// The README's plugin entry: with conversation access, so the Gateway calls the hooks.
+const plugins = { entries: { bighelp: { hooks: { allowConversationAccess: true } } } };
 const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to the pinned bighelp-plugin checkout" };
-async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
+async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   const workspace = join(stateDir, "main");
   await mkdir(workspace);
   await mkdir(join(stateDir, "other"));
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
-  const config = { gateway: { auth: { mode: "token" } },
-    plugins: { entries: { bighelp: { hooks: { allowConversationAccess: true } } } } };
+  plugin.stateDir = stateDir;
+  if (python) plugin.api.pluginConfig.python = python;
+  const config = { gateway: { auth: { mode: "token" } }, tools, plugins };
+  if (!tools.alsoAllow) plugin.log = [];
   plugin.service.start({ stateDir, config });
   t.after(async () => {
     await plugin.service.stop();
@@ -126,6 +159,10 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
   assert.ok(features.includes("native-device-tools-v1"));
   assert.ok(features.includes("bighelp-openclaw-cards-v1"));
   assert.ok(features.includes("bighelp-openclaw-notifications-v1"));
+  assert.equal(features.includes("bighelp-openclaw-tools-v1"), tools.alsoAllow !== undefined);
+  assert.ok(features.includes("native-html-products-v1"));
+  // Nothing here watches OpenClaw's browser, so the app must not ask for a preview.
+  assert.ok(!features.includes("native-browser-previews-v1"));
   assert.equal(response.body.principal, null);
   assert.ok(!features.includes("native-host-restart-v1"));
   assert.match(response.headers.etag, /^"sha256:[a-f0-9]{64}"$/);
@@ -188,6 +225,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   await p.post("people/speaking", { ...agent, sessionId, name: "Sam", personId });
   const { prependContext } = await p.hooks.before_prompt_build({ currentUserMessage: "Test" }, ctx);
   assert.match(prependContext, /Sam/);
+  // What the tools are for is said only to a run that can call them (promptGuidance).
+  assert.doesNotMatch(prependContext, /display_markdown|card/);
   const idea = await p.tool("bighelp_board", { action: "idea", title: "Title", body: "An idea." });
   const { items } = await p.post("board/list", agent);
   assert.equal(items[0].id, idea.id);
@@ -291,7 +330,7 @@ test("card callbacks bind the owner and allow one consumption", real, async t =>
       fields: [{ id: "destination", kind: "text", label: "Destination", required: true }] },
   });
   assert.match(form.display_markdown, /destination/);
-  const { request_id, owner } = form.card.action;
+  const { request_id, owner } = JSON.parse(form.display_markdown.slice("```loopdy-card\n".length, -4)).action;
   assert.deepEqual(owner, { profile: "default", session_id: sessionId });
   const base = "/api/plugins/loopdy/generative-ui/v2/forms/" + request_id;
   const submission = {
@@ -305,6 +344,485 @@ test("card callbacks bind the owner and allow one consumption", real, async t =>
   const consume = () => p.tool("bighelp_await_form_response", { request_id });
   assert.deepEqual((await consume()).values, submission.values);
   assert.equal((await consume()).code, "already_consumed");
+});
+
+// A static card with `count` text rows, as bighelp_render_card takes it.
+function textCard(count, chars) {
+  const elements = { card: { type: "card", props: { title: "Rows" }, children: [] } };
+  for (let i = 0; i < count; ++i) {
+    if (i % 18 === 0) {
+      elements["stack" + i / 18] = { type: "vstack", props: {}, children: [] };
+      elements.card.children.push("stack" + i / 18);
+    }
+    elements["t" + i] = { type: "text", props: { value: { literal: ("row " + i + " \"ok\" ").repeat(chars).slice(0, chars) } }, children: [] };
+    elements["stack" + Math.floor(i / 18)].children.push("t" + i);
+  }
+  return { schema: "bighelp.card", version: 1, title: "Rows", spoken_summary: "Rows.", data_sources: [], root: "card", elements };
+}
+
+test("a refused card says what to fix, and never reads as the plugin being down", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  // Schema-valid for the tool (schema, version and component are const, not required), refused by the renderer.
+  const missing = await p.tool("bighelp_render_summary", { title: "T", body: "B" });
+  assert.match(missing.error, /^Tool execution failed: ValueError: unsupported generative UI version/);
+  const root = await p.tool("bighelp_render_card", { ...textCard(1, 10), root: "zz" });
+  assert.match(root.error, /BighelpCardError: Root element is not defined/);
+  const place = { ...textCard(1, 10) };
+  place.elements.t0 = { type: "place", props: { name: "Cafe", latitude: 1, longitude: 2 }, children: [] };
+  assert.match((await p.tool("bighelp_render_card", place)).error, /can't show place components\. Rebuild the card/);
+  const template = await p.tool("bighelp_get_card_template", { template_id: "missing" });
+  assert.match(template.error, /Bighelp card template was not found/);
+  assert.doesNotMatch(JSON.stringify([missing, root, template]), /unavailable/);
+  assert.equal((await p.request("context")).statusCode, 200);
+});
+
+test("a card comes back once, and one the chat's model can't read whole is refused", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const tool = p.factory(ctx).find(tool => tool.name === "bighelp_render_card");
+  const render = async card => (await tool.execute(randomUUID(), card)).content[0].text;
+  const small = textCard(2, 200);
+  const text = await render(small);
+  const result = JSON.parse(text);
+  assert.equal(result.card, undefined);
+  assert.deepEqual(Object.keys(result).slice(0, 1), ["instruction"]);
+  const fence = /^```loopdy-card\n(.*)\n```$/s.exec(result.display_markdown);
+  assert.equal(JSON.parse(fence[1]).elements.t1.props.value.literal, small.elements.t1.props.value.literal);
+  assert.ok(text.length < JSON.stringify(small).length * 1.3 + 600, String(text.length));
+  // OpenClaw 2026.12.22 gave a 120,000-token model 32,000 characters of a tool result and cut the middle.
+  const big = textCard(15, 1900);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 120000 });
+  const refused = JSON.parse(await render(big));
+  assert.match(refused.error, /too large .* 32,000 characters/);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 200000 });
+  assert.match(JSON.parse(await render(big)).display_markdown, /^```loopdy-card\n/);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 32000 });
+  assert.match(JSON.parse(await render(textCard(5, 1900))).display_markdown, /^```loopdy-card\n/);
+  assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
+});
+
+test("products to compare ride on an app's card for an app that draws them", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const products = [
+    { title: "Canvas bag", url: "https://shop.example/products/canvas", price: "£39", previous_price: "£45" },
+    { title: "Folding bag", url: "https://store.example/products/folding" },
+  ];
+  const note = renders => p.post("people/speaking", { agentId: "default", sessionId, name: "Sam", personId: randomUUID(), renders });
+  const app = async () => {
+    const result = await p.tool("bighelp_show_app", { title: "Bags", description: "Two bags compared.", html: "<p>Bags</p>", products });
+    assert.equal(result.error, undefined, JSON.stringify(result));
+    return JSON.parse(/^```loopdy-card\n(.*)\n```$/s.exec(result.display_markdown)[1]).elements.app;
+  };
+  // An app from before the rows declares only the page, and gets the page's card as it was.
+  await note(["html_app"]);
+  assert.equal((await app()).products, undefined);
+  await note(["html_app", "html_app_products"]);
+  const element = await app();
+  assert.deepEqual(element.products, products);
+  assert.deepEqual(Object.keys(element.props).sort(), ["app_id", "description", "live", "sends_answers"]);
+  // A note may list more than eight names now. The browser result tool isn't offered: this worker saves no pages.
+  await note(["contact", "place", "music", "contact_draft", "event_draft", "html_app", "space_draft", "html_app_products", "browser_result"]);
+  assert.equal(p.factory(ctx).some(tool => tool.name === "bighelp_show_browser_result"), false);
+});
+
+test("tools are listed only in a chat where they will run", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  // A chat made in the Control UI has a dashboard key too. Listed there, every call was refused.
+  const plain = { ...ctx, sessionKey: "agent:main:dashboard:" + randomUUID(), sessionId: randomUUID() };
+  p.chats[plain.sessionKey] = { ...p.entry, sessionId: plain.sessionId };
+  assert.equal(p.factory(plain), null);
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, plain), undefined);
+  assert.equal(p.factory(plain), null);
+  // A fork the Gateway made of a Bighelp chat carries its source.
+  const fork = { ...ctx, sessionKey: "agent:main:dashboard:" + randomUUID(), sessionId: randomUUID() };
+  p.chats[fork.sessionKey] = { ...p.entry, sessionId: fork.sessionId,
+    forkSource: { sessionKey, sessionId, entryId: "a1b2c3d4" } };
+  assert.equal(p.factory(fork), null);
+  // The app's note before the first message is what checks it.
+  await p.post("people/speaking", { agentId: "default", sessionId: fork.sessionId, name: "Sam", personId: randomUUID() });
+  assert.equal(p.factory(fork).length, p.options.names.length);
+  assert.match(JSON.stringify(await p.tool("bighelp_people", {}, fork)), /Sam/);
+  // A fork that stops being one loses them at the next check.
+  p.chats[fork.sessionKey] = { ...p.chats[fork.sessionKey], forkSource: undefined };
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, fork), undefined);
+  assert.equal(p.factory(fork), null);
+});
+
+test("the context says whether the Gateway lets the bot have the tools", real, async t => {
+  // The README's openclaw.json without its "tools" block: every route works and no bot has a tool.
+  const { plugin: p } = await launch(t, false, false, {});
+  assert.deepEqual(p.log, ["main", "other"].map(agent => "Bighelp tools are off for agent " + agent +
+    ": the Gateway's tool lists don't name them. Add \"bighelp\" to tools.alsoAllow (or to that agent's " +
+    "tools.allow) in openclaw.json."));
+  const context = (await p.request("context")).body;
+  assert.equal(context.unavailable["bighelp-openclaw-tools-v1"], "tools_not_allowed");
+  assert.ok(context.features.includes("bighelp-openclaw-cards-v1"));
+  // OpenClaw 2026.12.22 listed a run's tools in agent_end's context: proof the lists allow them after all.
+  p.log = [];
+  await p.hooks.agent_end({ success: true, messages: [], runId: ctx.runId }, { ...ctx, toolNames: ["read", ...p.options.names] });
+  const after = await p.request("context");
+  assert.ok(after.body.features.includes("bighelp-openclaw-tools-v1"));
+  assert.equal(after.body.unavailable, undefined);
+  assert.notEqual(after.headers.etag, p.context);
+  assert.deepEqual(p.log, []);
+});
+
+test("the Gateway's tool lists decide which agents can have the tools", () => {
+  const names = ["bighelp_board", "iphone_location"];
+  const allowed = (tools, agent) => toolsAllowed({ tools, agents: { entries: { main: { tools: agent } } } }, "main", names);
+  assert.equal(allowed(undefined), false);
+  assert.equal(allowed({ alsoAllow: [] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }), true);
+  assert.equal(allowed({ allow: ["read", "group:plugins"] }), true);
+  assert.equal(allowed({ alsoAllow: ["bighelp_*"] }), true);
+  assert.equal(allowed({ alsoAllow: ["BigHelp_Board"] }), true);
+  assert.equal(allowed({ profile: "full" }), true);
+  assert.equal(allowed({ profile: "coding" }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"], deny: ["bighelp"] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"], deny: ["iphone_location"] }), true);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }, { allow: ["read"] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }, { deny: ["group:plugins"] }), false);
+  assert.equal(allowed(undefined, { alsoAllow: ["bighelp"] }), true);
+});
+
+test("the bot is told what the tools are for, in OpenClaw's own terms", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const names = new Set(p.options.names);
+  // Each registration's guidance names only tools that registration gives, so a run is told
+  // about exactly the tools it has: a scheduled task gets the first registration's alone.
+  const [anywhere, inChat] = p.registrations.map(({ options }) => options);
+  assert.deepEqual([anywhere.promptGuidance, inChat.promptGuidance], [brief, chatBrief]);
+  assert.deepEqual(anywhere.names, p.options.names.filter(name => unattendedTools.includes(name)));
+  assert.equal(anywhere.names.length, unattendedTools.length);
+  assert.equal(names.size, anywhere.names.length + inChat.names.length);
+  for (const [name] of brief.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) {
+    assert.ok(anywhere.names.includes(name) || name === "bighelp_render_", name);
+  }
+  for (const [name] of chatBrief.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) assert.ok(names.has(name), name);
+  assert.match(brief, /dispatch_action with the name in id and the parameters in args/);
+  assert.doesNotMatch(brief + chatBrief, /Hermes|tool_call|cron|skill_view/);
+  assert.doesNotMatch(brief, /iphone_[a-z]|form|You're talking/);
+  const tools = p.factory(ctx);
+  for (const tool of tools) assert.doesNotMatch(JSON.stringify(tool), /Hermes|tool_call|skill\b/, tool.name);
+  assert.equal(tools.find(tool => tool.name === "bighelp_board").parameters.properties.images.description, "https URLs of pictures.");
+  // The tools a bot uses most keep their schemas loaded. OpenClaw loads them in contracts order
+  // while they fit a 13,000-byte share.
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url)));
+  const loaded = manifest.contracts.tools.filter(name => manifest.toolMetadata[name].loading === "always");
+  assert.deepEqual(loaded, manifest.contracts.tools.slice(0, loaded.length));
+  const size = loaded.reduce((sum, name) => sum + JSON.stringify(
+    (({ name, description, parameters }) => ({ name, description, parameters }))(tools.find(tool => tool.name === name))).length, 0);
+  assert.ok(loaded.length >= 7 && size < 10000, String(size));
+  // Every example in the skill is a call the tools take.
+  const skill = await readFile(new URL("../skills/bighelp/SKILL.md", import.meta.url), "utf8");
+  assert.deepEqual(manifest.skills, ["skills"]);
+  const examples = [...skill.matchAll(/^`((?:bighelp|iphone)_[a-z_]+)`\n\n```json\n(.*?)\n```/gms)];
+  assert.ok(examples.length >= 8);
+  for (const [, name, body] of examples) {
+    assert.equal((await p.tool(name, JSON.parse(body))).error, undefined, name);
+  }
+  for (const [name] of skill.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) assert.ok(names.has(name), name);
+});
+
+test("a turn's request is its own message, and a stopped turn is told as stopped", real, async t => {
+  const { python, events } = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, python);
+  // OpenClaw 2026.12.22 gives before_prompt_build the prompt and the turns before it, and no currentUserMessage.
+  const history = [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" }];
+  await p.hooks.before_prompt_build({ prompt: "Second question", messages: history }, ctx);
+  await p.hooks.after_tool_call({ toolName: "read", toolCallId: "call1" }, ctx);
+  await p.hooks.agent_end({ success: true, messages: [...history, { role: "assistant", content: "Second answer" }], runId: ctx.runId }, ctx);
+  const [row] = (await p.post("board/activity", { agentId: "default" })).activity;
+  assert.equal(row.request, "Second question");
+  assert.equal(row.summary, "Second answer");
+  // chat.abort: run_stopped comes first, with no session ID, then the run's own end, read-only and failed.
+  const stopped = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "A long job", messages: history }, stopped);
+  p.hooks.run_stopped({ source: "client", sessions: [{ agentId, sessionKey }], runIds: [stopped.runId] }, { agentId, sessionKey });
+  await p.hooks.agent_end({ success: false, messages: history, runId: stopped.runId }, { ...stopped, readOnly: true });
+  // A request the provider refused: OpenClaw 2026.12.22 named the error in the run's lifecycle
+  // ("finishing"), then called agent_end as a success with no reply.
+  const failed = { ...ctx, runId: randomUUID() };
+  const refusal = "LLM request rejected: The made\\-up provider refused this request\\.";
+  await p.hooks.before_prompt_build({ prompt: "Another job", messages: history }, failed);
+  p.agentEvent({ stream: "lifecycle", runId: failed.runId, sessionKey, data: { phase: "finishing", error: refusal, aborted: false, livenessState: "blocked" } });
+  await p.hooks.agent_end({ success: true, messages: history, runId: failed.runId }, failed);
+  await p.request("context");
+  assert.deepEqual((await events()).filter(message => message.runId !== ctx.runId).map(({ name, runId, text }) => [name, runId, text]), [
+    ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
+    ["start", failed.runId, "Another job"], ["error", failed.runId, refusal],
+  ]);
+});
+
+// What OpenClaw 2026.12.22 gave the tool factory and the hooks for a scheduled task's run.
+function cronRun() {
+  const jobId = randomUUID();
+  const run = randomUUID();
+  const key = "agent:main:cron:" + jobId + ":run:" + run;
+  return { jobId, key, run, context: { agentId, sessionKey: key, sessionId: run, runId: randomUUID(), sandboxed: false,
+    conversationReadOrigin: "delegated", inputProvenance: { kind: "internal_system", sourceTool: "cron",
+      sourcePromptPrefix: "[cron:" + jobId + " evening news]", jobId, runId: run, sourceSessionKey: key } } };
+}
+
+test("a scheduled task can post to the Feed, alert the phone and draw a card, and nothing else", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const { context, jobId, key, run } = cronRun();
+  assert.deepEqual(p.factory(context).map(tool => tool.name).sort(), [...unattendedTools].sort());
+  const post = await p.tool("bighelp_board", { action: "post", title: "Evening news", body: "Three things happened." }, context);
+  assert.equal(post.error, undefined, JSON.stringify(post));
+  assert.equal((await p.post("board/list", { agentId: "default" })).items[0].title, "Evening news");
+  const card = await p.tool("bighelp_render_summary", { version: 1, component: "summary", title: "News", body: "Quiet." }, context);
+  assert.match(card.display_markdown, /^```loopdy-card\n/);
+  // No phone has alerts on in this test: the tool ran and says so.
+  assert.deepEqual(await p.tool("bighelp_send_notification", { title: "News", message: "The evening news is in your Feed." }, context),
+    { sent: 0, reason: "No phone has notifications on for this agent." });
+  // Only the Gateway's own scheduler makes such a run. A session key proves nothing by itself.
+  const from = context.inputProvenance;
+  for (const patch of [{ inputProvenance: undefined }, { inputProvenance: { ...from, kind: "external_user" } },
+      { inputProvenance: { ...from, sourceTool: "sessions_send" } }, { inputProvenance: { ...from, jobId: randomUUID() } },
+      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { messageChannel: "telegram" },
+      { requesterProfile: { id: "gateway-owner" } }, { agentId: "unknown" },
+      { sessionKey: "agent:main:cron:" + jobId + ":run:" + run + ":extra" }]) {
+    assert.equal(p.factory({ ...context, ...patch }), null, JSON.stringify(patch));
+  }
+  // A chat keeps every tool, and its hooks stay a chat's.
+  assert.equal(p.factory(ctx).length, p.options.names.length);
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "[cron:" + jobId + " evening news] Post the news." }, { ...context, jobId }), undefined);
+  assert.equal(key, context.sessionKey);
+});
+
+test("a scheduled task's result is told once, when the Gateway says the run ended", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  const { jobId, key, run } = cronRun();
+  // cron_changed as OpenClaw 2026.12.22 sent it, with the job as a plugin sees it.
+  const job = { id: jobId, agentId, name: "evening news", enabled: true, schedule: { kind: "every", everyMs: 3600000 },
+    sessionTarget: "isolated", wakeMode: "now", payload: { kind: "agentTurn", message: "Post the news.", toolsAllow: ["*"] } };
+  const finished = { action: "finished", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now(), durationMs: 1050,
+    status: "ok", completionStatus: "succeeded", delivered: false, deliveryStatus: "not-requested", sessionId: run, sessionKey: key,
+    runId: "cron-request." + randomUUID(), model: "fake-model", provider: "fake", summary: "The evening news is in your Feed." };
+  p.hooks.cron_changed({ action: "started", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now() }, {});
+  p.hooks.cron_changed(finished, {});
+  const failed = randomUUID();
+  p.hooks.cron_changed({ ...finished, status: "error", completionStatus: "failed", summary: undefined, sessionId: failed,
+    sessionKey: "agent:main:cron:" + jobId + ":run:" + failed, error: "The model could not be reached." }, {});
+  // Not an agent's turn, skipped, or another agent's job: nothing to tell.
+  p.hooks.cron_changed({ ...finished, job: { ...job, payload: { kind: "systemEvent", text: "Stand up." } } }, {});
+  p.hooks.cron_changed({ ...finished, status: "skipped", summary: undefined }, {});
+  p.hooks.cron_changed({ ...finished, agentId: "unknown", job: { ...job, agentId: "unknown" } }, {});
+  p.hooks.cron_changed({ ...finished, sessionKey: "agent:main:main" }, {});
+  const told = (await worker.arrived(2)).map(({ id, op, ...event }) => event);
+  await p.request("context");
+  assert.deepEqual(told, [
+    { profile: "default", sessionId: run, source: "cron", name: "scheduled", runId: run, jobId, failed: false, text: "The evening news is in your Feed." },
+    { profile: "default", sessionId: failed, source: "cron", name: "scheduled", runId: failed, jobId, failed: true, text: "The model could not be reached." },
+  ]);
+  assert.equal((await worker.events()).length, 2);
+});
+
+// Stands between the plugin and its real worker, and keeps what the plugin sends.
+async function tee(t) {
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const sent = join(folder, "sent.jsonl");
+  await writeFile(join(folder, "python"), `#!/bin/sh\ntee -a "${sent}" | "${process.env.PYTHON ?? "python3"}" "$@"\n`);
+  await chmod(join(folder, "python"), 0o700);
+  const events = async () => (await readFile(sent, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    .filter(message => message.op === "event" && message.name !== "brief");
+  // What happens outside a hook is sent without anyone waiting for it.
+  const arrived = async count => {
+    for (let i = 0; i < 100 && (await events()).length < count; ++i) await new Promise(resolve => setTimeout(resolve, 30));
+    return events();
+  };
+  return { python: join(folder, "python"), events, arrived };
+}
+
+test("an approval wait, a question, a helper and the model are told as they happen", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  const run = { ...ctx, runId: randomUUID() };
+  const { runId } = run;
+  const life = data => p.agentEvent({ runId, sessionKey, sessionId, stream: "lifecycle", data });
+  await p.hooks.before_prompt_build({ prompt: "Tidy the folder", messages: [] }, run);
+  // Every event and context below has the fields OpenClaw 2026.12.22 sent this plugin.
+  const call = { runId, sessionKey, sessionId, provider: "fake", model: "fake-model", api: "openai-completions",
+    transport: "auto", contextTokenBudget: 120000, contextWindowSource: "modelsConfig", durationMs: 186, outcome: "completed" };
+  const modelCtx = { runId, agentId, sessionKey, sessionId, modelProviderId: "fake", modelId: "fake-model", contextTokenBudget: 120000 };
+  p.hooks.model_call_ended({ ...call, callId: runId + ":model:1" }, modelCtx);
+  p.hooks.model_call_ended({ ...call, callId: runId + ":model:2" }, modelCtx);
+  await p.hooks.before_tool_call({ toolName: "exec", params: { command: "touch observed-approval.txt", ask: "always" }, toolCallId: "call_fake_5", runId }, run);
+  const approvalId = randomUUID();
+  life({ phase: "waiting-approval", approvalId, toolCallId: "call_fake_5", command: "touch observed-approval.txt", host: "gateway" });
+  p.approvalDecision({ stream: "approval_audit", runId, sessionKey, sessionId, ts: Date.now(), data: { kind: "exec", toolCallId: "call_fake_5",
+    toolName: "exec", phase: "resolved", approvalId, decision: "allow-once", resolvedAtMs: Date.now() } });
+  life({ phase: "approval-resolved", approvalId, toolCallId: "call_fake_5" });
+  // A wait that ends with no answer: the Gateway says only that it ended.
+  const expired = randomUUID();
+  life({ phase: "waiting-approval", approvalId: expired, toolCallId: "call_fake_6", command: "rm -r build", host: "gateway" });
+  life({ phase: "approval-resolved", approvalId: expired, toolCallId: "call_fake_6" });
+  await worker.arrived(7);
+  const question = { toolName: "ask_user", toolCallId: "call_fake_8", runId, params: { questions: [{ id: "color", header: "Color",
+    question: "Which color should the report use?", options: [{ label: "Red" }, { label: "Blue" }] }] } };
+  await p.hooks.before_tool_call(question, run);
+  await p.hooks.after_tool_call({ ...question, result: { status: "answered" } }, run);
+  const child = "agent:main:subagent:" + randomUUID();
+  const childRun = randomUUID();
+  const requester = { channel: "webchat", to: sessionKey };
+  const childCtx = { runId: childRun, childSessionKey: child, requesterSessionKey: sessionKey };
+  await p.hooks.before_tool_call({ toolName: "sessions_spawn", toolCallId: "tool_call:call_fake_9:sessions_spawn:1", runId,
+    params: { task: "Count the files in the folder and say how many there are." } }, run);
+  p.hooks.subagent_spawned({ runId: childRun, childSessionKey: child, agentId, requester, threadRequested: false, mode: "run",
+    resolvedModel: "fake/fake-model", resolvedProvider: "fake" }, childCtx);
+  await worker.arrived(11);
+  const reply = { role: "assistant", content: [{ type: "text", text: "The helper is counting." }], model: "fake-model",
+    usage: { input: 4200, output: 6, contextUsage: { state: "available", promptTokens: 4200, totalTokens: 4206 }, totalTokens: 4206 } };
+  // The run's end names its model and not the context window.
+  await p.hooks.agent_end({ success: true, runId, messages: [{ role: "user", content: "Tidy the folder" }, reply] },
+    { ...run, modelProviderId: "fake", modelId: "fake-model", trigger: "user" });
+  // The helper ends after its parent's turn. OpenClaw says so twice; the worker is told once.
+  p.hooks.subagent_progress({ phase: "ended", runId: childRun, childSessionKey: child, outcome: "ok", requester }, childCtx);
+  p.hooks.subagent_ended({ targetSessionKey: child, targetKind: "subagent", reason: "subagent-complete", sendFarewell: true,
+    runId: childRun, endedAt: Date.now(), outcome: "ok" }, childCtx);
+  // A helper of a chat this plugin doesn't follow is nobody's here.
+  p.hooks.subagent_spawned({ runId: randomUUID(), childSessionKey: "agent:main:subagent:" + randomUUID(), agentId, label: "elsewhere",
+    requester: { channel: "webchat", to: "agent:main:main" }, threadRequested: false, mode: "run" }, { requesterSessionKey: "agent:main:main" });
+  const told = (await worker.arrived(14)).map(({ id, op, profile, sessionId: chat, ...event }) => {
+    assert.deepEqual([profile, chat, event.runId], ["default", sessionId, runId]);
+    delete event.runId;
+    return event;
+  });
+  assert.deepEqual(told, [
+    { name: "start", text: "Tidy the folder" },
+    { name: "model", model: "fake-model", window: 120000 },
+    { name: "tool_start", tool: "exec", toolCallId: "call_fake_5" },
+    { name: "approval_request", toolCallId: "call_fake_5", command: "touch observed-approval.txt" },
+    { name: "approval_response", toolCallId: "call_fake_5", command: "touch observed-approval.txt", decision: "allow-once" },
+    { name: "approval_request", toolCallId: "call_fake_6", command: "rm -r build" },
+    { name: "approval_response", toolCallId: "call_fake_6", command: "rm -r build" },
+    { name: "tool_start", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
+    { name: "tool_end", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
+    { name: "tool_start", tool: "sessions_spawn", toolCallId: "tool_call:call_fake_9:sessions_spawn:1" },
+    { name: "helper_start", child, goal: "Count the files in the folder and say how many there are." },
+    { name: "model", model: "fake-model", used: 4200 },
+    { name: "end", text: "The helper is counting." },
+    { name: "helper_end", child, status: "completed" },
+  ]);
+  const capabilities = (await p.request("/api/plugins/loopdy/notifications/capabilities?profile=default")).body;
+  assert.equal(capabilities.producerCapabilities.nativeApproval, true);
+  assert.equal(capabilities.producerCapabilities.nativeClarification, true);
+});
+
+test("with conversation access off, the Gateway log says no turn can alert", real, async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  await mkdir(join(stateDir, "main"));
+  await mkdir(join(stateDir, "other"));
+  const plugin = setup(stateDir, false);
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  t.after(async () => {
+    await plugin.service.stop();
+    await rm(stateDir, { force: true, recursive: true });
+  });
+  const capabilities = await plugin.request("/api/plugins/loopdy/notifications/capabilities?profile=default");
+  assert.equal(capabilities.statusCode, 200);
+  assert.equal(capabilities.body.producerCapabilities.sessionCompletion, false);
+  assert.equal(capabilities.body.producerCapabilities.nativeApproval, false);
+  assert.deepEqual(plugin.log, ["Bighelp can't alert for replies, approvals or questions: hooks.allowConversationAccess " +
+    "is off for the bighelp plugin in openclaw.json."]);
+});
+
+// The worker of one test Gateway: its state folder is in its arguments.
+const workerPid = plugin => Number(execFileSync("pgrep", ["-f", "bridge.py .*" + plugin.stateDir]).toString().trim());
+const gone = async pid => {
+  for (let i = 0; i < 100; ++i) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("the worker is still running");
+};
+
+test("a worker that died is started again for the next request, and the Gateway log says why", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  p.log = [];
+  const first = (await p.request("context")).body.runtimeId;
+  const pid = workerPid(p);
+  process.kill(pid, "SIGKILL");
+  await gone(pid);
+  const again = await p.request("context");
+  assert.equal(again.statusCode, 200);
+  assert.notEqual(again.body.runtimeId, first);
+  p.context = again.headers.etag;
+  const idea = await p.tool("bighelp_board", { action: "idea", title: "After", body: "The worker came back." });
+  assert.equal((await p.post("board/list", { agentId: "default" })).items[0].id, idea.id);
+  assert.deepEqual(p.log, ["Bighelp companion worker exited (SIGKILL). The next request starts it again."]);
+});
+
+test("a worker that stopped answering is replaced", real, async t => {
+  const saved = { ...timing };
+  Object.assign(timing, { quietMs: 200, pingMs: 700 });
+  t.after(() => Object.assign(timing, saved));
+  const { plugin: p } = await launch(t, false);
+  p.log = [];
+  const pid = workerPid(p);
+  process.kill(pid, "SIGSTOP");
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal((await p.request("context")).statusCode, 503);
+  await gone(pid);
+  assert.equal((await p.request("context")).statusCode, 200);
+  assert.match(p.log[0], /^Bighelp companion worker stopped answering\./);
+});
+
+test("a worker that can't start says which error, without the path", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(stateDir, { force: true, recursive: true }));
+  const plugin = setup(stateDir);
+  if (!process.env.PYTHON) return t.skip("set PYTHON to the worker's interpreter");
+  // An existing folder that is no bighelp-plugin checkout.
+  plugin.api.pluginConfig.companionPath = stateDir;
+  plugin.log = [];
+  const failures = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins },
+    serviceHealth: { reportFailure: error => failures.push(error.message) } });
+  t.after(() => plugin.service.stop());
+  assert.equal((await plugin.request("context")).statusCode, 503);
+  assert.deepEqual(failures, ["Check the Bighelp companion installation."]);
+  assert.deepEqual(plugin.log, ["Bighelp companion stopped: ValueError", "Bighelp companion worker did not start (exit 1)."]);
+});
+
+test("a checkout of another plugin release says which release the worker needs", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(stateDir, { force: true, recursive: true }));
+  const plugin = setup(stateDir);
+  if (!process.env.PYTHON) return t.skip("set PYTHON to the worker's interpreter");
+  const checkout = join(stateDir, "checkout");
+  await mkdir(join(checkout, "loopdy_plugin"), { recursive: true });
+  await writeFile(join(checkout, "loopdy_plugin", "version.py"), 'PLUGIN_VERSION = "3.58.1"\n');
+  plugin.api.pluginConfig.companionPath = checkout;
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins } });
+  t.after(() => plugin.service.stop());
+  assert.equal((await plugin.request("context")).statusCode, 503);
+  assert.deepEqual(plugin.log, ["Bighelp companion stopped: needs bighelp-plugin 3.59.0", "Bighelp companion worker did not start (exit 1)."]);
+});
+
+test("a large worker reply is read in one pass", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  // Stands in for the Python worker: answers each request line with 40 MiB in 64 KiB pieces.
+  const python = join(folder, "python");
+  await writeFile(python, `#!${process.execPath}
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const head = '{"id":"' + JSON.parse(line).id + '","result":"', piece = "x".repeat(65536);
+      process.stdout.write(head);
+      for (let i = 0; i < 640; ++i) process.stdout.write(piece);
+      process.stdout.write('"}\\n');
+    });`);
+  await chmod(python, 0o700);
+  const worker = new Companion({ python, companionPath: folder }, folder);
+  t.after(() => worker.close());
+  const started = performance.now();
+  assert.equal((await worker.call({ op: "http" })).length, 640 * 65536);
+  // Searching the whole buffer again for every piece took over five seconds here.
+  assert.ok(performance.now() - started < 3000, String(performance.now() - started));
 });
 
 test("voice is opt-in with API keys, without a Hermes credential source", real, async t => {
@@ -322,6 +840,67 @@ test("voice is opt-in with API keys, without a Hermes credential source", real, 
   assert.equal((await p.request("voice/offer", offer)).statusCode, 409);
   assert.equal((await p.request("core-files/write", {})).statusCode, 404);
   assert.equal((await p.request("uploads/start", {})).statusCode, 503);
+});
+
+test("a call's spoken lines are written into its chat once, and never while a turn runs", real, async t => {
+  const saved = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "local-status-only";
+  t.after(() => {
+    if (saved === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = saved;
+  });
+  const { plugin: p } = await launch(t, false, true);
+  assert.ok((await p.request("context")).body.features.includes("native-voice-history-v1"));
+  const voiceId = randomUUID();
+  const at = Date.now() / 1000 - 10;
+  const lines = [{ id: "u1", role: "user", text: "What about the weather in Lisbon?", interrupted: false, at },
+    { id: "a2", role: "assistant", text: "Sunny and warm, about", interrupted: true, at: at + 5 }];
+  const send = items => p.request("voice/transcript", { agentId: "default", sessionId, voiceId, items });
+  // A call this plugin never offered: the Gateway's own Talk keeps its words itself.
+  assert.equal((await send(lines)).body.error.code, "voice_call_unknown");
+  assert.equal((await p.request("voice/transcript", { agentId: "default", sessionId: randomUUID(), voiceId, items: lines })).statusCode, 404);
+  // No provider key reaches a provider here, so no offer can finish. The worker marks a finished one so.
+  const calls = new DatabaseSync(join(p.stateDir, "bighelp", "main", "voice.sqlite3"));
+  calls.prepare("INSERT INTO offered VALUES (?, ?, ?)").run("default:" + sessionId, voiceId, Date.now() / 1000);
+  calls.close();
+  p.running = true;
+  const busy = await send(lines);
+  assert.deepEqual([busy.statusCode, busy.body.error.code, p.transcript.length], [409, "voice_chat_busy", 0]);
+  p.running = false;
+  // A write the Gateway refused gives the lines back to the next send.
+  p.appendFails = true;
+  assert.equal((await send(lines)).body.error.code, "voice_chat_busy");
+  p.appendFails = false;
+  assert.deepEqual(await p.post("voice/transcript", { agentId: "default", sessionId, voiceId, items: lines }),
+    { voiceId, saved: ["u1", "a2"], known: [] });
+  assert.deepEqual((await send([...lines, { id: "u3", role: "user", text: "Thanks.", interrupted: false, at: at + 9 }])).body,
+    { voiceId, saved: ["u3"], known: ["u1", "a2"] });
+  assert.deepEqual(p.transcript.map(({ role, content, timestamp, idempotencyKey }) => [role, content[0].text, timestamp, idempotencyKey]), [
+    ["user", "What about the weather in Lisbon?", Math.round(at * 1000), "bighelp-voice:" + voiceId + ":u1"],
+    ["assistant", "Sunny and warm, about…", Math.round((at + 5) * 1000), "bighelp-voice:" + voiceId + ":a2"],
+    ["user", "Thanks.", Math.round((at + 9) * 1000), "bighelp-voice:" + voiceId + ":u3"],
+  ]);
+  assert.equal(p.transcript[1].model, "live-voice");
+});
+
+test("a call's lines are not offered where the plugin may not write conversations", real, async t => {
+  const saved = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "local-status-only";
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  await mkdir(join(stateDir, "main"));
+  await mkdir(join(stateDir, "other"));
+  const plugin = setup(stateDir, false, true);
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  t.after(async () => {
+    if (saved === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = saved;
+    await plugin.service.stop();
+    await rm(stateDir, { force: true, recursive: true });
+  });
+  const { features } = (await plugin.request("context")).body;
+  assert.ok(features.includes("native-voice-v1"));
+  assert.ok(!features.includes("native-voice-history-v1"));
 });
 
 test("Wiki roots, revisions, resumable saves and disconnect are scoped to the agent", real, async t => {

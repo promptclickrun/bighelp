@@ -109,7 +109,7 @@ function start(api, sdk, { stateDir, config }) {
     paths[profile] = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   }
   const worker = new Companion(options, join(stateDir, "bighelp", primary));
-  const runtime = { worker, profiles, config, tools: [] };
+  const runtime = { worker, profiles, config, tools: [], budgets: new Map() };
   runtime.ready = worker.call({ op: "init", profiles: paths, defaultProfile: "default",
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
@@ -218,6 +218,22 @@ async function http(api, sdk, runtime, req, res) {
   return true;
 }
 
+// OpenClaw cuts the middle out of a tool result longer than its limit for the
+// run's model (docs: Tools, "Large tool results"). A card cut that way can't be drawn.
+function resultLimit(contextTokens) {
+  if (!(contextTokens > 0)) return 64000;
+  return contextTokens < 100000 ? 16000 : contextTokens < 200000 ? 32000 : 64000;
+}
+
+function details(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+
 function finalText(messages) {
   for (let i = messages.length - 1; i >= 0; --i) {
     const message = messages[i];
@@ -288,10 +304,10 @@ export function register(api, sdk) {
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
         ctx.assertMemoryAudienceCurrent?.();
-        const text = await runtime.worker.call({ op: "tool", ...binding,
-          runId: ctx.runId, name: tool.name, args, toolCallId }, 365000, signal);
+        const text = await runtime.worker.call({ op: "tool", ...binding, runId: ctx.runId, name: tool.name,
+          args, toolCallId, resultLimit: resultLimit(runtime.budgets.get(binding.sessionId)) }, 365000, signal);
         ctx.assertInvocationCurrent?.();
-        return { content: [{ type: "text", text }], details: JSON.parse(text) };
+        return { content: [{ type: "text", text }], details: details(text) };
       },
     }));
   }, { names: manifest.contracts.tools, optional: true });
@@ -314,13 +330,17 @@ export function register(api, sdk) {
           return runtime.worker.call({ op: "event", ...binding, name,
             runId: ctx.runId ?? event.runId, ...fields }, 3000);
         };
-        return await observe(event, send, ctx);
+        return await observe(event, send, ctx, runtime, binding);
       } catch {
         api.logger.warn("Bighelp companion observer unavailable");
       }
     });
   }
-  hook("before_prompt_build", async (event, send, ctx) => {
+  hook("before_prompt_build", async (event, send, ctx, runtime, binding) => {
+    // The chat's tools start after this hook, on the same model.
+    runtime.budgets.delete(binding.sessionId);
+    if (ctx.contextTokenBudget > 0) runtime.budgets.set(binding.sessionId, ctx.contextTokenBudget);
+    if (runtime.budgets.size > 256) runtime.budgets.delete(runtime.budgets.keys().next().value);
     const latest = event.messages?.findLast(message => message?.role === "user");
     const text = event.currentUserMessage ?? (typeof latest?.content === "string" ? latest.content : "");
     await send("start", { text });

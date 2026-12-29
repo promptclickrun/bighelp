@@ -291,7 +291,7 @@ test("card callbacks bind the owner and allow one consumption", real, async t =>
       fields: [{ id: "destination", kind: "text", label: "Destination", required: true }] },
   });
   assert.match(form.display_markdown, /destination/);
-  const { request_id, owner } = form.card.action;
+  const { request_id, owner } = JSON.parse(form.display_markdown.slice("```loopdy-card\n".length, -4)).action;
   assert.deepEqual(owner, { profile: "default", session_id: sessionId });
   const base = "/api/plugins/loopdy/generative-ui/v2/forms/" + request_id;
   const submission = {
@@ -305,6 +305,60 @@ test("card callbacks bind the owner and allow one consumption", real, async t =>
   const consume = () => p.tool("bighelp_await_form_response", { request_id });
   assert.deepEqual((await consume()).values, submission.values);
   assert.equal((await consume()).code, "already_consumed");
+});
+
+// A static card with `count` text rows, as bighelp_render_card takes it.
+function textCard(count, chars) {
+  const elements = { card: { type: "card", props: { title: "Rows" }, children: [] } };
+  for (let i = 0; i < count; ++i) {
+    if (i % 18 === 0) {
+      elements["stack" + i / 18] = { type: "vstack", props: {}, children: [] };
+      elements.card.children.push("stack" + i / 18);
+    }
+    elements["t" + i] = { type: "text", props: { value: { literal: ("row " + i + " \"ok\" ").repeat(chars).slice(0, chars) } }, children: [] };
+    elements["stack" + Math.floor(i / 18)].children.push("t" + i);
+  }
+  return { schema: "bighelp.card", version: 1, title: "Rows", spoken_summary: "Rows.", data_sources: [], root: "card", elements };
+}
+
+test("a refused card says what to fix, and never reads as the plugin being down", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  // Schema-valid for the tool (schema, version and component are const, not required), refused by the renderer.
+  const missing = await p.tool("bighelp_render_summary", { title: "T", body: "B" });
+  assert.match(missing.error, /^Tool execution failed: ValueError: unsupported generative UI version/);
+  const root = await p.tool("bighelp_render_card", { ...textCard(1, 10), root: "zz" });
+  assert.match(root.error, /BighelpCardError: Root element is not defined/);
+  const place = { ...textCard(1, 10) };
+  place.elements.t0 = { type: "place", props: { name: "Cafe", latitude: 1, longitude: 2 }, children: [] };
+  assert.match((await p.tool("bighelp_render_card", place)).error, /can't show place components\. Rebuild the card/);
+  const template = await p.tool("bighelp_get_card_template", { template_id: "missing" });
+  assert.match(template.error, /Bighelp card template was not found/);
+  assert.doesNotMatch(JSON.stringify([missing, root, template]), /unavailable/);
+  assert.equal((await p.request("context")).statusCode, 200);
+});
+
+test("a card comes back once, and one the chat's model can't read whole is refused", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const tool = p.factory(ctx).find(tool => tool.name === "bighelp_render_card");
+  const render = async card => (await tool.execute(randomUUID(), card)).content[0].text;
+  const small = textCard(2, 200);
+  const text = await render(small);
+  const result = JSON.parse(text);
+  assert.equal(result.card, undefined);
+  assert.deepEqual(Object.keys(result).slice(0, 1), ["instruction"]);
+  const fence = /^```loopdy-card\n(.*)\n```$/s.exec(result.display_markdown);
+  assert.equal(JSON.parse(fence[1]).elements.t1.props.value.literal, small.elements.t1.props.value.literal);
+  assert.ok(text.length < JSON.stringify(small).length * 1.3 + 600, String(text.length));
+  // OpenClaw 2026.12.22 gave a 120,000-token model 32,000 characters of a tool result and cut the middle.
+  const big = textCard(15, 1900);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 120000 });
+  const refused = JSON.parse(await render(big));
+  assert.match(refused.error, /too large .* 32,000 characters/);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 200000 });
+  assert.match(JSON.parse(await render(big)).display_markdown, /^```loopdy-card\n/);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 32000 });
+  assert.match(JSON.parse(await render(textCard(5, 1900))).display_markdown, /^```loopdy-card\n/);
+  assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
 });
 
 test("voice is opt-in with API keys, without a Hermes credential source", real, async t => {

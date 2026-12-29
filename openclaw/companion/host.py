@@ -351,7 +351,8 @@ class Host:
                 except self.device.NativeDeviceToolError as error:
                     result = self.device._failed_result(None, error.code)
                 return json.dumps(result, separators=(",", ":"))
-            return await asyncio.to_thread(registry.invoke, name, args, session, turn, call)
+            return await asyncio.to_thread(registry.invoke, name, args, session, turn, call,
+                                           data.get("resultLimit"))
         finally:
             self.current.reset(token)
 

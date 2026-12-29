@@ -50,11 +50,56 @@ class Registry:
                     notes.append(extra["context"])
         return "\n".join(notes)
 
-    def invoke(self, name, args, session_id, turn_id, call_id):
+    def invoke(self, name, args, session_id, turn_id, call_id, limit=None):
         if name == "bighelp_board":
             # The upstream renderer reads a local image path directly. Only allow URL references.
             images = args.get("images")
             if images and (not isinstance(images, list) or not all(
                     isinstance(i, str) and i.startswith("https://") for i in images)):
                 return json.dumps({"error": "Use HTTPS image URLs or attach workspace files."})
-        return self.handlers[name](args, session_id=session_id, turn_id=turn_id, tool_call_id=call_id)
+        try:
+            result = self.handlers[name](args, session_id=session_id, turn_id=turn_id, tool_call_id=call_id)
+        except ValueError as error:
+            # The renderers refuse with words written for the model. Hermes returns them
+            # as the tool's result, so the model can correct its call.
+            return failure(type(error).__name__ + ": " + str(error)[:2000])
+        except Exception as error:
+            # Anything else can name a path or a stored value.
+            return failure(type(error).__name__)
+        return delivery(result, limit)
+
+
+# OpenClaw never gives a model more of one tool result than this, and less for a
+# model with a smaller context window. It cuts the middle out of a longer result.
+RESULT_LIMIT = 64_000
+
+
+def failure(reason):
+    return json.dumps({"error": "Tool execution failed: " + reason}, ensure_ascii=False)
+
+
+def delivery(result, limit):
+    """A renderer's result with one copy of the card, or a refusal when the model can't read all of it."""
+    try:
+        value = json.loads(result) if isinstance(result, str) else None
+    except ValueError:
+        return result
+    if not isinstance(value, dict) or not isinstance(value.get("display_markdown"), str) or "card" not in value:
+        return result
+    # The instruction goes first: a model still reads it in a result OpenClaw shortened.
+    rest = {key: item for key, item in value.items() if key not in ("card", "display_markdown", "instruction")}
+    text = json.dumps({"instruction": CARD_INSTRUCTION, **rest, "display_markdown": value["display_markdown"]},
+                      ensure_ascii=False, separators=(",", ":"))
+    limit = min(limit, RESULT_LIMIT) if isinstance(limit, int) and limit > 0 else RESULT_LIMIT
+    if len(text) > limit:
+        return json.dumps({"error": f"This card is too large for this chat: its result is {len(text):,} "
+                           f"characters and the model reads at most {limit:,} characters of one. Call the tool "
+                           "again with a smaller card: fewer rows, points or elements, or shorter text."})
+    return text
+
+
+CARD_INSTRUCTION = (
+    "Calling the renderer does not display the card. Include display_markdown exactly once in the "
+    "assistant answer, unchanged. If this result was shortened (a notice says characters were left "
+    "out), don't use it: call the tool again with a smaller card."
+)

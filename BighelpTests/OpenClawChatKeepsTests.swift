@@ -154,9 +154,14 @@ struct OpenClawChatKeepsTests {
         #expect(saved.filter { $0["role"] == .string("tool") }.map { $0["tool_name"] } == [.string("bighelp_render_summary")])
     }
 
-    @Test func lookingAToolUpReadsInPlainWords() {
+    /// Hermes has a tool search of its own under the same two names, and its steps read as they always did.
+    @Test func lookingAToolUpReadsInPlainWordsOnOpenClawAlone() {
         for name in ["tool_search", "tool_describe"] {
-            #expect(BighelpToolActivityCatalog.activity(forTool: name).label == "Looking up a tool…")
+            let step = ChatToolPhrase.phrase(forTool: OpenClawTool(name).name, arguments: nil)
+            #expect(step.live == "Looking up a tool…" && step.past == "Looked up a tool")
+            let hermes = ChatToolPhrase.phrase(forTool: name, arguments: nil)
+            #expect(hermes.live == "Using tools…" && hermes.past == "Used tools")
+            #expect(ChatToolSummary.summary(of: [hermes, hermes]) == "Called 2 tools")
         }
     }
 

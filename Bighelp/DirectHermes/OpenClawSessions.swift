@@ -25,6 +25,11 @@ final class OpenClawSession {
     var announcedCheck: Task<Void, Never>?
     /// Answers that came under a run of their own while another run worked, kept for when it ends.
     var asides: [Object] = []
+    /// Runs of commands the adapter sent for the app (a compaction asked for from a menu). Their answers
+    /// go to the request that waits for them and are no turn of the chat.
+    var commands = Set<String>()
+    var commandAnswers: [String: Object] = [:]
+    var commandWaits: [String: CheckedContinuation<Object, any Error>] = [:]
     /// Tool Search's `dispatch_action` calls under way, each with the tool it runs.
     var dispatched: [String: String] = [:]
     /// A name is being found for the chat.

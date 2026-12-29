@@ -157,6 +157,17 @@ extension OpenClawGateway {
             return []
         }
         var events: [Wire] = []
+        if session.commands.contains(run) {
+            // The adapter's own command: its answer goes to the request that sent it, not into the chat.
+            guard name == "chat", terminal else { return [] }
+            finished(run)
+            if let wait = session.commandWaits.removeValue(forKey: run) {
+                wait.resume(returning: payload)
+            } else {
+                session.commandAnswers[run] = payload
+            }
+            return []
+        }
         if name == "agent" {
             // Assistant text is also sent over chat. Consuming both duplicates it.
             session.hear(run, payload)
@@ -263,6 +274,12 @@ extension OpenClawGateway {
         if method == "command.dispatch", let name = params["name"]?.string {
             text = "/" + name + (params["arg"]?.string.map { " " + $0 } ?? "")
         }
+        if method == "slash.exec" || method == "command.dispatch", let task = Self.argument(of: "/plan", in: text) {
+            // Hermes' own answer to /plan: the prompt to send as the person's message. Nothing has run.
+            return .object(["type": .string("send"), "message": .string(Self.planPrompt(task))])
+        }
+        // Hermes calls it /compress. The Gateway's command is /compact, with the same words after it.
+        if let focus = Self.argument(of: "/compress", in: text) { text = focus.isEmpty ? "/compact" : "/compact " + focus }
         let nonce = params["submission_id"]?.string ?? UUID().uuidString.lowercased()
         if method == "prompt.btw" {
             // A companion answer is separate from the transcript. Return its
@@ -342,7 +359,8 @@ extension OpenClawGateway {
         if !busy, session.lastCompletedRun != run, receipt.object?["status"]?.string != "ok" {
             session.acceptedRun = run
         }
-        if method == "prompt.submit", !command { name(session, after: text) }
+        // A plan's chat is named after its task, not after the prompt sent for it.
+        if method == "prompt.submit", !command { name(session, after: Self.planTask(text) ?? text) }
         if method == "session.redirect" { return .object(["status": .string("redirected"), "text": .string(text)]) }
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }
@@ -409,6 +427,7 @@ extension OpenClawGateway {
                     row["content"] = .string(artifactText(Self.text(message["content"]), message: message,
                                                           session: session, sequence: seq))
                 }
+                if role == "user", !includeEntryIDs { row["content"] = .string(Self.shown(Self.text(message["content"]))) }
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
                 row["tool_call_id"] = message["toolCallId"]

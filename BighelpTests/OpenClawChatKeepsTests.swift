@@ -236,4 +236,93 @@ struct OpenClawChatKeepsTests {
         session.row["totalTokensFresh"] = .boolean(true)
         #expect(session.usage?["context_percent"] == .integer(50))
     }
+
+    // MARK: - Compaction
+
+    /// Compact from an ordinary pairing. The Gateway keeps its own request for it to devices that manage
+    /// the Gateway, so the adapter's ended as a refusal; and what it did answer, the app read as nothing done.
+    @Test func compactFoldsTheChatAndSaysWhatItSaved() async throws {
+        let recording = try await recording("compact-command")
+        #expect(recording.errors.isEmpty)
+        let receipt = try #require(recording.results.first)
+        #expect(receipt["status"] == .string("compressed"))
+        #expect(receipt["before_tokens"] == .integer(11))
+        #expect(receipt["after_tokens"] == .integer(915))
+        // The command's own answer is no turn of the chat.
+        #expect(recording.turnsStarted == 0)
+        #expect(recording.replies.isEmpty)
+        let usage = try #require(recording.notices.last { $0.type == "session.info" }?.payload["usage"]?.object)
+        #expect(usage["context_used"] == .integer(915))
+        #expect(recording.session?.running == false)
+    }
+
+    @Test func compactWithNothingToFoldIsNoFailure() async throws {
+        let recording = try await recording("compact-skipped")
+        #expect(recording.errors.isEmpty)
+        #expect(recording.results.first?["status"] == .string("noop"))
+        #expect(recording.results.first?["message"]?.string?.contains("nothing compactable") == true)
+        #expect(recording.turnsStarted == 0)
+    }
+
+    /// The model wrote no usable summary. On Hermes that is an error with its reason.
+    @Test func aCompactionThatFailsSaysWhy() async throws {
+        let recording = try await recording("compact-failed")
+        guard case .rpcRejected(let code, let message)? = recording.errors.first as? DirectHermesError else {
+            Issue.record("No refusal: \(recording.answers)")
+            return
+        }
+        #expect(code == 5005)
+        #expect(message.text?.contains("could not produce a summary") == true)
+        #expect(recording.turnsStarted == 0)
+    }
+
+    /// A device that manages the Gateway asks for the compaction itself, which leaves no command in the chat.
+    @Test func aDeviceThatManagesTheGatewayCompactsWithoutACommand() async throws {
+        let recording = try await recording("compact-admin")
+        #expect(recording.errors.isEmpty)
+        let receipt = try #require(recording.results.first)
+        #expect(receipt["status"] == .string("compressed"))
+        #expect(receipt["before_tokens"] == .integer(11))
+        #expect(receipt["after_tokens"] == .integer(915))
+        #expect(recording.notices.last { $0.type == "session.info" }?.payload["usage"]?.object?["context_used"] == .integer(915))
+    }
+
+    /// Hermes' name for the command. OpenClaw's is `/compact`; `/compress` went to the model as words.
+    @Test func compressTypedInAChatCompactsIt() async throws {
+        let recording = try await recording("compress-typed")
+        #expect(recording.errors.isEmpty)
+        #expect(recording.answers == ["streaming"])
+        #expect(recording.replies == ["⚙️ Compaction finished (resulting context unknown) • Context ?/120k [Received, answer]"])
+    }
+
+    // MARK: - Plan
+
+    /// Hermes answers `/plan` with the planning prompt to send. OpenClaw has no such command, so the words
+    /// went to the model as they were and Plan mode planned nothing.
+    @Test func planAsksForAPlanAndNoChanges() async throws {
+        let gateway = OpenClawGateway(scope: "test") { method, _ in
+            Issue.record("Nothing is asked of the Gateway for /plan: \(method)")
+            throw DirectHermesError.invalidResponse
+        }
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(["agents.list", "sessions.list", "chat.history",
+                                                        "chat.send"].map(JSON.string))])])]))
+        try gateway.remember(["sessionId": .string("a"), "key": .string("agent:main:bighelp:test")], profile: "default").attached = true
+        let typed = try await gateway.rpc("slash.exec", ["session_id": .string("a"), "command": .string("/plan add a readme")])
+        let picked = try await gateway.rpc("command.dispatch", ["session_id": .string("a"), "name": .string("plan"),
+                                                               "arg": .string("add a readme")])
+        #expect(typed == picked)
+        #expect(typed.object?["type"] == .string("send"))
+        let prompt = try #require(typed.object?["message"]?.string)
+        #expect(prompt.hasSuffix("Task to plan:\nadd a readme"))
+        #expect(prompt.contains(".openclaw/plans/"))
+        // The chat shows what the person wrote, as Hermes' own history does.
+        #expect(OpenClawGateway.shown(prompt) == "/plan add a readme")
+        #expect(OpenClawGateway.shown(OpenClawGateway.planPrompt("")) == "/plan")
+        #expect(OpenClawGateway.shown("add a readme") == "add a readme")
+        // And a chat that starts with a plan is named after the task.
+        #expect(OpenClawGateway.planTask(prompt).flatMap(OpenClawSession.derivedTitle) == "add a readme")
+    }
 }

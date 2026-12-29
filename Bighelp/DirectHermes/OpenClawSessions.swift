@@ -454,14 +454,9 @@ extension OpenClawGateway {
         }
         var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(id)]
         if delete {
-            let reply: JSON
-            do {
-                reply = try await call("sessions.delete", patch)
-            } catch DirectHermesError.rpcRejected(code: 4030, _) {
-                // The Gateway deletes a chat only for an admin pairing. Say so in plain words.
-                throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
-                    "Deleting a chat needs this computer added with Manage this Gateway on", openClaw: true))
-            }
+            try requireDeletable(session)
+            if !scopes.contains("operator.admin") { patch["archivedOnly"] = .boolean(true) }
+            let reply = try await call("sessions.delete", patch)
             guard reply.object?["deleted"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             keyIndex[session.key] = nil
             sessions[id] = nil
@@ -517,6 +512,21 @@ extension OpenClawGateway {
         return .object(result)
     }
 
+    /// The Gateway never deletes a bot's main chat, and deletes a chat that isn't archived only for an admin
+    /// pairing. Said before anything is sent, in plain words.
+    private func requireDeletable(_ session: OpenClawSession) throws {
+        if session.row["isMain"] == .boolean(true) {
+            throw Self.kept("A bot's main chat can't be deleted")
+        }
+        if !scopes.contains("operator.admin"), session.row["archived"] != .boolean(true) {
+            throw Self.kept("Deleting a chat that isn't archived needs this computer added with Manage this Gateway on")
+        }
+    }
+
+    private static func kept(_ words: String) -> DirectHermesError {
+        .rpcRejected(code: 4030, message: HermesRefusalMessage(words, openClaw: true))
+    }
+
     private func search(_ candidates: [OpenClawSession], profile: String, query: String, limit: Int) async throws -> JSON {
         guard !query.isEmpty, query.utf8.count <= 4096 else { throw WorkspaceClientError.invalidRequest }
         var snippets: [String: String] = [:]
@@ -562,13 +572,30 @@ extension OpenClawGateway {
         let chats = try await inventory(profile)
         // A blank chat on screen, or a chat that works, is still in use.
         func idle(_ chat: OpenClawSession) -> Bool { !chat.attached && !chat.running }
+        // A pin says "keep", as on Hermes, and the Gateway never deletes a bot's main chat.
+        func mayGo(_ chat: OpenClawSession) -> Bool {
+            !chat.canonical && chat.row["pinned"] != .boolean(true) && chat.row["isMain"] != .boolean(true)
+        }
         func remove(_ targets: [OpenClawSession]) async throws -> JSON {
-            for chat in targets { _ = try await edit(chat, fields: [:], delete: true) }
+            // Hermes deletes a selection in one step. Here each chat goes by itself, so what is known to be
+            // refused is refused before the first one is gone.
+            for chat in targets { try requireDeletable(chat) }
+            for (done, chat) in targets.enumerated() {
+                do { _ = try await edit(chat, fields: [:], delete: true) } catch DirectHermesError.rpcRejected(_, let refusal) {
+                    let words = refusal.text ?? ""
+                    let reason = words.contains("still active") ? "it is still working. Try again in a moment"
+                        : words.contains("changed before deletion") ? "it changed in the meantime. Refresh, and look at it again"
+                        : words
+                    guard targets.count > 1 else { throw Self.kept("This chat stays: \(reason)") }
+                    let title = chat.title.count > 60 ? chat.title.prefix(59) + "…" : chat.title[...]
+                    throw Self.kept("\(done) of \(targets.count) chats deleted. “\(title)” and what came after it stay: \(reason)")
+                }
+            }
             return .integer(targets.count)
         }
         // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty".
         let blank = chats.filter {
-            $0.row["hasMessages"] == .boolean(false) && $0.row["archived"] != .boolean(true) && !$0.canonical && idle($0)
+            $0.row["hasMessages"] == .boolean(false) && $0.row["archived"] != .boolean(true) && mayGo($0) && idle($0)
         }
         switch (request.method, route) {
         case (.get, "stats"):
@@ -589,6 +616,9 @@ extension OpenClawGateway {
                 guard let chat = chats.first(where: { $0.id == id }) else { throw DirectHermesError.rpcRejected(code: 4001) }
                 return chat
             }
+            guard !chosen.contains(where: { $0.row["isMain"] == .boolean(true) }) else {
+                throw Self.kept("A bot's main chat can't be deleted. Take it out of the selection")
+            }
             return .object(["ok": .boolean(true), "deleted": try await remove(chosen)])
         case (.post, "prune"):
             // The page asks by age, with or without archived chats. Hermes' other filters (source,
@@ -601,7 +631,7 @@ extension OpenClawGateway {
             let cutoff = (Date().timeIntervalSince1970 - days * 86_400) * 1_000
             // The Bot Chat is the bot's ongoing chat, however long ago it last spoke.
             let old = chats.filter {
-                !$0.canonical && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
+                mayGo($0) && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
                     && ($0.row["lastActivityAt"]?.number ?? $0.row["updatedAt"]?.number ?? .infinity) < cutoff
             }
             let targets = old.filter(idle).sorted { $0.id < $1.id }

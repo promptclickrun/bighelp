@@ -3,8 +3,8 @@ import Testing
 @testable import Bighelp
 
 /// The app's own Hermes clients, pointed at the adapter the way `DirectHermesClient` points them:
-/// socket calls go to `rpc`, HTTP routes to `http`. A plain HTTP read of a Hermes route goes to the
-/// Gateway's own web server, which answered 404 "Not Found" for every one tried.
+/// socket calls go to `rpc`, HTTP routes to `http`. A read of a Hermes route past the adapter never
+/// leaves the app on an OpenClaw computer (`DirectHermesAuthenticator.authenticatedResponse`).
 @MainActor
 final class OpenClawAdaptedHost: DirectHermesRPC, DirectHermesAuthenticatedHTTP, DirectHermesNativeHTTP {
     var onEvent: ((DirectHermesEvent) -> Void)?
@@ -30,6 +30,7 @@ final class OpenClawAdaptedHost: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
 
     func nativeResponse(_ request: DirectHermesHTTPRequest,
                         requestGuard: DirectHermesNativeRequestGuard?) async throws -> DirectHermesHTTP.Response {
+        guard request.path.hasPrefix("/api/plugins/loopdy/") else { throw DirectHermesError.rpcRejected(code: -32601) }
         let url = try #require(URL(string: "https://gateway.example" + request.path))
         let answer = try #require(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil,
                                                   headerFields: ["Content-Type": "text/plain; charset=utf-8"]))
@@ -139,12 +140,16 @@ struct OpenClawComputerOperationsTests {
     static let pearOrder = "442f2437-68ad-4e04-b325-22a08476a67e"
     static let botChat = "20a25b54-0769-4ceb-8f32-63ff146efafc"
     /// A chat that is gone, or whose ID is not the one sent.
+    static let mainChat = #"{"code":"INVALID_REQUEST","message":"Cannot delete the main session (agent:clerk:main)."}"#
+    static let notArchived = #"{"code":"INVALID_REQUEST","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd is not archived. Archive it first, then delete it."}"#
+    static let stillActive = #"{"code":"UNAVAILABLE","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd is still active; try again in a moment."}"#
     static let changed = #"{"code":"INVALID_REQUEST","message":"Session agent:clerk:bighelp:30c77ecd-f9e9-4228-819a-32ebc71644bd changed before deletion. Retry.","details":{"reason":"session-changed"}}"#
 
     /// The bot's chats as the Gateway kept them. `sessions.describe` answered the list's row without
     /// its last message and with `activitySummary`; a delete took the row away. Times are moved to
     /// end today, the pear order 100 days ago and the archived apple order 200 days ago.
-    private func chats(scopes: [String] = admin, unsaid: String? = nil) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
+    private func chats(scopes: [String] = admin, unsaid: String? = nil, busy: String? = nil,
+                       change: [String: Object] = [:]) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
         let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "sessions.delete"], scopes: scopes)
         scripted.agents = [.object(["id": .string("main")]), .object(["id": .string("clerk")])]
         let recorded = try #require(try OpenClawScriptedGateway.json(Self.clerkChats).array).compactMap(\.object)
@@ -157,7 +162,7 @@ struct OpenClawComputerOperationsTests {
             }
             // `unsaid`: a row from a Gateway that doesn't say whether the chat has messages.
             if row["sessionId"]?.string == unsaid { row["hasMessages"] = nil }
-            return row
+            return row.merging(change[row["sessionId"]?.string ?? ""] ?? [:]) { _, new in new }
         }
         scripted.answer = { [unowned scripted] method, params in
             switch method {
@@ -172,9 +177,13 @@ struct OpenClawComputerOperationsTests {
                 row["activitySummary"] = .object(["state": .string("unavailable"), "canEnsure": .boolean(true)])
                 return .object(["session": .object(row)])
             case "sessions.delete":
-                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                let archivedOnly = params["archivedOnly"] == .boolean(true)
+                if !scopes.contains("operator.admin"), !archivedOnly { throw try scripted.refusal(Self.needsAdmin) }
                 guard let index = rows.firstIndex(where: { $0["key"] == params["key"] && $0["sessionId"] == params["expectedSessionId"] })
                 else { throw try scripted.refusal(Self.changed) }
+                if rows[index]["isMain"] == .boolean(true) { throw try scripted.refusal(Self.mainChat) }
+                if archivedOnly, rows[index]["archived"] != .boolean(true) { throw try scripted.refusal(Self.notArchived) }
+                if rows[index]["sessionId"]?.string == busy { throw try scripted.refusal(Self.stillActive) }
                 rows.remove(at: index)
                 return .object(["ok": .boolean(true), "key": params["key"] ?? .null, "deleted": .boolean(true),
                                 "archived": .array([.string("/home/sample/state/agents/clerk/sessions/chat.jsonl.deleted.zst")])])
@@ -263,16 +272,89 @@ struct OpenClawComputerOperationsTests {
         }
     }
 
-    @Test func aPairingWithoutManageDeletesNoChatAndIsToldWhy() async throws {
+    /// Hermes leaves pinned chats out of both.
+    @Test func aPinnedChatIsNeverPrunedNorDeletedAsEmpty() async throws {
+        let pinned: Object = ["pinned": .boolean(true)]
+        let (scripted, client) = try chats(change: [Self.pearOrder: pinned, Self.blankOne: pinned])
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        let empty = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(empty.count == 1)
+        _ = try await client.deleteEmpty(reviewed: empty)
+        #expect(deletions(scripted) == [Self.blankTwo])
+        // Someone who picks one still deletes it.
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.pearOrder])
+        #expect(try await client.deleteBulk(reviewed: review).deleted == 1)
+    }
+
+    /// The bot's OpenClaw main chat: the Gateway never deletes it.
+    @Test func theBotsMainChatNeverStopsACleanUp() async throws {
+        let main: Object = ["isMain": .boolean(true)]
+        let (scripted, client) = try chats(change: [Self.pearOrder: main, Self.blankOne: main])
+        let empty = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(empty.count == 1)
+        #expect(try await client.deleteEmpty(reviewed: empty).deleted == 1)
+        #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
+        // Picked by hand, it is refused by name before any chat beside it goes.
+        let before = deletions(scripted)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
+        let words = try await refusal { try await client.deleteBulk(reviewed: review) }
+        #expect(words == "A bot's main chat can't be deleted. Take it out of the selection")
+        #expect(deletions(scripted) == before)
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
+    }
+
+    /// A chat that starts to work between the review and its turn.
+    @Test func aDeleteThatStopsPartWaySaysHowFarItWent() async throws {
+        let (scripted, client) = try chats(busy: Self.pearOrder)
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder, Self.blankOne])
+        let words = try await refusal { try await client.deleteBulk(reviewed: review) }
+        #expect(words == "1 of 3 chats deleted. “pear order” and what came after it stay: it is still working. Try again in a moment")
+        #expect(deletions(scripted) == [Self.appleOrder, Self.pearOrder])
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
+    }
+
+    /// What the page shows then: the reason, the list as it is now, and no review of chats that are gone.
+    @Test func cleanUpChatsShowsTheReasonAndTheListAsItIsNow() async throws {
+        let (_, client) = try chats(busy: Self.pearOrder)
+        let store = SessionMaintenanceStore(hostName: "Office", profileID: "clerk", client: client)
+        await store.load()
+        store.selectedSessionIDs = [Self.appleOrder, Self.pearOrder]
+        await store.prepareBulkDelete()
+        #expect(store.bulkReview?.sessions.count == 2)
+        await store.deleteReviewedBulk()
+        #expect(store.errorMessage == "1 of 2 chats deleted. “pear order” and what came after it stay: it is still working. Try again in a moment.")
+        #expect(store.bulkReview == nil && store.sessions.count == 4 && store.selectedSessionIDs == [Self.pearOrder])
+    }
+
+    private func refusal(_ work: () async throws -> some Any) async throws -> String? {
+        let error = await #expect(throws: DirectHermesError.self) { _ = try await work() }
+        guard case .rpcRejected(4030, let message) = error, message.openClaw else { Issue.record("not a refusal"); return nil }
+        return message.text
+    }
+
+    private static let needsManage = "Deleting a chat that isn't archived needs this computer added with Manage this Gateway on"
+
+    @Test func aPairingWithoutManageIsToldWhyBeforeAnyChatIsDeleted() async throws {
         let (scripted, client) = try chats(scopes: Array(Self.admin.dropLast()))
         let review = try await client.prepareEmptyDelete(profileID: "clerk")
-        await #expect(throws: HermesSessionMaintenanceError.outcomeUnknown) { try await client.deleteEmpty(reviewed: review) }
+        #expect(try await refusal { try await client.deleteEmpty(reviewed: review) } == Self.needsManage)
+        // One of the two could go. Half a selection never does.
+        let mixed = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
+        #expect(try await refusal { try await client.deleteBulk(reviewed: mixed) } == Self.needsManage)
+        #expect(deletions(scripted).isEmpty)
         #expect(try await client.statistics(profileID: "clerk").total == 5)
-        let refused = await #expect(throws: DirectHermesError.self) {
+        #expect(try await refusal {
             try await scripted.gateway.rpc("session.delete", ["session_id": .string(Self.pearOrder), "profile": .string("clerk")])
-        }
-        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
-        #expect(message.sentence == "OpenClaw said: Deleting a chat needs this computer added with Manage this Gateway on")
+        } == Self.needsManage)
+    }
+
+    /// OpenClaw takes the delete of an archived chat from any pairing that may write (`archivedOnly`).
+    @Test func aPairingWithoutManageDeletesAnArchivedChat() async throws {
+        let (scripted, client) = try chats(scopes: Array(Self.admin.dropLast()))
+        let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder])
+        #expect(try await client.deleteBulk(reviewed: review).verifiedAbsentIDs == [Self.appleOrder])
+        #expect(scripted.calls.last { $0.method == "sessions.delete" }?.params["archivedOnly"] == .boolean(true))
+        #expect(try await client.statistics(profileID: "clerk").total == 4)
     }
 
     // MARK: A chat's Files

@@ -105,7 +105,7 @@ final class OpenClawGateway {
         if name == "agent" { noteApprovalElsewhere(payload) }
         if name == "chat" || name == "agent" { return try activity(name, payload) + noteWork(name, payload) }
         if name == "cron" || name == "cron.inventory.changed" { return [Self.changed("cron.changed")] }
-        if name == "sessions.processes.changed" { return [Self.changed("sessions.changed")] }
+        if name == "sessions.processes.changed" { return listsChanged(payload["sessionKey"]?.string ?? "") }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,

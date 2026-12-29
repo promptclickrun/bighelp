@@ -201,3 +201,35 @@ extension OpenClawWhoIsWorkingTests {
         #expect(try changes(scripted, Self.commandsChanged) == ["sessions.changed"])
     }
 }
+
+/// A notice makes the app read the chat list again. While a chat the app has open still works, the
+/// end of that work will say it, so nothing in between does: a list read in the middle of a run is
+/// one more chance for a row that says "running" to land after the run ended.
+extension OpenClawWhoIsWorkingTests {
+    static let steeredKey = "agent:main:bighelp:6f2d874e-1842-4d3c-a6b9-72598e6ab7eb"
+    static let steeredFirstWords = #"""
+    {"type":"event","event":"chat","payload":{"runId":"33a66778-a4be-40e1-a357-47737b25f102","sessionKey":"agent:main:bighelp:6f2d874e-1842-4d3c-a6b9-72598e6ab7eb","agentId":"main","seq":6,"state":"delta","deltaText":"slow0","message":{"role":"assistant","content":[{"type":"text","text":"slow0"}],"timestamp":1798513897984}},"recipientProfileId":"gateway-owner"}
+    """#
+    /// A steer has a run of its own, which ends at once and with no message while the reply goes on.
+    static let steerRunEnded = #"""
+    {"type":"event","event":"chat","payload":{"runId":"24519826-b028-4e20-b7b5-4d4e8ea3827e","sessionKey":"agent:main:bighelp:6f2d874e-1842-4d3c-a6b9-72598e6ab7eb","seq":1,"state":"final"},"recipientProfileId":"gateway-owner"}
+    """#
+    static let steeredFinal = #"""
+    {"type":"event","event":"chat","payload":{"runId":"33a66778-a4be-40e1-a357-47737b25f102","sessionKey":"agent:main:bighelp:6f2d874e-1842-4d3c-a6b9-72598e6ab7eb","agentId":"main","seq":133,"state":"final","stopReason":"stop","message":{"role":"assistant","content":[{"type":"text","text":"slow0 slow1 slow2 slow3 slow4 slow5 slow6 slow7 slow8 slow9 slow10 slow11 slow12 slow13 slow14 slow15 slow16 slow17 slow18 slow19 slow20 slow21 slow22 slow23 slow24 slow25 slow26 slow27 slow28 slow29 slow30 slow31 slow32 slow33 slow34 slow35 slow36 slow37 slow38 slow39 slow40 slow41 slow42 slow43 slow44 slow45 slow46 slow47 slow48 slow49 slow50 slow51 slow52 slow53 slow54 slow55 slow56 slow57 slow58 slow59 slow60 slow61 slow62 slow63 slow64 slow65 slow66 slow67 slow68 slow69 slow70 slow71 slow72 slow73 slow74 slow75 slow76 slow77 slow78 slow79 slow80 slow81 slow82 slow83 slow84 slow85 slow86 slow87 slow88 slow89 slow90 slow91 slow92 slow93 slow94 slow95 slow96 slow97 slow98 slow99 slow100 slow101 slow102 slow103 slow104 slow105 slow106 slow107 slow108 slow109 slow110 slow111 slow112 slow113 slow114 slow115 slow116 slow117 slow118 slow119\n\nSTEERED_OK"}],"timestamp":1798513910141,"openclawDisplayContent":[]}},"recipientProfileId":"gateway-owner"}
+    """#
+
+    @Test func theListsWaitForTheEndOfAnOpenChatsWork() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [])
+        let chat = try scripted.gateway.remember(["key": .string(Self.steeredKey), "agentId": .string("main"),
+            "sessionId": .string("cea27b17-3029-4d41-946b-442043b6a3f7")], profile: "default")
+        chat.attached = true
+        #expect(try changes(scripted, Self.steeredFirstWords).isEmpty)
+        #expect(try changes(scripted, Self.steerRunEnded).isEmpty)
+        // A command of this chat changed while it still worked.
+        var command = try #require(try OpenClawScriptedGateway.json(Self.commandsChanged).object)
+        command["payload"] = .object(["sessionKey": .string(Self.steeredKey), "agentId": .string("main")])
+        #expect(try scripted.events(.object(command)).isEmpty)
+        #expect(try changes(scripted, Self.steeredFinal) == ["sessions.changed"])
+        #expect(try scripted.events(.object(command)).map(\.type) == ["sessions.changed"])
+    }
+}

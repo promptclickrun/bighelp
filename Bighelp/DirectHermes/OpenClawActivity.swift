@@ -93,6 +93,14 @@ extension OpenClawGateway {
         }
         guard ["final", "error", "aborted"].contains(payload["state"]?.string ?? "") else { return [] }
         working[key] = nil
+        return listsChanged(key)
+    }
+
+    /// A notice makes the app read the chat list again. A chat that is open here and still works
+    /// says nothing yet: the end of that work will, and a row read in the middle of a run can land
+    /// after the run ended and say it still runs.
+    func listsChanged(_ key: String) -> [Wire] {
+        if let id = keyIndex[key], let session = sessions[id], session.attached, session.running { return [] }
         return [Self.changed("sessions.changed")]
     }
 

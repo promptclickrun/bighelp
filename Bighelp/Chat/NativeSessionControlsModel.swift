@@ -100,6 +100,10 @@ final class NativeSessionControlsModel {
     private(set) var toolsetReadbackRequired = false
     enum ToolsetLoadState: Equatable { case notLoaded, loading, loaded, failed }
     private(set) var toolsetLoadState = ToolsetLoadState.notLoaded
+    /// An OpenClaw Gateway has no call behind skill reloads, tool switches, chat control, rollback,
+    /// delegation, spawn trees, verification, Save chat or the working directory. The page leaves
+    /// those parts out there instead of showing a refusal for each.
+    let hasHermesChatTools: Bool
 
     @ObservationIgnored private weak var originalClient: DirectHermesConversationClient?
     @ObservationIgnored private var actions: DirectHermesSessionActions
@@ -118,6 +122,7 @@ final class NativeSessionControlsModel {
             connectionGeneration: connectionGeneration
         )
         self.reconcileHistory = reconcileHistory
+        hasHermesChatTools = !client.usesOpenClaw
     }
 
     var canRunHistoryMutation: Bool {
@@ -169,6 +174,10 @@ final class NativeSessionControlsModel {
         guard ownsOriginalClient else { return }
         toolsetLoadState = .loading
         await refreshOverview()
+        guard hasHermesChatTools else {
+            await refreshToolsets()
+            return
+        }
         await refreshControl()
         await refreshToolsets()
         await refreshRollbacks()
@@ -193,9 +202,15 @@ final class NativeSessionControlsModel {
             guard accepts(request) else { return }
             usage = nextUsage
 
-            let nextContext = try await request.actions.contextBreakdown()
-            guard accepts(request) else { return }
-            contextBreakdown = nextContext
+            do {
+                let nextContext = try await request.actions.contextBreakdown()
+                guard accepts(request) else { return }
+                contextBreakdown = nextContext
+            } catch DirectHermesError.rpcRejected(let code, _) where code == -32601 {
+                // The computer has no context reading for this chat: the Context row stays out.
+                guard accepts(request) else { return }
+                contextBreakdown = nil
+            }
             finish(request)
         } catch {
             fail(request, error: error,

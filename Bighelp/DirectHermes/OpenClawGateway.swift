@@ -247,6 +247,7 @@ final class OpenClawGateway {
                 if let result = try await workspace.rpc(method, p) { return result }
             case "config.set", "config.get", "session.usage", "session.compress", "session.branch":
                 return try await control(session, method, params)
+            case "session.context_breakdown", "toolsets.list", "session.undo": return try await inspect(session, method)
             default: break
             }
         }

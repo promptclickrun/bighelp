@@ -525,4 +525,81 @@ struct OpenClawComputerOperationsTests {
         #expect(reread.object?["messages"]?.array?.count == 4)
         #expect(scripted.methods == ["chat.history"])
     }
+
+    // MARK: A chat's controls page
+
+    /// `tools.effective` for the chat, cut to the first two tools of each group and the first three
+    /// access rows. The Gateway listed 45 built-in and 14 connected tools.
+    static let chatTools = #"""
+    {"agentId":"helper","profile":"full","groups":[{"id":"core","label":"Built-in tools","source":"core","tools":[{"id":"agents_list","source":"core","label":"Agents","description":"List configured agent ids with name/model/runtime metadata, allowed as `sessions_spawn(runtime:\"subagent\")` targets."},{"id":"apply_patch","source":"core","label":"Apply Patch","description":"Patch one/many files. Input requires *** Begin Patch and *** End Patch."}]},{"id":"plugin","label":"Connected tools","source":"plugin","tools":[{"id":"browser","source":"plugin","pluginId":"browser","label":"Browser","description":"Control the browser via OpenClaw's browser control server. Available actions: doctor, status, start, stop, profiles,..."},{"id":"canvas","source":"plugin","pluginId":"canvas","label":"Canvas","description":"Present, hide, or navigate the widget panel on a paired macOS node."}]}],"toolAccess":{"checked":"live-session","profiles":[],"tools":[{"id":"ls","status":"available","reasons":[]},{"id":"read","status":"available","reasons":[]},{"id":"write","status":"available","reasons":[]}]}}
+    """#
+    static let secondQuestion = "d54b0571-8e7c-4e2d-86b1-3d1e7e25d07e"
+    static let rewound = #"{"editorText":"Reply with exactly SECOND_OK."}"#
+
+    /// The controls page's own calls, for the chat whose history the reaction tests hold.
+    private func controls(scopes: [String] = admin, row: String = reactionChat)
+        throws -> (OpenClawScriptedGateway, DirectHermesSessionActions) {
+        let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "sessions.rewind", "tools.effective"], scopes: scopes)
+        let recorded = try #require(try OpenClawScriptedGateway.json(row).object)
+        let chat = try scripted.gateway.remember(recorded, profile: recorded["agentId"] == .string("main") ? "default" : "helper")
+        chat.attached = true
+        var messages = try #require(try OpenClawScriptedGateway.json(Self.reactionMessages).array)
+        scripted.answer = { [unowned scripted] method, params in
+            switch method {
+            case "sessions.describe": return .object(["session": .object(recorded)])
+            case "tools.effective":
+                #expect(params == ["sessionKey": .string(chat.key), "agentId": recorded["agentId"] ?? .null])
+                return try OpenClawScriptedGateway.json(Self.chatTools)
+            case "chat.history":
+                return .object(["sessionKey": .string(chat.key), "sessionId": .string(chat.id), "messages": .array(messages),
+                                "hasMore": .boolean(false), "totalMessages": .integer(messages.count)])
+            case "sessions.rewind":
+                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                #expect(params == ["sessionKey": .string(chat.key), "entryId": .string(Self.secondQuestion)])
+                messages.removeLast(2)
+                return try OpenClawScriptedGateway.json(Self.rewound)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let host = try OpenClawAdaptedHost(scripted)
+        return (scripted, DirectHermesSessionActions(profile: chat.profile, authority: {
+            .init(rpc: host, runtimeSessionID: chat.id, storedSessionID: chat.id, isRunning: false, canMutate: true, isCurrent: { true })
+        }))
+    }
+
+    @Test func theControlsPageReadsTheChatsContextAndTools() async throws {
+        // A chat the Gateway has an estimate for: the row OpenClawBackgroundWorkTests recorded.
+        let (_, measured) = try controls(row: OpenClawBackgroundWorkTests.working)
+        let context = try await measured.contextBreakdown()
+        #expect(context.contextUsed == 17_255 && context.contextMax == 120_000 && context.contextPercent == 14)
+        #expect(context.contextEstimated && context.model == "fake-model")
+        #expect(context.categories.map(\.tokens) == [17_255])
+        // The Gateway dropped its estimate for this chat: the row hides, as for an old Hermes.
+        let (_, plain) = try controls()
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await plain.contextBreakdown() }
+        let tools = try await plain.toolsets().toolsets
+        #expect(tools.map(\.name) == ["Built-in tools", "Connected tools"])
+        #expect(tools.map(\.toolCount) == [2, 2] && tools.allSatisfy(\.enabled))
+    }
+
+    @Test func undoTakesBackTheLatestMessageAndItsAnswer() async throws {
+        let (scripted, actions) = try controls()
+        let result = try await actions.undo()
+        #expect(result.removed == 2)
+        #expect(scripted.calls.filter { $0.method == "sessions.rewind" }.count == 1)
+        let (limited, standard) = try controls(scopes: Array(Self.admin.dropLast()))
+        let refused = await #expect(throws: DirectHermesError.self) { try await standard.undo() }
+        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
+        #expect(message.sentence == "OpenClaw said: Undo needs this computer added with Manage this Gateway on")
+        #expect(limited.calls.filter { $0.method == "sessions.rewind" }.count == 1)
+    }
+
+    @Test func partsOfTheControlsPageWithNoGatewayCallAnswerAsMissing() async throws {
+        let (scripted, actions) = try controls()
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await actions.readControl() }
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await actions.rollbacks() }
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await actions.delegationStatus() }
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await actions.save() }
+        #expect(scripted.methods.isEmpty)
+    }
 }

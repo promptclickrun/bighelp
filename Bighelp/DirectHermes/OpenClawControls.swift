@@ -321,7 +321,7 @@ extension OpenClawGateway {
                 throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
                     "Undo needs this computer added with Manage this Gateway on", openClaw: true))
             }
-            for number in rows[last...].compactMap({ $0.object?["id"]?.integer }) { session.entries[number] = nil }
+            for number in rows[last...].compactMap({ $0.object?["id"]?.integer }) { session.forgetEntry(number) }
             return .object(["removed": .integer(rows.count - last)])
         default: throw DirectHermesError.rpcRejected(code: -32601)
         }

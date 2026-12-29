@@ -459,7 +459,7 @@ extension OpenClawGateway {
     private static let pageReads: Set<String> = [
         "tts.status", "tts.providers", "talk.config", "talk.catalog", "sessions.usage", "usage.status",
         "models.authStatus", "sessions.search", "sessions.diff", "logs.tail", "channels.status",
-        "memory.status", "plugins.list", "tools.catalog", "artifacts.list"
+        "memory.status", "plugins.list", "tools.catalog", "artifacts.list", "session.reactions.list"
     ]
 
     /// Puts a whole checkout back on the computer. The Gateway gives it five minutes.

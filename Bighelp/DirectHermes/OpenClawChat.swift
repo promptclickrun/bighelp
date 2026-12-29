@@ -293,7 +293,12 @@ extension OpenClawGateway {
                 for aside in asides { events += try activity("chat", aside) }
             }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
-            if !session.running { meter(session) }
+            if !session.running {
+                meter(session)
+                // A process change deferred during a turn is independent of its reply.
+                // Flush it only after verifying the run, including when replaying held events.
+                if session.processesChanged { events += listsChanged(key) }
+            }
         }
         return events
     }
@@ -507,7 +512,7 @@ extension OpenClawGateway {
                 if role == "user", !includeEntryIDs { row["content"] = .string(Self.shown(Self.text(message["content"]))) }
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
-                if let entry = meta["id"]?.string { session.entries[seq] = (entry, role) }
+                if let entry = meta["id"]?.string { session.recordEntry(seq, entry, role) }
                 // A tool that another tool's program ran (Code Mode) is saved as one row, its call and its result.
                 let result = role == "toolResult" ? message : message["customType"] == .string("openclaw.nested-tool.v1")
                     ? message["content"]?.array?.compactMap(\.object).first { $0["type"] == .string("toolResult") } : nil

@@ -1229,3 +1229,185 @@ struct OpenClawComputerOperationsTests {
         #expect(scripted.methods == ["status"])
     }
 }
+
+extension OpenClawComputerOperationsTests {
+    private func reactionClient(_ scripted: OpenClawScriptedGateway) throws -> DirectHermesConversationClient {
+        let host = try OpenClawAdaptedHost(scripted)
+        let id = Self.reactionChatID
+        let coordinate = try WorkspaceSessionCoordinate(owner: host.owner, profileID: "helper", sessionID: id,
+            storedSessionID: id, runtimeSessionID: id)
+        let lease = try DirectHermesOwnedRPC(base: host, owner: host.owner, currentOwner: { host.owner })
+        return try DirectHermesConversationClient(rpc: lease, hostIdentity: host.owner.cacheScopeID,
+            profile: "helper", runtimeID: id, storedID: id, title: "Reaction test", epoch: scripted.gateway.connectID,
+            drafts: .init(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            workspaceSession: coordinate)
+    }
+
+    @Test(arguments: [200, 2_000])
+    func reactionReadsAfterAReply(count: Int) async throws {
+        let (scripted, chat, _) = try reactions()
+        let client = try reactionClient(scripted)
+        let key = chat.key, id = chat.id
+        var messages: [JSON] = []
+        for n in 1...count {
+            let role = n.isMultiple(of: 2) ? "assistant" : "user"
+            let entry = "entry-\(n)"
+            chat.recordEntry(n, entry, role)
+            messages.append(.object(["role": .string(role), "content": .string("Sample"),
+                "__openclaw": .object(["seq": .integer(n), "id": .string(entry)])]))
+        }
+        scripted.answer = { method, params in
+            switch method {
+            case "chat.history":
+                let end = params["cursor"]?.string.flatMap(Int.init) ?? count
+                let start = max(0, end - 200)
+                var page: Object = ["sessionKey": .string(key), "sessionId": .string(id),
+                    "messages": .array(Array(messages[start..<end])), "hasMore": .boolean(start > 0)]
+                if start > 0 { page["olderCursor"] = .string(String(start)) }
+                return .object(page)
+            case "session.reactions.list":
+                return .object(["sessionId": .string(id), "reactions": .object([
+                    "entry-1": .array([.object(["emoji": .string("👍")])])])])
+            case "sessions.list":
+                return .object(["sessions": .array([])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let events = try scripted.events(.object(["type": .string("event"), "event": .string("chat"),
+            "payload": .object(["sessionId": .string(id), "sessionKey": .string(key), "runId": .string("reply"),
+                "state": .string("final"), "message": .object(["role": .string("assistant"), "content": .string("Done")])])]))
+        for event in events {
+            if event.type == "sessions.changed" {
+                _ = try await scripted.gateway.catalog(.init(path: "/api/sessions", method: .get,
+                    query: [.init(name: "profile", value: "helper")]))
+            } else { client.receive(event) }
+        }
+        await client.reactionHydrationTask?.value
+        print("TRACE", count, events.map(\.type), Dictionary(grouping: scripted.calls, by: \.method).mapValues(\.count))
+        #expect(client.retainedMessageReactions[1]?.reactions.first?.emoji == "👍")
+        #expect(scripted.calls.map(\.method) == ["session.reactions.list"])
+    }
+}
+
+extension OpenClawAdaptedHost: OpenClawReactionReading {
+    func openClawReactions(sessionID: String, profile: String, previous: [Int: String]) async throws
+        -> DirectHermesDurableReactionSnapshot? {
+        try await scripted.gateway.reactionSnapshot(sessionID: sessionID, profile: profile, previous: previous)
+    }
+}
+
+extension OpenClawComputerOperationsTests {
+    @Test func reactionReadbackKeepsLiveUpdatesAndOnlyAnOwnedEmptyMapRemovesThem() async throws {
+        let (scripted, chat, _) = try reactions()
+        let client = try reactionClient(scripted)
+        chat.recordEntry(4, Self.secondAnswer, "assistant")
+        let id = chat.id
+        let empty: JSON = .object(["sessionId": .string(id), "reactions": .object([:])])
+        let frame = try #require(try scripted.events(Self.reactionFrame).first)
+        client.receive(frame)
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        func refresh() async {
+            client.scheduleDurableMessageReactionHydration(activation: [:])
+            await client.reactionHydrationTask?.value
+        }
+        for reply: JSON in [.null, .object(["sessionId": .string("other"), "reactions": .object([:])]),
+                            .object(["sessionId": .string(id), "hasMore": .boolean(true), "reactions": .object([:])]),
+                            .object(["sessionId": .string(id), "sessionKey": .string("other"), "reactions": .object([:])]),
+                            .object(["sessionId": .string(id), "reactions": .object([Self.secondAnswer: .array([.null])])])] {
+            scripted.answer = { _, _ in reply }
+            await refresh()
+            #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        }
+        scripted.answer = { _, _ in throw DirectHermesError.invalidResponse }
+        await refresh()
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        scripted.answer = { _, _ in empty }
+        await refresh()
+        #expect(client.messageReactions[4]?.reactions.isEmpty == true)
+        // A newer frame while the read is outstanding takes precedence over an older empty reply.
+        scripted.answer = { [weak client] _, _ in
+            client?.receiveObserved(type: "message.reaction", payload: frame.payload)
+            return empty
+        }
+        await refresh()
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        scripted.answer = { _, _ in empty }
+        client.scheduleDurableMessageReactionHydration(activation: [:])
+        client.reactionHydrationTask?.cancel()
+        await client.reactionHydrationTask?.value
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        scripted.answer = { [unowned scripted] _, _ in
+            _ = try scripted.gateway.remember(["key": .string(Self.reactionChatKey), "sessionId": .string("new")],
+                                              profile: "helper")
+            return empty
+        }
+        await refresh()
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+    }
+
+    @Test func aReconnectedChatFindsANewlyReactedEntryInOneWindow() async throws {
+        let (scripted, _, _) = try reactions()
+        let client = try reactionClient(scripted)
+        let (next, _, _) = try reactions()
+        let host = try OpenClawAdaptedHost(next)
+        client.suspend()
+        client.rebind(try DirectHermesOwnedRPC(base: host, owner: host.owner, currentOwner: { host.owner }))
+        let original = next.answer
+        next.answer = { method, params in
+            if method == "session.reactions.list" {
+                return .object(["sessionId": .string(Self.reactionChatID), "reactions": .object([
+                    Self.secondAnswer: .array([.object(["emoji": .string("👍")])])])])
+            }
+            return try original(method, params)
+        }
+        client.scheduleDurableMessageReactionHydration(activation: [:])
+        await client.reactionHydrationTask?.value
+        #expect(next.methods == ["session.reactions.list", "chat.history"])
+        #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+        client.scheduleDurableMessageReactionHydration(activation: [:])
+        await client.reactionHydrationTask?.value
+        #expect(next.methods == ["session.reactions.list", "chat.history", "session.reactions.list"])
+    }
+}
+
+extension OpenClawComputerOperationsTests {
+    @Test func remoteRemovalOverridesTheSavedReactionShownByTheChat() async throws {
+        let (scripted, chat, _) = try reactions()
+        let client = try reactionClient(scripted)
+        let row = TimelineItem(id: "\(chat.id):row:4", role: .assistant,
+            sender: .agent(id: "helper", snapshot: .init(name: "Helper")), content: .message("Saved"),
+            metadata: .init(source: "OpenClaw", delivery: "Saved", sourceOrder: 4,
+                            reactions: [.init(emoji: "👍", author: .user, occurredAt: nil, isSeen: nil)]))
+        try client.seedWorkspaceHistory(.init(id: chat.id, kind: .direct, agentIDs: ["helper"],
+                                            title: "Reaction test", remoteStoredID: chat.id, items: [row]))
+        let model = ChatModel(conversationID: chat.id, client: client, initialItems: [row])
+        client.model = model
+        #expect(model.nativeMessageReactionPresentation(for: row).reactions.first?.emoji == "👍")
+        client.scheduleDurableMessageReactionHydration(activation: [:])
+        await client.reactionHydrationTask?.value
+        #expect(model.nativeMessageReactionPresentation(for: row).reactions.isEmpty)
+        #expect(scripted.methods == ["session.reactions.list"])
+    }
+
+    @Test func aRetiredLeaseAndAnUnsupportedGatewayNeverPageOrClearTheChat() async throws {
+        for supported in [true, false] {
+            let (scripted, chat, _) = try reactions(methods: supported ? ["session.reactions.list"] : [])
+            let client = try reactionClient(scripted)
+            chat.recordEntry(4, Self.secondAnswer, "assistant")
+            let frame = try #require(try scripted.events(Self.reactionFrame).first)
+            client.receive(frame)
+            let host = try OpenClawAdaptedHost(scripted)
+            var owner: WorkspaceOwner? = host.owner
+            client.suspend()
+            client.rebind(try DirectHermesOwnedRPC(base: host, owner: host.owner, currentOwner: { owner }))
+            scripted.answer = { _, _ in
+                owner = nil
+                return .object(["sessionId": .string(Self.reactionChatID), "reactions": .object([:])])
+            }
+            client.scheduleDurableMessageReactionHydration(activation: [:])
+            await client.reactionHydrationTask?.value
+            #expect(client.messageReactions[4]?.reactions.first?.emoji == "👍")
+            #expect(scripted.methods == (supported ? ["session.reactions.list"] : []))
+        }
+    }
+}

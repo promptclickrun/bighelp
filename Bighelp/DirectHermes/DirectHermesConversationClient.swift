@@ -209,6 +209,8 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
     @ObservationIgnored var recoveryTask: Task<Void, Error>?
     var isHydrating = false
     @ObservationIgnored var rosterTask: Task<Void, Never>?
+    @ObservationIgnored var seededReactionRoles: [Int: String] = [:]
+    @ObservationIgnored var reactionRevision: UInt64 = 0
     @ObservationIgnored var reactionHydrationTask: Task<Void, Never>?
     @ObservationIgnored var heldEvents: [DirectHermesEvent] = []
     @ObservationIgnored var heldEventsOverflowed = false
@@ -343,6 +345,15 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
         if projection.hasLiveEvents, projection.running || model == nil {
             workspaceHistoryDeferred = model != nil
             return
+        }
+        // A cached row can still show its saved reaction after a remote removal,
+        // even if this socket has never seen a live reaction for it.
+        seededReactionRoles.removeAll()
+        for item in record.items where item.metadata.reactions?.isEmpty == false {
+            guard let row = NativeMessageReactionRowIdentity.rowID(from: item.id),
+                  item.role == .human || item.role == .assistant else { continue }
+            seededReactionRoles[row] = item.role == .human ? "user" : "assistant"
+            if seededReactionRoles.count == 4_096 { break }
         }
         if let model {
             model.reconcileHydratedSession(record)

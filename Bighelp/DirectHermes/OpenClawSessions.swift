@@ -18,7 +18,12 @@ final class OpenClawSession {
     /// A helper's tool calls that were shown, by call ID.
     var tools = Set<String>()
     /// The transcript entry behind each row the app was given, for reactions.
-    var entries: [Int: (id: String, role: String)] = [:]
+    private(set) var entries: [Int: (id: String, role: String)] = [:]
+    private(set) var entryRows: [String: Int] = [:]
+    /// Invalidate a pending map if a row was replaced or a newer reaction arrived.
+    var reactionRevision: UInt64 = 0
+    var processesChanged = false
+
     var said: [String: OpenClawRunText] = [:]
     /// Runs of the messages this adapter sent into a busy chat (steers, queued messages) that the
     /// Gateway has not taken yet, oldest first. It lists each beside the working run until then.
@@ -59,6 +64,20 @@ final class OpenClawSession {
         self.profile = profile
         self.key = key
         self.row = row
+    }
+
+    func forgetEntry(_ number: Int) {
+        if let old = entries.removeValue(forKey: number) {
+            entryRows[old.id] = nil
+            reactionRevision &+= 1
+        }
+    }
+
+    func recordEntry(_ number: Int, _ entry: String, _ role: String) {
+        if let old = entries[number], old.id != entry || old.role != role { forgetEntry(number) }
+        if let other = entryRows[entry], other != number { forgetEntry(other) }
+        entries[number] = (entry, role)
+        entryRows[entry] = number
     }
 
     /// OpenClaw archived the chat by itself: nobody used it for a month, there were too many, or a restart did.

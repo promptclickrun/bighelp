@@ -666,11 +666,24 @@ test("a scheduled task can post to the Feed, alert the phone and draw a card, an
   // No phone has alerts on in this test: the tool ran and says so.
   assert.deepEqual(await p.tool("bighelp_send_notification", { title: "News", message: "The evening news is in your Feed." }, context),
     { sent: 0, reason: "No phone has notifications on for this agent." });
+  // The result can go to a messaging channel too. The Gateway then names that channel in the run's
+  // context: it's where the result goes, and the scheduler is still the one who asked.
+  const announced = { ...context, messageChannel: "telegram", deliveryContext: { channel: "telegram", to: "777001" } };
+  assert.deepEqual(p.factory(announced).map(tool => tool.name).sort(), [...unattendedTools].sort());
+  assert.equal((await p.tool("bighelp_board", { action: "post", title: "Late news", body: "One more." }, announced)).error, undefined);
+  // Someone who isn't the owner can have a task as well. OpenClaw 2026.12.22 said so for a task made
+  // from Telegram by a person who is no longer in commands.ownerAllowFrom.
+  assert.equal(p.factory({ ...announced, senderIsOwner: false }), null);
+  // The same person, or the owner, writing to the bot in Telegram.
+  for (const senderIsOwner of [false, true]) {
+    assert.equal(p.factory({ ...ctx, sessionKey: "agent:main:main", messageChannel: "telegram", requesterSenderId: "777001", senderIsOwner,
+      conversationReadOrigin: "delegated", inputProvenance: { kind: "external_user" } }), null);
+  }
   // Only the Gateway's own scheduler makes such a run. A session key proves nothing by itself.
   const from = context.inputProvenance;
   for (const patch of [{ inputProvenance: undefined }, { inputProvenance: { ...from, kind: "external_user" } },
       { inputProvenance: { ...from, sourceTool: "sessions_send" } }, { inputProvenance: { ...from, jobId: randomUUID() } },
-      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { messageChannel: "telegram" },
+      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { senderIsOwner: false },
       { requesterProfile: { id: "gateway-owner" } }, { agentId: "unknown" },
       { sessionKey: "agent:main:cron:" + jobId + ":run:" + run + ":extra" }]) {
     assert.equal(p.factory({ ...context, ...patch }), null, JSON.stringify(patch));

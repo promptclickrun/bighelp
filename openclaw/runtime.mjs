@@ -37,9 +37,11 @@ function scope(ctx, runtime) {
 // A scheduled task's own run: the Gateway's scheduler started it in that job's session, and
 // nobody is at the other end. The Gateway states where a run came from; a session key alone
 // can be anyone's. It gets the tools that need no chat, and its result alerts the phone.
+// A messaging channel in its context is where the result goes: a person writing there has a
+// run of their own, from "external_user". A task someone else made has senderIsOwner false.
 function scheduled(ctx, runtime) {
   if (!runtime || ctx.sandboxed || ctx.readOnly || ctx.oneShotCliRun || ctx.memoryFlush ||
-      ctx.hookInvocation?.cacheOnly || ctx.requesterProfile || ctx.messageChannel) return;
+      ctx.hookInvocation?.cacheOnly || ctx.requesterProfile || ctx.senderIsOwner === false) return;
   const from = ctx.inputProvenance;
   if (from?.kind !== "internal_system" || from.sourceTool !== "cron" || typeof from.jobId !== "string") return;
   const { agentId, sessionKey } = ctx;

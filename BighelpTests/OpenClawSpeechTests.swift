@@ -441,26 +441,27 @@ struct OpenClawSpeechTests {
                      owner: WorkspaceOwner) async throws -> [String: BighelpJSONValue] { clip }
     }
 
-    @Test func aJoinedClipPassesTheVoiceClientsScopeOnOpenClawAndHermesIsAsItWas() async throws {
-        // What the app's voice clients may take from one request. A 598-character reply from a
-        // local voice measured 2,162,664 characters of data URL on a real Gateway.
-        #expect(DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: false) == 2_097_152)
-        #expect(DirectHermesCoreRequestScope.resultLimit(.workspaceConfigGet, openClaw: true) == 2_097_152)
-        let speech = DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: true)
-        // 8 MiB of audio as base64, and the few fields around it.
-        let fullClip = (BighelpLinkVoiceAudioChunk.maximumAudioBytes + 2) / 3 * 4
-        #expect(speech >= fullClip + 1_024)
-        #expect(speech <= 12 * 1_024 * 1_024)
-
+    @Test func aLongClipPassesTheVoiceClientsScopeOnBothKindsOfComputer() async throws {
+        // What the app's voice clients may take from one request: 8 MiB of audio as base64, and the
+        // few fields around it. A 598-character reply from a local voice measured 2,162,664 characters
+        // of data URL on a real Gateway, and a real Hermes host sent a 2.9 MB WAV.
         let owner = WorkspaceOwner(authority: try WorkspaceAuthority.fixture(id: "speech-scope"),
                                    authenticationGeneration: UUID(), connectionGeneration: UUID())
         let hermes = HermesWorkspace(owner: owner)
         let scope = DirectHermesCoreRequestScope(workspace: hermes, owner: owner, currentOwner: { owner })
         let request: [String: BighelpJSONValue] = ["profile": .string("default"), "text": .string("Hi")]
-        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_000_000))]
-        #expect(try await scope.perform(.voiceSpeak, request)["ok"] == .boolean(true))
-        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
+        let fullClip = (BighelpLinkVoiceAudioChunk.maximumAudioBytes + 2) / 3 * 4
+        for characters in [2_000_000, 2_162_664, 3_900_000, fullClip] {
+            hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "/", count: characters))]
+            #expect(try await scope.perform(.voiceSpeak, request)["ok"] == .boolean(true))
+        }
+        // More than the app plays is still refused, and nothing else may take more than before.
+        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: fullClip + 16_384))]
         await #expect(throws: WorkspaceClientError.capacityExceeded) { try await scope.perform(.voiceSpeak, request) }
+        hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
+        await #expect(throws: WorkspaceClientError.capacityExceeded) {
+            try await scope.perform(.workspaceConfigGet, request)
+        }
     }
 
     @Test func aClipThatFillsTheAppsLimitIsReadWhateverItsSamplesAre() throws {
@@ -471,11 +472,8 @@ struct OpenClawSpeechTests {
              "data_url": .string("data:audio/wav;base64," + Data(repeating: 0xff, count: bytes).base64EncodedString())]
         }
         let full = BighelpLinkVoiceAudioChunk.maximumAudioBytes
-        #expect(try DirectHermesCoreRequestScope.fits(answer(full), .voiceSpeak, openClaw: true))
-        #expect(try !DirectHermesCoreRequestScope.fits(answer(full + 8_192), .voiceSpeak, openClaw: true))
-        // Hermes is measured as it was: 1.2 million characters that are written as two each pass 2 MiB.
-        #expect(try DirectHermesCoreRequestScope.fits(answer(750_000), .voiceSpeak, openClaw: false))
-        #expect(try !DirectHermesCoreRequestScope.fits(answer(900_000), .voiceSpeak, openClaw: false))
+        #expect(try DirectHermesCoreRequestScope.fits(answer(full), .voiceSpeak))
+        #expect(try !DirectHermesCoreRequestScope.fits(answer(full + 8_192), .voiceSpeak))
     }
 
     // MARK: A bot with its own voice

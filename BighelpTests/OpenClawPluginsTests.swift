@@ -165,4 +165,81 @@ struct OpenClawPluginsTests {
             .openClawToolsNote == nil)
         #expect(try plugin([], unavailable: off, openClaw: false).openClawToolsNote == nil)
     }
+    // MARK: The computer's page after a restart
+
+    /// Answers for the page's two reads, one after another; the last goes on. Nil is a read that failed.
+    @MainActor
+    private final class Answers<Value> {
+        var left: [Value?]
+        private(set) var reads = 0
+        init(_ answers: [Value?]) { left = answers }
+        func next() throws -> Value {
+            reads += 1
+            guard let answer = left.count > 1 ? left.removeFirst() : left.first ?? nil else {
+                throw WorkspaceClientError.transportUnavailable
+            }
+            return answer
+        }
+    }
+
+    private static let running = OpenClawAdministration.GatewayFacts(version: "2026.12.22", updateAvailable: nil, canRestart: true)
+
+    /// A restarted Gateway takes connections three to five seconds before the plugin's route answers. The
+    /// route said 503 until then, the page took that for "nothing is wrong", and the note went away for good.
+    @Test func aRestartKeepsTheNoteUntilThePluginAnswersAgain() async throws {
+        let off = try plugin([], unavailable: #","unavailable":{"bighelp-openclaw-tools-v1":"tools_not_allowed"}"#)
+        let on = try plugin(["bighelp-openclaw-tools-v1"])
+        let status = OpenClawGatewayStatus()
+        status.wait = .milliseconds(1)
+        let facts = Answers([Self.running]), context = Answers<DirectHermesNativeContext?>([off])
+        func connect() async { await status.read(facts: { try facts.next() }, plugin: { try context.next() }) }
+        await connect()
+        #expect(status.facts == Self.running && status.toolsNote == off.openClawToolsNote)
+        #expect(facts.reads == 1 && context.reads == 1)
+
+        // Restarted without the change: the first reads fail, and the note never goes.
+        context.left = [nil, nil, nil, off]
+        await connect()
+        #expect(status.toolsNote == off.openClawToolsNote)
+        // Each is asked until it answered, and not again.
+        #expect(facts.reads == 2 && context.reads == 5)
+
+        // Restarted with the change.
+        context.left = [nil, on]
+        await connect()
+        #expect(status.toolsNote == nil && context.reads == 7)
+
+        // Without the plugin there is nothing to say either.
+        context.left = [off]
+        await connect()
+        context.left = [.some(nil)]
+        await connect()
+        #expect(status.toolsNote == nil && context.reads == 9)
+    }
+
+    @Test func aPageThatGetsNoAnswerKeepsWhatItKnewAndStopsAsking() async throws {
+        let off = try plugin([], unavailable: #","unavailable":{"bighelp-openclaw-tools-v1":"tools_not_allowed"}"#)
+        let status = OpenClawGatewayStatus()
+        let usual = status.wait
+        status.wait = .milliseconds(1)
+        let facts = Answers([Self.running]), context = Answers<DirectHermesNativeContext?>([off])
+        await status.read(facts: { try facts.next() }, plugin: { try context.next() })
+        facts.left = [nil]
+        context.left = [nil]
+        await status.read(facts: { try facts.next() }, plugin: { try context.next() })
+        #expect(status.facts == Self.running && status.toolsNote == off.openClawToolsNote)
+        #expect(facts.reads == context.reads)
+        #expect(usual * (context.reads - 2) >= .seconds(10) && usual * (context.reads - 2) <= .seconds(20))
+
+        // The page closed, or the connection went: a read that comes in late changes nothing.
+        let left = Task { @MainActor in
+            await status.read(facts: { try? await Task.sleep(for: .seconds(30)); return .init(version: "late", updateAvailable: nil, canRestart: false) },
+                              plugin: { try context.next() })
+        }
+        let before = context.reads
+        try await Task.sleep(for: .milliseconds(20))
+        left.cancel()
+        await left.value
+        #expect(status.facts == Self.running && context.reads == before)
+    }
 }

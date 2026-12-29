@@ -242,7 +242,7 @@ extension OpenClawGateway {
                 result = ["text": .string(answer.text), "response_previewed": .boolean(true)]
             }
             if state == "error" {
-                result.merge(Self.failure(payload, said: text)) { _, failed in failed }
+                result.merge(Self.failure(account(of: payload, in: session), said: text)) { _, failed in failed }
             } else if state == "aborted" { result["status"] = .string("interrupted") }
             events.append(session.event("message.complete", result))
             session.row = live(session.row)
@@ -260,6 +260,10 @@ extension OpenClawGateway {
             if !session.running { meter(session) }
         }
         return events
+    }
+
+    private static func isCommand(_ text: String) -> Bool {
+        text.drop(while: \.isWhitespace).first.map { "/!".contains($0) } ?? false
     }
 
     func turn(_ session: OpenClawSession, method: String, params: Object) async throws -> JSON {
@@ -304,6 +308,8 @@ extension OpenClawGateway {
         if method == "session.steer" {
             return try await steer(session, text: text, nonce: nonce)
         }
+        // A command (`/status`) is run by the Gateway itself, with or without the chat's folder.
+        do { try await bringBackWorktree(of: session) } catch { guard Self.isCommand(text) else { throw error } }
         var request = target
         request["expectedSessionId"] = .string(session.id)
         request["idempotencyKey"] = .string(nonce)
@@ -340,8 +346,7 @@ extension OpenClawGateway {
         // followup also protects an idle send against a concurrent interrupt.
         request["queueMode"] = .string(method == "session.redirect" ? "interrupt" : "followup")
         // A command is run by the Gateway at once. It is no message waiting for the bot.
-        let command = text.drop(while: \.isWhitespace).first.map { "/!".contains($0) } ?? false
-        let receipt = try await send(request, waitingIn: busy && !side && !command ? session : nil)
+        let receipt = try await send(request, waitingIn: busy && !side && !Self.isCommand(text) ? session : nil)
         // The Gateway answers "/stop" as it answers Stop: with what it stopped, and no run of the command's own.
         if !side, receipt.object?["runId"] == nil, let stopped = receipt.object?["aborted"]?.boolean {
             if method == "prompt.submit" { return .object(["status": .string("queued")]) }
@@ -360,7 +365,7 @@ extension OpenClawGateway {
             session.acceptedRun = run
         }
         // A plan's chat is named after its task, not after the prompt sent for it.
-        if method == "prompt.submit", !command { name(session, after: Self.planTask(text) ?? text) }
+        if method == "prompt.submit", !Self.isCommand(text) { name(session, after: Self.planTask(text) ?? text) }
         if method == "session.redirect" { return .object(["status": .string("redirected"), "text": .string(text)]) }
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }

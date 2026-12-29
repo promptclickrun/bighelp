@@ -24,7 +24,7 @@ extension OpenClawGateway {
                 guard let key = chat["key"]?.string, key.hasPrefix(prefix + "bighelp:"), let id = chat["sessionId"]?.string else {
                     return false
                 }
-                return OpenClawSession(id: id, profile: profile, key: key, row: chat).canonical
+                return sessions[id]?.superseded != true && OpenClawSession(id: id, profile: profile, key: key, row: chat).canonical
             }
             if let key = botChat?["key"]?.string {
                 // A bot that asks has a run that waits, so the three lists are read only now.

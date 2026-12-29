@@ -55,8 +55,7 @@ extension OpenClawGateway {
         let physicalID = links[primary] ?? id
         var trees: [Object] = []
         var takenNames = Set<String>()
-        // Reading worktrees and branches, and making a worktree of a registered project, needs write
-        // access only. Removing one needs an admin pairing.
+        // Reading worktrees and branches needs write access only.
         if methods.contains("worktrees.list"), canWrite {
             let response = try await call("worktrees.list", [:])
             let known = try OpenClawWorkspace.rows(response.object?["worktrees"]).filter { $0["repoRoot"] == .string(primary) }
@@ -69,8 +68,9 @@ extension OpenClawGateway {
 
         var refs: Object = [:]
         if methods.contains("worktrees.branches"), canWrite {
-            // The first read of a repository can answer empty while the Gateway looks ("refreshing").
-            for attempt in 0..<8 {
+            // The first read of a repository can answer empty while the Gateway looks ("refreshing"). It
+            // gives up after two seconds and says so, so these reads go on a little longer than that.
+            for attempt in 0..<12 {
                 if attempt > 0 { try await Task.sleep(for: branchesWait) }
                 let value = try await call("worktrees.branches", ["repoRoot": .string(primary),
                                                                    "includeRepositoryStatus": .boolean(true)])
@@ -83,7 +83,12 @@ extension OpenClawGateway {
         var status = snapshot ?? [:]
         var review = status
         var patches: [String: String] = [:]
-        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"]) && canWrite && primary == root
+        // The Gateway makes a worktree by itself for any pairing with write access. No chat can start in it
+        // there, and only an admin pairing removes it, so only that one is offered it.
+        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"])
+            && scopes.contains("operator.admin") && primary == root
+        // A chat makes its own worktree (`place`), and reads this project first.
+        let startsChats = methods.isSuperset(of: ["sessions.create", "worktrees.list"]) && canWrite && primary == root
         let canPublish = methods.isSuperset(of: ["sessions.github.options", "sessions.github.publish",
                                                    "sessions.github.status", "sessions.describe"])
         let needSession = canPublish || snapshot == nil || branch
@@ -131,7 +136,7 @@ extension OpenClawGateway {
             }
         }
         if !hasReview {
-            guard !branch, canCreate || !trees.isEmpty else {
+            guard !branch, canCreate || startsChats || !trees.isEmpty else {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
             // A Gateway with no session baseline cannot establish clean state.
@@ -260,5 +265,61 @@ extension OpenClawGateway {
             }
         default: throw WorkspaceClientError.invalidRequest
         }
+    }
+}
+
+/// A chat with a worktree of its own. OpenClaw removes one that went a week without use and keeps a copy for
+/// 30 days. A message never brings it back: its run only fails.
+extension OpenClawGateway {
+    private var restoresWorktrees: Bool { methods.contains("worktrees.restore") && scopes.contains("operator.admin") }
+
+    /// Before a message goes: brings the chat's worktree back where this pairing may, and refuses the message
+    /// where it can't be, so that it stays with the person.
+    func bringBackWorktree(of session: OpenClawSession) async throws {
+        guard let tree = session.row["worktree"]?.object?["id"], !session.running,
+              methods.contains("sessions.describe") else { return }
+        // What a row that can't be read would have said, the run itself says (`worktreeGone`).
+        try? await refresh(session)
+        let kept: Bool
+        switch session.row["worktreeState"]?.string {
+        case "removed-snapshot": kept = true
+        // Nothing is left of the bot's changes. A fresh checkout in their place would pass for them.
+        case "removed-fresh", "unavailable": kept = false
+        default: return
+        }
+        func refuse(_ words: String) -> DirectHermesError {
+            .rpcRejected(code: 4030, message: HermesRefusalMessage(words, openClaw: true))
+        }
+        guard kept, restoresWorktrees else { throw refuse(worktreeGone(kept: kept)) }
+        do {
+            let reply = try await call("worktrees.restore", ["id": tree, "sessionKey": .string(session.key)])
+            guard reply.object?["id"] == tree else { throw DirectHermesError.invalidResponse }
+        } catch DirectHermesError.rpcRejected {
+            throw refuse("This chat's worktree was removed and could not be brought back. Check the project's folder and "
+                + "the free space on the computer, or start a new chat")
+        } catch {
+            // Slow, or the connection went. Nothing was sent, whatever became of the worktree.
+            throw refuse("This chat's worktree is not back yet, so nothing was sent. Send it again in a moment")
+        }
+    }
+
+    private func worktreeGone(kept: Bool) -> String {
+        guard kept else {
+            return "This chat's worktree was removed, and its changes can't be brought back. Start a new chat to go on "
+                + "with the project"
+        }
+        return "This chat's worktree was removed. OpenClaw does that after a week without use, and keeps the changes "
+            + "for 30 days. "
+            + (restoresWorktrees ? "Send the message again, and Bighelp brings the worktree back first"
+                : "Someone who manages this computer can open the chat in OpenClaw's Control UI and choose Restore "
+                    + "workspace. A new chat works too")
+    }
+
+    /// A failed run's own account, in Bighelp's words when its worktree was gone: the Gateway's words send
+    /// people to a control that Bighelp doesn't have.
+    func account(of payload: Object, in session: OpenClawSession) -> Object {
+        guard let said = payload["errorMessage"]?.string, said.contains(" worktree was removed. ") else { return payload }
+        let kept = said.contains("Agents can't restore it") && session.row["worktreeState"] != .string("removed-fresh")
+        return payload.merging(["errorMessage": .string(worktreeGone(kept: kept) + ".")]) { _, new in new }
     }
 }

@@ -55,7 +55,10 @@ final class OpenClawSession {
     static func isBotChatKey(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
     }
-    var canonical: Bool {
+    /// The bot has a newer Bot Chat than this one (`inventory`).
+    var superseded = false
+    var canonical: Bool { mayBeCanonical && !superseded }
+    var mayBeCanonical: Bool {
         Self.isBotChatKey(key) && row["archived"] != .boolean(true) &&
             !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
     }
@@ -65,7 +68,13 @@ final class OpenClawSession {
     }
     var title: String {
         if canonical { return "Bot Chat" }
-        return row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string ?? "New chat"
+        let title = row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string ?? "New chat"
+        // The app knows a bot's ongoing chat by this exact title. One that was set aside keeps it on the
+        // Gateway, and shows as a Bot Chat set aside on Hermes does.
+        return title == "Bot Chat" ? SessionRecord.retiredBotChatTitle(at: lastActive) : title
+    }
+    private var lastActive: Date {
+        Date(timeIntervalSince1970: (row["lastActivityAt"]?.number ?? row["updatedAt"]?.number ?? 0) / 1000)
     }
     var summary: Object {
         let updated = row["updatedAt"]?.number ?? 0
@@ -210,8 +219,8 @@ extension OpenClawGateway {
                 title = written
             }
             // A chat's name is its label, which an agent may use once: a chat that starts as another did
-            // gets a number.
-            let used = Set(sessions.values.filter { $0.profile == session.profile }.compactMap { $0.row["label"]?.string })
+            // gets a number. "Bot Chat" is the name of the bot's own chat, whatever this one begins with.
+            let used = Set(sessions.values.filter { $0.profile == session.profile }.compactMap { $0.row["label"]?.string } + ["Bot Chat"])
             var number = 1
             for _ in 0..<4 {
                 while used.contains(number == 1 ? title : "\(title) \(number)") { number += 1 }
@@ -315,6 +324,11 @@ extension OpenClawGateway {
             // The chat began to work after the app last heard of it. Nothing was made.
             request["forkFrom"] = .string("last-completed")
             reply = try await untilStarted("sessions.create", request)
+        } catch DirectHermesError.rpcRejected(_, let message) where message.text?.hasPrefix("Worktree base ref does not resolve") == true {
+            // The Gateway's own words go on with Git's.
+            let base = request["worktreeBaseRef"]?.string ?? ""
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "The branch \(base) is not in this project on the computer. Pick another branch", openClaw: true))
         } catch DirectHermesError.rpcRejected(code: 4030, _) where request["cwd"] != nil {
             // The Gateway takes any folder only from an admin pairing. Nothing was made.
             throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
@@ -387,7 +401,12 @@ extension OpenClawGateway {
             }
             offset = next
         } while true
-        workspace.canonicalSessions[profile] = result.first(where: \.canonical)?.id
+        // A Bot Chat archived and restored by another client says nowhere that it was retired. The one made
+        // last is the bot's: only one may be.
+        let botChats = result.filter(\.mayBeCanonical)
+        let current = botChats.max { ($0.row["createdAt"]?.number ?? 0, $0.key) < ($1.row["createdAt"]?.number ?? 0, $1.key) }
+        for chat in botChats { chat.superseded = chat !== current }
+        workspace.canonicalSessions[profile] = current?.id
         return result
     }
 
@@ -455,6 +474,11 @@ extension OpenClawGateway {
         // Hermes takes a new name only for a Bot Chat that was shown in the list first.
         let renames = title != nil && title != session.title
         guard !renames || !session.canonical || !session.hidden else { throw DirectHermesError.rpcRejected(code: 4030) }
+        // Hermes keeps one chat of a name. The Gateway would take this one, and no chat would show it.
+        guard !renames || title != "Bot Chat" else {
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "Bot Chat is the name of a bot's own chat. Choose another name", openClaw: true))
+        }
         if renames { patch["label"] = title.map(JSON.string) }
         // Archiving or renaming the Bot Chat retires it: the bot's next one is new. Showing it does not.
         let isBotChat = OpenClawSession.isBotChatKey(session.key)

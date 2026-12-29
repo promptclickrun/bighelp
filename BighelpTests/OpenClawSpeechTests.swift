@@ -393,9 +393,9 @@ struct OpenClawSpeechTests {
         #expect(DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: false) == 2_097_152)
         #expect(DirectHermesCoreRequestScope.resultLimit(.workspaceConfigGet, openClaw: true) == 2_097_152)
         let speech = DirectHermesCoreRequestScope.resultLimit(.voiceSpeak, openClaw: true)
-        // 8 MiB of audio as base64, with every character a "/" the encoder writes as two.
+        // 8 MiB of audio as base64, and the few fields around it.
         let fullClip = (BighelpLinkVoiceAudioChunk.maximumAudioBytes + 2) / 3 * 4
-        #expect(speech >= fullClip + fullClip / 64 + 256)
+        #expect(speech >= fullClip + 1_024)
         #expect(speech <= 12 * 1_024 * 1_024)
 
         let owner = WorkspaceOwner(authority: try WorkspaceAuthority.fixture(id: "speech-scope"),
@@ -407,6 +407,21 @@ struct OpenClawSpeechTests {
         #expect(try await scope.perform(.voiceSpeak, request)["ok"] == .boolean(true))
         hermes.clip = ["ok": .boolean(true), "data_url": .string(String(repeating: "A", count: 2_162_664))]
         await #expect(throws: WorkspaceClientError.capacityExceeded) { try await scope.perform(.voiceSpeak, request) }
+    }
+
+    @Test func aClipThatFillsTheAppsLimitIsReadWhateverItsSamplesAre() throws {
+        // Quiet samples just under zero are 0xff bytes, and base64 writes those as "/". A real
+        // local voice's WAV had 6.3% of them; this clip is nothing else.
+        func answer(_ bytes: Int) -> [String: JSON] {
+            ["ok": .boolean(true), "provider": .string("tts-local-cli"), "mime_type": .string("audio/wav"),
+             "data_url": .string("data:audio/wav;base64," + Data(repeating: 0xff, count: bytes).base64EncodedString())]
+        }
+        let full = BighelpLinkVoiceAudioChunk.maximumAudioBytes
+        #expect(try DirectHermesCoreRequestScope.fits(answer(full), .voiceSpeak, openClaw: true))
+        #expect(try !DirectHermesCoreRequestScope.fits(answer(full + 8_192), .voiceSpeak, openClaw: true))
+        // Hermes is measured as it was: 1.2 million characters that are written as two each pass 2 MiB.
+        #expect(try DirectHermesCoreRequestScope.fits(answer(750_000), .voiceSpeak, openClaw: false))
+        #expect(try !DirectHermesCoreRequestScope.fits(answer(900_000), .voiceSpeak, openClaw: false))
     }
 
     // MARK: A bot with its own voice

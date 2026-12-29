@@ -52,7 +52,6 @@ async def serve(root, output):
 
     try:
         while True:
-            await gate.acquire()
             raw = await asyncio.to_thread(sys.stdin.buffer.readline, MAX_LINE + 1)
             if not raw or len(raw) > MAX_LINE or not raw.endswith(b"\n"):
                 break
@@ -60,12 +59,17 @@ async def serve(root, output):
             if data["op"] == "cancel":
                 if task := pending.get(data["id"]):
                     task.cancel()
-                gate.release()
                 continue
             if host is None:
                 if data.get("op") != "init":
                     break
                 host = Host(root, data)
+            if data["op"] == "ping":
+                # Answered here, so it says whether the worker still answers and never waits for a free slot.
+                output.write(encode({"id": data["id"], "result": True}))
+                output.flush()
+                continue
+            await gate.acquire()
             task = asyncio.create_task(respond(data))
             pending[data["id"]] = task
             task.add_done_callback(lambda _, identifier=data["id"]: done(identifier))

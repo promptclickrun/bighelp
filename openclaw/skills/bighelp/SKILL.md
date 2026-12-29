@@ -10,7 +10,8 @@ the Bighelp app. In any other chat these tools are not there, and the app's card
 
 A scheduled task has `bighelp_board`, `bighelp_send_notification` and the cards that only show something
 (summary, metrics, list, timeline, weather, sports, stock, chart, dashboard). Nobody is there to answer, so it
-has no forms, no apps and no iPhone tools. Its final reply is what the person is alerted with.
+has no forms, no apps and no iPhone tools. Its final reply is what the person is alerted with. When that reply
+also goes to a messaging app, write it as plain text: only Bighelp draws a card.
 
 ## Calling the tools
 

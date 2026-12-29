@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { chmod } from "node:fs/promises";
-import { Companion, timing } from "../companion/client.mjs";
+import { Companion, timing, Worker } from "../companion/client.mjs";
 import { brief, chatBrief, unattendedTools } from "../brief.mjs";
 import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
@@ -63,6 +64,9 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
       assert.deepEqual([method, params], ["sessions.describe", { key: sessionKey }]);
       return { ok: true, payload: { session: { key: sessionKey, sessionId, hasActiveRun: plugin.running === true } } };
     },
+    // resolveAgentRunLifecycleTerminalFacts, as OpenClaw 2026.12.22's own answered for every end in these tests.
+    outcome: ({ phase, data }) => ({ reason: phase === "end" ? "completed" : data.timeoutPhase ? "hard_timeout" :
+      data.livenessState === "blocked" ? "blocked" : !data.aborted ? "failed" : data.stopReason === "stop" ? "cancelled" : "aborted" }),
     append: async ({ messages, ...chat }) => {
       assert.deepEqual(chat, { agentId, sessionKey, sessionId, storePath: undefined });
       if (plugin.appendFails) throw new Error("Transcript session changed before batch append");
@@ -79,6 +83,9 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
   };
   plugin.options = { optional: plugin.registrations.every(({ options }) => options.optional),
     names: plugin.registrations.flatMap(({ options }) => options.names) };
+  // A run's last word: OpenClaw says once that every attempt of it is over.
+  plugin.settled = (runId, data) => plugin.agentEvent({ stream: "lifecycle", runId, sessionKey,
+    data: { ...data.phase ? {} : { phase: "end", stopReason: "stop", aborted: false, livenessState: "working" }, ...data, executionSettled: true } });
   plugin.request = async (path, data, extraHeaders = {}, method) => {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data ?? {}));
     const req = Readable.from(data === undefined ? [] : [body]);
@@ -111,6 +118,18 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
     return result.details;
   };
   return plugin;
+}
+
+// No hook waits for what it tells the worker, so a test looks until it has arrived.
+async function eventually(check) {
+  for (let i = 0; ; ++i) {
+    try {
+      return await check();
+    } catch (error) {
+      if (i === 100) throw error;
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+  }
 }
 
 test("only Gateway-authorized operator requests enter the companion", async () => {
@@ -237,7 +256,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   await p.hooks.before_tool_call({ toolName: "read" }, ctx);
   await p.hooks.after_tool_call({ toolName: "read" }, ctx);
   await p.hooks.agent_end({ success: true, messages: [{ role: "assistant", content: "Done." }] }, ctx);
-  assert.equal((await p.post("board/activity", agent)).activity[0].summary, "Done.");
+  p.settled(ctx.runId, { terminalReply: { disposition: "visible", text: "Done." } });
+  await eventually(async () => assert.equal((await p.post("board/activity", agent)).activity[0].summary, "Done."));
   const notifications = "/api/plugins/loopdy/notifications/capabilities?profile=";
   const main = await p.post(notifications + "default");
   assert.equal(main.producerCapabilities.sessionCompletion, true);
@@ -398,6 +418,15 @@ test("a card comes back once, and one the chat's model can't read whole is refus
   await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 32000 });
   assert.match(JSON.parse(await render(textCard(5, 1900))).display_markdown, /^```loopdy-card\n/);
   assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
+  // A scheduled task's own run has a model too, and the simple cards.
+  const { context, jobId } = cronRun();
+  const metrics = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [("Row " + i + " ").padEnd(280, "x"), "y".repeat(490)]));
+  const rows = async () => (await p.factory(context).find(tool => tool.name === "bighelp_render_metrics").execute(randomUUID(),
+    { version: 1, component: "metrics", title: "Rows", metrics })).content[0].text;
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...context, jobId, contextTokenBudget: 40000 });
+  assert.match(JSON.parse(await rows()).error, /16,000 characters/);
+  await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...context, jobId, contextTokenBudget: 200000 });
+  assert.match(JSON.parse(await rows()).display_markdown, /^```loopdy-card\n/);
 });
 
 test("products to compare ride on an app's card for an app that draws them", real, async t => {
@@ -459,8 +488,11 @@ test("the context says whether the Gateway lets the bot have the tools", real, a
   // OpenClaw 2026.12.22 listed a run's tools in agent_end's context: proof the lists allow them after all.
   p.log = [];
   await p.hooks.agent_end({ success: true, messages: [], runId: ctx.runId }, { ...ctx, toolNames: ["read", ...p.options.names] });
-  const after = await p.request("context");
-  assert.ok(after.body.features.includes("bighelp-openclaw-tools-v1"));
+  const after = await eventually(async () => {
+    const answer = await p.request("context");
+    assert.ok(answer.body.features.includes("bighelp-openclaw-tools-v1"));
+    return answer;
+  });
   assert.equal(after.body.unavailable, undefined);
   assert.notEqual(after.headers.etag, p.context);
   assert.deepEqual(p.log, []);
@@ -524,21 +556,26 @@ test("the bot is told what the tools are for, in OpenClaw's own terms", real, as
 });
 
 test("a turn's request is its own message, and a stopped turn is told as stopped", real, async t => {
-  const { python, events } = await tee(t);
+  const { python, arrived } = await tee(t);
   const { plugin: p } = await launch(t, false, false, undefined, python);
   // OpenClaw 2026.12.22 gives before_prompt_build the prompt and the turns before it, and no currentUserMessage.
   const history = [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" }];
   await p.hooks.before_prompt_build({ prompt: "Second question", messages: history }, ctx);
   await p.hooks.after_tool_call({ toolName: "read", toolCallId: "call1" }, ctx);
   await p.hooks.agent_end({ success: true, messages: [...history, { role: "assistant", content: "Second answer" }], runId: ctx.runId }, ctx);
-  const [row] = (await p.post("board/activity", { agentId: "default" })).activity;
-  assert.equal(row.request, "Second question");
-  assert.equal(row.summary, "Second answer");
-  // chat.abort: run_stopped comes first, with no session ID, then the run's own end, read-only and failed.
+  p.settled(ctx.runId, { terminalReply: { disposition: "visible", text: "Second answer" } });
+  await eventually(async () => {
+    const [row] = (await p.post("board/activity", { agentId: "default" })).activity;
+    assert.deepEqual([row.request, row.summary], ["Second question", "Second answer"]);
+  });
+  // chat.abort: run_stopped comes first, with no session ID, then the run's own end, read-only and
+  // failed. The lifecycle says "end" at once and settles later.
   const stopped = { ...ctx, runId: randomUUID() };
   await p.hooks.before_prompt_build({ prompt: "A long job", messages: history }, stopped);
   p.hooks.run_stopped({ source: "client", sessions: [{ agentId, sessionKey }], runIds: [stopped.runId] }, { agentId, sessionKey });
+  p.agentEvent({ stream: "lifecycle", runId: stopped.runId, sessionKey, data: { phase: "end", status: "cancelled", aborted: true, stopReason: "rpc" } });
   await p.hooks.agent_end({ success: false, messages: history, runId: stopped.runId }, { ...stopped, readOnly: true });
+  p.settled(stopped.runId, { phase: "error", error: "agent run aborted | OPENCLAW_DIRECT_ABORT", aborted: true, stopReason: "stop" });
   // A request the provider refused: OpenClaw 2026.12.22 named the error in the run's lifecycle
   // ("finishing"), then called agent_end as a success with no reply.
   const failed = { ...ctx, runId: randomUUID() };
@@ -546,10 +583,64 @@ test("a turn's request is its own message, and a stopped turn is told as stopped
   await p.hooks.before_prompt_build({ prompt: "Another job", messages: history }, failed);
   p.agentEvent({ stream: "lifecycle", runId: failed.runId, sessionKey, data: { phase: "finishing", error: refusal, aborted: false, livenessState: "blocked" } });
   await p.hooks.agent_end({ success: true, messages: history, runId: failed.runId }, failed);
-  await p.request("context");
-  assert.deepEqual((await events()).filter(message => message.runId !== ctx.runId).map(({ name, runId, text }) => [name, runId, text]), [
+  p.settled(failed.runId, { phase: "error", livenessState: "blocked", error: refusal, errorNotice: refusal });
+  const told = (await arrived(7)).filter(message => message.runId !== ctx.runId);
+  assert.deepEqual(told.map(({ name, runId, text }) => [name, runId, text]), [
     ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
     ["start", failed.runId, "Another job"], ["error", failed.runId, refusal],
+  ]);
+});
+
+test("a turn that is tried again, or cut by a newer message, is told once, as it ended", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  // One attempt, as OpenClaw 2026.12.22 ran it: the prompt is built, the provider refuses, and
+  // agent_end calls it a success whose last message is an empty one of the assistant's.
+  const attempt = async (run, refusal, reply = "") => {
+    assert.match((await p.hooks.before_prompt_build({ prompt: "Plan the week", messages: [] }, run)).prependContext, /Bighelp/);
+    p.agentEvent({ stream: "lifecycle", runId: run.runId, sessionKey, data: refusal ?
+      { phase: "finishing", error: refusal, aborted: false, livenessState: "blocked" } :
+      { phase: "finishing", stopReason: "stop", aborted: false, livenessState: "working" } });
+    await p.hooks.agent_end({ success: true, runId: run.runId, messages: [{ role: "user", content: "Plan the week" },
+      { role: "assistant", content: reply ? [{ type: "text", text: reply }] : [] }] }, run);
+  };
+  const trouble = "The AI service is having trouble. Please try again in a moment.";
+  const again = { ...ctx, runId: randomUUID() };
+  await attempt(again, trouble);
+  await attempt(again, trouble);
+  await attempt(again, undefined, "Here is your week.");
+  p.settled(again.runId, { terminalReply: { disposition: "visible", text: "Here is your week." } });
+  // Every model refused. The alert has OpenClaw's notice for the person, never its list of providers.
+  const lost = { ...ctx, runId: randomUUID() };
+  await attempt(lost, trouble);
+  await attempt(lost, "Couldn't sign in to the AI service.");
+  p.settled(lost.runId, { phase: "error", livenessState: "blocked", errorNotice: trouble,
+    error: "All models failed (2): one/a: 500 (server_error) | two/b: 401 (auth)." });
+  // Send with the redirect choice (queueMode interrupt): no run_stopped, a read-only agent_end, then this.
+  const cut = { ...ctx, runId: randomUUID() };
+  await p.hooks.before_prompt_build({ prompt: "Count to a million", messages: [] }, cut);
+  await p.hooks.agent_end({ success: false, messages: [], runId: cut.runId }, { ...cut, readOnly: true });
+  p.settled(cut.runId, { phase: "error", error: "agent run aborted", aborted: true, stopReason: "aborted" });
+  // A turn that ran out of time failed. Nobody stopped it.
+  const late = { ...ctx, runId: randomUUID() };
+  const limit = "Request timed out before a response was generated: the run reached its 6s limit.";
+  await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, late);
+  await p.hooks.agent_end({ success: false, messages: [{ role: "assistant", content: [] }], runId: late.runId }, late);
+  p.settled(late.runId, { phase: "error", error: limit, timeoutPhase: "provider", providerStarted: true, aborted: false, livenessState: "paused" });
+  // The Gateway restarted in the middle of a turn and goes on by itself. Only the prompt's hook is told so.
+  const resumed = { ...ctx, runId: randomUUID() };
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "Note: The previous agent run was interrupted.", messages: [] },
+    { ...resumed, trigger: "event", inputProvenance: { kind: "internal_system", sourceTool: "restart", runId: randomUUID() } }), undefined);
+  await p.hooks.agent_end({ success: true, messages: [{ role: "assistant", content: "I'm back." }], runId: resumed.runId }, { ...resumed, trigger: "event" });
+  p.settled(resumed.runId, { terminalReply: { disposition: "visible", text: "I'm back." } });
+  await worker.arrived(9);
+  await p.request("context");
+  assert.deepEqual((await worker.events()).map(({ name, runId, text }) => [name, runId, text]), [
+    ["start", again.runId, "Plan the week"], ["end", again.runId, "Here is your week."],
+    ["start", lost.runId, "Plan the week"], ["error", lost.runId, trouble],
+    ["start", cut.runId, "Count to a million"], ["cancel", cut.runId, undefined],
+    ["start", late.runId, "Hello"], ["error", late.runId, limit],
+    ["end", resumed.runId, "I'm back."],
   ]);
 });
 
@@ -575,11 +666,24 @@ test("a scheduled task can post to the Feed, alert the phone and draw a card, an
   // No phone has alerts on in this test: the tool ran and says so.
   assert.deepEqual(await p.tool("bighelp_send_notification", { title: "News", message: "The evening news is in your Feed." }, context),
     { sent: 0, reason: "No phone has notifications on for this agent." });
+  // The result can go to a messaging channel too. The Gateway then names that channel in the run's
+  // context: it's where the result goes, and the scheduler is still the one who asked.
+  const announced = { ...context, messageChannel: "telegram", deliveryContext: { channel: "telegram", to: "777001" } };
+  assert.deepEqual(p.factory(announced).map(tool => tool.name).sort(), [...unattendedTools].sort());
+  assert.equal((await p.tool("bighelp_board", { action: "post", title: "Late news", body: "One more." }, announced)).error, undefined);
+  // Someone who isn't the owner can have a task as well. OpenClaw 2026.12.22 said so for a task made
+  // from Telegram by a person who is no longer in commands.ownerAllowFrom.
+  assert.equal(p.factory({ ...announced, senderIsOwner: false }), null);
+  // The same person, or the owner, writing to the bot in Telegram.
+  for (const senderIsOwner of [false, true]) {
+    assert.equal(p.factory({ ...ctx, sessionKey: "agent:main:main", messageChannel: "telegram", requesterSenderId: "777001", senderIsOwner,
+      conversationReadOrigin: "delegated", inputProvenance: { kind: "external_user" } }), null);
+  }
   // Only the Gateway's own scheduler makes such a run. A session key proves nothing by itself.
   const from = context.inputProvenance;
   for (const patch of [{ inputProvenance: undefined }, { inputProvenance: { ...from, kind: "external_user" } },
       { inputProvenance: { ...from, sourceTool: "sessions_send" } }, { inputProvenance: { ...from, jobId: randomUUID() } },
-      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { messageChannel: "telegram" },
+      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { senderIsOwner: false },
       { requesterProfile: { id: "gateway-owner" } }, { agentId: "unknown" },
       { sessionKey: "agent:main:cron:" + jobId + ":run:" + run + ":extra" }]) {
     assert.equal(p.factory({ ...context, ...patch }), null, JSON.stringify(patch));
@@ -602,6 +706,11 @@ test("a scheduled task's result is told once, when the Gateway says the run ende
     runId: "cron-request." + randomUUID(), model: "fake-model", provider: "fake", summary: "The evening news is in your Feed." };
   p.hooks.cron_changed({ action: "started", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now() }, {});
   p.hooks.cron_changed(finished, {});
+  // A task made without an agent runs on the default one. Neither the event nor its job names it.
+  const { agentId: _, ...unowned } = job;
+  const bare = randomUUID();
+  p.hooks.cron_changed({ ...finished, agentId: undefined, job: unowned, sessionId: bare,
+    sessionKey: "agent:main:cron:" + jobId + ":run:" + bare }, {});
   const failed = randomUUID();
   p.hooks.cron_changed({ ...finished, status: "error", completionStatus: "failed", summary: undefined, sessionId: failed,
     sessionKey: "agent:main:cron:" + jobId + ":run:" + failed, error: "The model could not be reached." }, {});
@@ -610,13 +719,15 @@ test("a scheduled task's result is told once, when the Gateway says the run ende
   p.hooks.cron_changed({ ...finished, status: "skipped", summary: undefined }, {});
   p.hooks.cron_changed({ ...finished, agentId: "unknown", job: { ...job, agentId: "unknown" } }, {});
   p.hooks.cron_changed({ ...finished, sessionKey: "agent:main:main" }, {});
-  const told = (await worker.arrived(2)).map(({ id, op, ...event }) => event);
+  p.hooks.cron_changed({ ...finished, agentId: undefined, job: unowned, sessionKey: key + ":extra" }, {});
+  const told = (await worker.arrived(3)).map(({ id, op, ...event }) => event);
   await p.request("context");
   assert.deepEqual(told, [
     { profile: "default", sessionId: run, source: "cron", name: "scheduled", runId: run, jobId, failed: false, text: "The evening news is in your Feed." },
+    { profile: "default", sessionId: bare, source: "cron", name: "scheduled", runId: bare, jobId, failed: false, text: "The evening news is in your Feed." },
     { profile: "default", sessionId: failed, source: "cron", name: "scheduled", runId: failed, jobId, failed: true, text: "The model could not be reached." },
   ]);
-  assert.equal((await worker.events()).length, 2);
+  assert.equal((await worker.events()).length, 3);
 });
 
 // Stands between the plugin and its real worker, and keeps what the plugin sends.
@@ -655,11 +766,17 @@ test("an approval wait, a question, a helper and the model are told as they happ
   p.approvalDecision({ stream: "approval_audit", runId, sessionKey, sessionId, ts: Date.now(), data: { kind: "exec", toolCallId: "call_fake_5",
     toolName: "exec", phase: "resolved", approvalId, decision: "allow-once", resolvedAtMs: Date.now() } });
   life({ phase: "approval-resolved", approvalId, toolCallId: "call_fake_5" });
+  // A quick yes: on a busy Gateway the decision came before the wait was told, by 5 ms to 1.3 s here.
+  const quick = randomUUID();
+  p.approvalDecision({ stream: "approval_audit", runId, sessionKey, sessionId, ts: Date.now(), data: { kind: "exec", toolCallId: "call_fake_7",
+    toolName: "exec", phase: "resolved", approvalId: quick, decision: "deny", resolvedAtMs: Date.now() } });
+  life({ phase: "waiting-approval", approvalId: quick, toolCallId: "call_fake_7", command: "make", host: "gateway" });
+  life({ phase: "approval-resolved", approvalId: quick, toolCallId: "call_fake_7" });
   // A wait that ends with no answer: the Gateway says only that it ended.
   const expired = randomUUID();
   life({ phase: "waiting-approval", approvalId: expired, toolCallId: "call_fake_6", command: "rm -r build", host: "gateway" });
   life({ phase: "approval-resolved", approvalId: expired, toolCallId: "call_fake_6" });
-  await worker.arrived(7);
+  await worker.arrived(9);
   const question = { toolName: "ask_user", toolCallId: "call_fake_8", runId, params: { questions: [{ id: "color", header: "Color",
     question: "Which color should the report use?", options: [{ label: "Red" }, { label: "Blue" }] }] } };
   await p.hooks.before_tool_call(question, run);
@@ -672,12 +789,13 @@ test("an approval wait, a question, a helper and the model are told as they happ
     params: { task: "Count the files in the folder and say how many there are." } }, run);
   p.hooks.subagent_spawned({ runId: childRun, childSessionKey: child, agentId, requester, threadRequested: false, mode: "run",
     resolvedModel: "fake/fake-model", resolvedProvider: "fake" }, childCtx);
-  await worker.arrived(11);
+  await worker.arrived(13);
   const reply = { role: "assistant", content: [{ type: "text", text: "The helper is counting." }], model: "fake-model",
     usage: { input: 4200, output: 6, contextUsage: { state: "available", promptTokens: 4200, totalTokens: 4206 }, totalTokens: 4206 } };
   // The run's end names its model and not the context window.
   await p.hooks.agent_end({ success: true, runId, messages: [{ role: "user", content: "Tidy the folder" }, reply] },
     { ...run, modelProviderId: "fake", modelId: "fake-model", trigger: "user" });
+  p.settled(runId, { terminalReply: { disposition: "visible", text: "The helper is counting." } });
   // The helper ends after its parent's turn. OpenClaw says so twice; the worker is told once.
   p.hooks.subagent_progress({ phase: "ended", runId: childRun, childSessionKey: child, outcome: "ok", requester }, childCtx);
   p.hooks.subagent_ended({ targetSessionKey: child, targetKind: "subagent", reason: "subagent-complete", sendFarewell: true,
@@ -685,7 +803,7 @@ test("an approval wait, a question, a helper and the model are told as they happ
   // A helper of a chat this plugin doesn't follow is nobody's here.
   p.hooks.subagent_spawned({ runId: randomUUID(), childSessionKey: "agent:main:subagent:" + randomUUID(), agentId, label: "elsewhere",
     requester: { channel: "webchat", to: "agent:main:main" }, threadRequested: false, mode: "run" }, { requesterSessionKey: "agent:main:main" });
-  const told = (await worker.arrived(14)).map(({ id, op, profile, sessionId: chat, ...event }) => {
+  const told = (await worker.arrived(16)).map(({ id, op, profile, sessionId: chat, ...event }) => {
     assert.deepEqual([profile, chat, event.runId], ["default", sessionId, runId]);
     delete event.runId;
     return event;
@@ -696,6 +814,8 @@ test("an approval wait, a question, a helper and the model are told as they happ
     { name: "tool_start", tool: "exec", toolCallId: "call_fake_5" },
     { name: "approval_request", toolCallId: "call_fake_5", command: "touch observed-approval.txt" },
     { name: "approval_response", toolCallId: "call_fake_5", command: "touch observed-approval.txt", decision: "allow-once" },
+    { name: "approval_request", toolCallId: "call_fake_7", command: "make" },
+    { name: "approval_response", toolCallId: "call_fake_7", command: "make", decision: "deny" },
     { name: "approval_request", toolCallId: "call_fake_6", command: "rm -r build" },
     { name: "approval_response", toolCallId: "call_fake_6", command: "rm -r build" },
     { name: "tool_start", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
@@ -769,6 +889,87 @@ test("a worker that stopped answering is replaced", real, async t => {
   await gone(pid);
   assert.equal((await p.request("context")).statusCode, 200);
   assert.match(p.log[0], /^Bighelp companion worker stopped answering\./);
+});
+
+// The workers of one test Gateway that still run, and how many agents' senders each may use: the
+// companion takes a lock for each when it starts, and tries only once.
+async function workers(plugin) {
+  let pids = [];
+  try { pids = execFileSync("pgrep", ["-f", "bridge.py .*" + plugin.stateDir]).toString().trim().split("\n"); } catch {}
+  return Promise.all(pids.map(async pid => {
+    const open = await readdir("/proc/" + pid + "/fd").catch(() => []);
+    const files = await Promise.all(open.map(fd => readlink("/proc/" + pid + "/fd/" + fd).catch(() => "")));
+    return files.filter(file => file.endsWith("worker.lock")).length;
+  }));
+}
+
+test("a plugin stopped while its worker starts leaves none behind, and the next one can send for every agent", {
+  skip: real.skip || (!existsSync("/proc/self/fd") && "reads /proc") }, async t => {
+  const { plugin: p } = await launch(t, false);
+  assert.deepEqual(await workers(p), [2]);
+  const config = { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins };
+  await p.service.stop();
+  // Two edits of openclaw.json within a second: OpenClaw reloads the plugin for each.
+  const health = [];
+  for (const wait of [0, 60, 250]) {
+    p.service.start({ stateDir: p.stateDir, config, serviceHealth: { reportFailure: error => health.push(error.message) } });
+    await new Promise(resolve => setTimeout(resolve, wait));
+    await p.service.stop();
+    assert.deepEqual(await workers(p), [], wait + " ms");
+  }
+  p.service.start({ stateDir: p.stateDir, config });
+  assert.equal((await p.request("context")).statusCode, 200);
+  assert.deepEqual(await workers(p), [2]);
+  // A stop is no failure to report.
+  assert.deepEqual(health, []);
+});
+
+test("a worker that hangs as it starts never holds up a chat or a tool", real, async t => {
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  // The interpreter works once. From then on it starts and says nothing, as on a stuck disk.
+  const python = join(folder, "python");
+  await writeFile(python, `#!/bin/sh\nif [ -e "${folder}/hangs" ]; then exec sleep 60; fi\nexec "${process.env.PYTHON ?? "python3"}" "$@"\n`);
+  await chmod(python, 0o700);
+  const { plugin: p } = await launch(t, false, false, undefined, python);
+  p.log = [];
+  await writeFile(join(folder, "hangs"), "");
+  const pid = workerPid(p);
+  process.kill(pid, "SIGKILL");
+  await gone(pid);
+  const took = async work => { const since = performance.now(); await work(); return performance.now() - since; };
+  const run = { ...ctx, runId: randomUUID() };
+  // OpenClaw gives this hook 15 seconds, then blocks the tool, whichever tool it is.
+  assert.ok(await took(() => p.hooks.before_tool_call({ toolName: "exec", toolCallId: "call1", params: {} }, run)) < 1000);
+  assert.ok(await took(() => p.hooks.after_tool_call({ toolName: "exec", toolCallId: "call1" }, run)) < 1000);
+  // Only the prompt waits, a little: the worker adds who is talking.
+  assert.ok(await took(() => p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, run)) < 5000);
+  assert.ok(await took(() => p.hooks.agent_end({ success: true, messages: [] }, run)) < 1000);
+});
+
+test("a worker busy with a full queue is asked if it answers, never taken for a hung one", async t => {
+  const saved = { ...timing };
+  Object.assign(timing, { quietMs: 100, pingMs: 1000 });
+  t.after(() => Object.assign(timing, saved));
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  // Stands in for the Python worker: a ping is answered at once, anything else after a second.
+  const python = join(folder, "python");
+  await writeFile(python, `#!${process.execPath}
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, op } = JSON.parse(line);
+      setTimeout(() => process.stdout.write(JSON.stringify({ id, result: op }) + "\\n"), op === "http" ? 1000 : 0);
+    });`);
+  await chmod(python, 0o700);
+  const log = [];
+  const worker = new Worker({ python, companionPath: folder }, folder, { op: "init" }, () => {}, line => log.push(line));
+  t.after(() => worker.close());
+  await worker.ready();
+  const calls = Array.from({ length: 64 }, () => worker.call({ op: "http" }));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await assert.rejects(worker.call({ op: "http" }));
+  assert.deepEqual(new Set(await Promise.all(calls)), new Set(["http"]));
+  assert.deepEqual(log, []);
 });
 
 test("a worker that can't start says which error, without the path", async t => {
@@ -866,6 +1067,9 @@ test("a call's spoken lines are written into its chat once, and never while a tu
   p.running = true;
   const busy = await send(lines);
   assert.deepEqual([busy.statusCode, busy.body.error.code, p.transcript.length], [409, "voice_chat_busy", 0]);
+  // The app's connection dropped and it sent the same lines again. Neither may be told the chat has them.
+  const both = await Promise.all([send(lines), send(lines)]);
+  assert.deepEqual(both.map(({ statusCode, body }) => [statusCode, body.error?.code ?? body]), [[409, "voice_chat_busy"], [409, "voice_chat_busy"]]);
   p.running = false;
   // A write the Gateway refused gives the lines back to the next send.
   p.appendFails = true;

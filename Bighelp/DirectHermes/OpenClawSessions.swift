@@ -17,6 +17,8 @@ final class OpenClawSession {
     var partial: [String: String] = [:]
     /// A helper's tool calls that were shown, by call ID.
     var tools = Set<String>()
+    /// The transcript entry behind each row the app was given, for reactions.
+    var entries: [Int: (id: String, role: String)] = [:]
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []

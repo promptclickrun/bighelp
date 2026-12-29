@@ -246,6 +246,7 @@ extension OpenClawGateway {
                 }
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
+                if let entry = meta["id"]?.string { session.entries[seq] = (entry, role) }
                 row["tool_call_id"] = message["toolCallId"]
                 row["tool_name"] = message["toolName"]
                 let calls = (message["content"]?.array ?? []).compactMap { part -> JSON? in
@@ -266,6 +267,6 @@ extension OpenClawGateway {
             guard cursors.count < 500, cursors.insert(cursor).inserted else { throw DirectHermesError.invalidResponse }
             request["cursor"] = .string(cursor)
         } while true
-        return pages.reversed().flatMap { $0 }
+        return await withReactions(pages.reversed().flatMap { $0 }, of: session)
     }
 }

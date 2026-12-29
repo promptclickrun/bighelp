@@ -395,4 +395,134 @@ struct OpenClawComputerOperationsTests {
         guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
         #expect(message.sentence == "OpenClaw said: Saving a file needs this computer added with Manage this Gateway on")
     }
+
+    // MARK: Reactions
+
+    static let reactionChat = #"""
+    {"key":"agent:helper:bighelp:62260875-5a78-4488-bf3e-560db49ae903","sessionModelRevision":"aiCQjOY5uFtMPv8DoHaTYUUGauMibndEiV4tgQgH9V8","visibility":"shared","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"createdAt":1798514724949,"kind":"direct","classification":"direct","agentId":"helper","isMain":false,"isDock":false,"isBackground":false,"displayName":"reaction chat","hasMessages":true,"chatType":"direct","updatedAt":1798514727978,"archived":false,"pinned":false,"sidebarRoot":false,"unread":true,"lastInteractionAt":1798514726956,"lastActivityAt":1798514727229,"sessionId":"f7767427-4907-4934-b99a-e7827677af3c","lifecycleRevision":"7dae8723-d9ee-4c23-bcd2-c9f04073acc4","systemSent":false,"abortedLastRun":false,"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":null,"runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"snapshotAt":1798515681929,"suppressErrorNotice":false,"totalTokensFresh":false,"placement":{"state":"local","generation":0,"createdAtMs":1798514725181,"updatedAtMs":1798514727278,"stateChangedAtMs":1798514725181},"activitySummary":{"state":"unavailable","canEnsure":true},"hasBoard":false,"titlePending":false,"childOwnerSessionKeys":[],"hasActiveRun":false,"activeRunIds":[],"hiddenFromInvolvingMe":false,"sharingRole":"owner","sendDisabledReason":null,"workspaceReadDisabledReason":null}
+    """#
+    static let reactionChatKey = "agent:helper:bighelp:62260875-5a78-4488-bf3e-560db49ae903"
+    static let reactionChatID = "f7767427-4907-4934-b99a-e7827677af3c"
+    /// `chat.history` messages: two questions and their answers.
+    static let reactionMessages = ##"""
+    [{"role":"user","content":"Reply with exactly FIRST_OK.","timestamp":1798514724986,"idempotencyKey":"3662def2-e925-47f5-9870-dc6297a40ca5:user","provenance":{"kind":"external_user"},"__openclaw":{"senderId":"gateway-owner","senderIdentity":{"type":"profile","id":"gateway-owner"},"transport":{"clients":[{"id":"gateway-client","mode":"ui","displayName":"Bighelp"}]},"chatRequestIdentity":"22a1b18d8e03263a4ec4355315b7ed077ff83fefd1680ee71510904a75c83b8e","modelSelection":{"provider":"fake","model":"fake-model"},"id":"8a92b794-bea6-4ddd-9398-2d1dd9c3d943","idempotencyKey":"3662def2-e925-47f5-9870-dc6297a40ca5:user","recordTimestampMs":1798514725015,"transcriptPosition":{"source":"NCkNd8pD0ZdYtGOhVWAUJHmTcWiSgggrSxzVYLVlGKA","rawSeq":1},"seq":1,"senderProfileAvatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},{"role":"assistant","content":[{"type":"text","text":"FIRST_OK"}],"api":"openai-completions","provider":"fake","model":"fake-model","usage":{"input":10,"output":1,"totalTokens":11,"cacheRead":0,"cacheWrite":0,"usageReport":{"state":"available"},"cacheTelemetry":{"state":"unavailable"},"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"contextUsage":{"state":"available","promptTokens":10,"totalTokens":11}},"stopReason":"stop","timestamp":1798514725469,"responseId":"chatcmpl-fake-4","__openclaw":{"runId":"3662def2-e925-47f5-9870-dc6297a40ca5","id":"8d9d26d7-494c-48e7-a4ec-46687149106e","recordTimestampMs":1798514725565,"transcriptPosition":{"source":"NCkNd8pD0ZdYtGOhVWAUJHmTcWiSgggrSxzVYLVlGKA","rawSeq":7},"seq":2}},{"role":"user","content":"Reply with exactly SECOND_OK.","timestamp":1798514725636,"idempotencyKey":"7ff081b3-c999-408e-8461-07b3a34d4da8:user","provenance":{"kind":"external_user"},"__openclaw":{"senderId":"gateway-owner","senderIdentity":{"type":"profile","id":"gateway-owner"},"transport":{"clients":[{"id":"gateway-client","mode":"ui","displayName":"Bighelp"}]},"chatRequestIdentity":"83235cb9aad6b70114937d44a50297a916eee1a458ce99b0a6524bbf6734343d","modelSelection":{"provider":"fake","model":"fake-model","previous":{"provider":"fake","model":"fake-model"}},"id":"d54b0571-8e7c-4e2d-86b1-3d1e7e25d07e","idempotencyKey":"7ff081b3-c999-408e-8461-07b3a34d4da8:user","recordTimestampMs":1798514725848,"transcriptPosition":{"source":"NCkNd8pD0ZdYtGOhVWAUJHmTcWiSgggrSxzVYLVlGKA","rawSeq":9},"seq":3,"senderProfileAvatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},{"role":"assistant","content":[{"type":"text","text":"SECOND_OK"}],"api":"openai-completions","provider":"fake","model":"fake-model","usage":{"input":10,"output":1,"totalTokens":11,"cacheRead":0,"cacheWrite":0,"usageReport":{"state":"available"},"cacheTelemetry":{"state":"unavailable"},"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"contextUsage":{"state":"available","promptTokens":10,"totalTokens":11}},"stopReason":"stop","timestamp":1798514726023,"responseId":"chatcmpl-fake-5","__openclaw":{"runId":"7ff081b3-c999-408e-8461-07b3a34d4da8","id":"7f917203-ee0c-42cc-ba62-84bf88a37955","recordTimestampMs":1798514726048,"transcriptPosition":{"source":"NCkNd8pD0ZdYtGOhVWAUJHmTcWiSgggrSxzVYLVlGKA","rawSeq":11},"seq":4}}]
+    """##
+    static let secondAnswer = "7f917203-ee0c-42cc-ba62-84bf88a37955"
+    static let unknownMessage = #"{"code":"INVALID_REQUEST","message":"unknown message"}"#
+    static let notAnEmoji = #"{"code":"INVALID_REQUEST","message":"one emoji grapheme is required"}"#
+    /// What every device heard when a thumbs up was set on the second answer.
+    static let reactionFrame = #"{"type":"event","event":"session.reaction","payload":{"sessionKey":"agent:helper:bighelp:62260875-5a78-4488-bf3e-560db49ae903","agentId":"helper","sessionId":"f7767427-4907-4934-b99a-e7827677af3c","messageId":"7f917203-ee0c-42cc-ba62-84bf88a37955","emoji":"👍","action":"added","actor":{"type":"human","id":"gateway-owner"},"reactions":[{"emoji":"👍","count":1,"identities":[{"id":"gateway-owner"}]}]}}"#
+
+    /// A Gateway that keeps reactions as the real one did: each emoji once per message for the one
+    /// identity every paired device has, answered with the whole list for that message.
+    private func reactions(methods: [String] = ["session.reactions.set", "session.reactions.list"])
+        throws -> (OpenClawScriptedGateway, OpenClawSession, DirectHermesSessionActions) {
+        let scripted = try OpenClawScriptedGateway(methods: methods)
+        let chat = try scripted.gateway.remember(try #require(try OpenClawScriptedGateway.json(Self.reactionChat).object),
+                                                 profile: "helper")
+        chat.attached = true
+        var kept: [String: [String]] = [:]
+        func summary(_ message: String) -> JSON {
+            .array((kept[message] ?? []).map { .object(["emoji": .string($0), "count": .integer(1),
+                "identities": .array([.object(["id": .string("gateway-owner")])])]) })
+        }
+        scripted.answer = { [unowned scripted] method, params in
+            switch method {
+            case "chat.history":
+                return .object(["sessionKey": .string(Self.reactionChatKey), "sessionId": .string(Self.reactionChatID),
+                                "messages": try OpenClawScriptedGateway.json(Self.reactionMessages), "hasMore": .boolean(false),
+                                "totalMessages": .integer(4)])
+            case "session.reactions.list":
+                #expect(params == ["sessionKey": .string(Self.reactionChatKey)])
+                return .object(["sessionId": .string(Self.reactionChatID),
+                                "reactions": .object(Dictionary(uniqueKeysWithValues: kept.keys.map { ($0, summary($0)) }))])
+            case "session.reactions.set":
+                guard let message = params["messageId"]?.string, message == Self.secondAnswer,
+                      params["sessionKey"] == .string(Self.reactionChatKey) else { throw try scripted.refusal(Self.unknownMessage) }
+                guard let emoji = params["emoji"]?.string, emoji.count == 1, emoji.unicodeScalars.first?.properties.isEmoji == true
+                else { throw try scripted.refusal(Self.notAnEmoji) }
+                var list = kept[message] ?? []
+                let had = list.contains(emoji)
+                if params["remove"] == .boolean(true) { list.removeAll { $0 == emoji } } else if !had { list.append(emoji) }
+                kept[message] = list.isEmpty ? nil : list
+                let unchanged = had != (params["remove"] == .boolean(true))
+                return .object(["messageId": .string(message), "reactions": summary(message), "mirror": .object([
+                    "status": .string("skipped"),
+                    "reason": .string(unchanged ? "reaction already in that state"
+                                      : "assistant reply has no persisted delivered channel message id")])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let host = try OpenClawAdaptedHost(scripted)
+        let actions = DirectHermesSessionActions(profile: "helper", authority: {
+            .init(rpc: host, runtimeSessionID: Self.reactionChatID, storedSessionID: Self.reactionChatID,
+                  isRunning: false, canMutate: true, isCurrent: { true })
+        })
+        return (scripted, chat, actions)
+    }
+
+    private func sets(_ scripted: OpenClawScriptedGateway) -> [String] {
+        scripted.calls.filter { $0.method == "session.reactions.set" }.map {
+            ($0.params["remove"] == .boolean(true) ? "-" : "+") + ($0.params["emoji"]?.string ?? "")
+        }
+    }
+
+    @Test func aReactionIsSavedOnTheMessageAndANewOneTakesItsPlace() async throws {
+        let (scripted, _, actions) = try reactions()
+        let first = try await actions.setReaction(target: .row(4), emoji: "👍", author: .user)
+        #expect(first.rowID == 4 && first.reactions.map(\.emoji) == ["👍"] && first.reactions.map(\.author) == ["user"])
+        // Hermes keeps one tapback per person on a message; the Gateway keeps each emoji.
+        let second = try await actions.setReaction(target: .row(4), emoji: "❤️", author: .user)
+        #expect(second.reactions.map(\.emoji) == ["❤️"])
+        let cleared = try await actions.setReaction(target: .row(4), emoji: nil, author: .user)
+        #expect(cleared.rowID == 4 && cleared.reactions.isEmpty)
+        #expect(sets(scripted) == ["+👍", "+❤️", "-👍", "-❤️"])
+        #expect(scripted.calls.filter { $0.method == "session.reactions.set" }.allSatisfy {
+            $0.params["messageId"] == .string(Self.secondAnswer) && $0.params["sessionKey"] == .string(Self.reactionChatKey)
+        })
+    }
+
+    @Test func theNewestAnswerTakesAReactionBeforeTheChatIsReadAgain() async throws {
+        let (_, _, actions) = try reactions()
+        let result = try await actions.setReaction(target: .newest(role: .assistant), emoji: "👍", author: .user)
+        #expect(result.rowID == 4 && result.reactions.map(\.emoji) == ["👍"])
+        // The newest question has another entry, which this Gateway script does not know.
+        await #expect(throws: DirectHermesError.self) {
+            try await actions.setReaction(target: .newest(role: .user), emoji: "👍", author: .user)
+        }
+        await #expect(throws: DirectHermesError.self) { try await actions.setReaction(target: .row(40), emoji: "👍", author: .user) }
+    }
+
+    @Test func aChatReadAgainShowsItsSavedReactions() async throws {
+        let (scripted, _, actions) = try reactions()
+        _ = try await actions.setReaction(target: .row(4), emoji: "👍", author: .user)
+        let reread = try await scripted.gateway.rpc("session.history", ["session_id": .string(Self.reactionChatID)])
+        let rows = try #require(reread.object?["messages"]?.array).map { try DirectHermesHistoryRow($0, sessionID: Self.reactionChatID) }
+        #expect(rows.map(\.id) == [1, 2, 3, 4])
+        #expect(rows.map { $0.savedReactions.map(\.emoji) } == [[], [], [], ["👍"]])
+        #expect(rows[3].savedReactions.first?.author == .user)
+    }
+
+    @Test func aReactionSetOnAnotherDeviceReachesTheOpenChat() async throws {
+        let (scripted, chat, _) = try reactions()
+        // Nothing is said for a message the app has not read: a reread shows it.
+        #expect(try scripted.events(Self.reactionFrame).isEmpty)
+        _ = try await scripted.gateway.rpc("session.history", ["session_id": .string(Self.reactionChatID)])
+        let event = try #require(try scripted.events(Self.reactionFrame).first)
+        let reaction = try DirectHermesMessageReaction(event: event)
+        #expect(event.sessionID == Self.reactionChatID && reaction.rowID == 4 && reaction.role == "assistant")
+        #expect(reaction.reactions.map(\.emoji) == ["👍"] && reaction.reactions.map(\.author) == ["user"])
+        chat.attached = false
+        #expect(try scripted.events(Self.reactionFrame).isEmpty)
+    }
+
+    @Test func aGatewayWithoutReactionsHidesThemAsAnOldHermesDoes() async throws {
+        let (scripted, _, actions) = try reactions(methods: [])
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await actions.setReaction(target: .row(4), emoji: "👍", author: .user)
+        }
+        let reread = try await scripted.gateway.rpc("session.history", ["session_id": .string(Self.reactionChatID)])
+        #expect(reread.object?["messages"]?.array?.count == 4)
+        #expect(scripted.methods == ["chat.history"])
+    }
 }

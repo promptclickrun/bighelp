@@ -107,6 +107,7 @@ final class OpenClawGateway {
         if name == "chat" || name == "agent" { return try activity(name, payload) + noteWork(name, payload) }
         if name == "cron" || name == "cron.inventory.changed" { return [Self.changed("cron.changed")] }
         if name == "sessions.processes.changed" { return listsChanged(payload["sessionKey"]?.string ?? "") }
+        if name == "session.reaction" { return reacted(payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,
@@ -204,6 +205,7 @@ final class OpenClawGateway {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)
             case "process.list", "process.kill": return try await commands(session, method, params)
+            case "message.react": return try await react(session, params)
             case "session.status":
                 try await refresh(session)
                 let state = session.running ? "Working" : "Idle"

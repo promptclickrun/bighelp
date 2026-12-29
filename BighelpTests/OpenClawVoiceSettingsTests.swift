@@ -299,6 +299,25 @@ struct OpenClawVoiceSettingsTests {
         #expect(try await computer.spoken().method == "tts.speak")
     }
 
+    @Test func aCatalogThatIsStillWarmingFailsNeitherThePageNorASave() async throws {
+        // From the Gateway's source, not seen live: talk.catalog's answer just after a start.
+        let warming = DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+            "Talk catalog is warming; retry shortly", openClaw: true))
+        let computer = try Computer()
+        let store = computer.store()
+        computer.failing["talk.catalog"] = warming
+        await store.load()
+        #expect(store.errorMessage == nil)
+        #expect(store.configuration?.providers.count == 2)
+
+        store.selectProvider("openai")
+        computer.failing["talk.catalog"] = warming
+        await store.save()
+        #expect(store.errorMessage == nil)
+        #expect(store.confirmation == "Voice settings saved.")
+        #expect(computer.active == "openai")
+    }
+
     @Test func settingsChangedSomewhereElseAreNotOverwritten() async throws {
         let computer = try Computer()
         let store = computer.store()

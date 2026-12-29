@@ -419,7 +419,7 @@ extension OpenClawGateway {
             setup.talkModel = names((resolved?["model"] ?? resolved?["modelId"]).map { .array([$0]) }).first ?? ""
         }
         if methods.isSuperset(of: ["talk.catalog", "talk.session.create"]) {
-            let listening = try await call("talk.catalog", [:]).object?["transcription"]?.object
+            let listening = try await talkCatalog([:]).object?["transcription"]?.object
             setup.listens = listening?["ready"] == .boolean(true)
             setup.listenSource = listening?["source"]?.string ?? ""
             // With a tools.media model listening, the streaming providers move to their own list.

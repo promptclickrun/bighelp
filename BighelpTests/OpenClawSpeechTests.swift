@@ -921,6 +921,25 @@ struct OpenClawSpeechTests {
         #expect(writes.count == 1)
     }
 
+    @Test func voiceSetupWaitsWhileTheCatalogWarms() async throws {
+        // From the Gateway's source, not seen live: the first read after a start or a config change can answer this.
+        let warming = try refusal(#"{"code":"UNAVAILABLE","message":"Talk catalog is warming; retry shortly","retryable":true,"retryAfterMs":250,"details":{"reason":"talk-catalog-warming"}}"#)
+        var reads = 0
+        let gateway = try gateway { method, _ in
+            switch method {
+            case "tts.providers": return try decoded(#"{"providers":[],"active":""}"#)
+            case "talk.config": return try decoded(#"{"config":{"talk":{"agentId":"main"}}}"#)
+            case "talk.catalog":
+                reads += 1
+                if reads < 3 { throw warming }
+                return try decoded(#"{"transcription":{"source":"media-understanding","keyOwnerAgentId":"main","streamingProviders":[],"ready":true,"providers":[]}}"#)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        #expect(try await gateway.voiceSetup().listens)
+        #expect(reads == 3)
+    }
+
     @Test func voiceSetupOfAStockGatewayHasNothingReady() async throws {
         let gateway = try gateway { method, _ in
             switch method {

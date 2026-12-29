@@ -154,7 +154,10 @@ function start(api, sdk, { stateDir, config }) {
   }
   const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
     runs: new Map(), stopped: new Set() };
-  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed],
+  // An alert is titled with the agent's own name. The primary agent's profile is always "default".
+  const names = Object.fromEntries([...profiles].map(([agentId, profile]) =>
+    [profile, String(config.agents?.entries?.[agentId]?.name ?? "").trim().slice(0, 80) || agentId]));
+  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed], names,
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
   runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {

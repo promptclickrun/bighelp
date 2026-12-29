@@ -9,7 +9,7 @@ import unittest
 
 
 def observed(names):
-    """What the notifier is told for a failed and a stopped turn."""
+    """What the notifier is told for a failed and a stopped turn, and how it would title an alert."""
     from host import Host
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
@@ -31,7 +31,9 @@ def observed(names):
 
         asyncio.run(run())
         host.close()
-        return {"ends": [row for row in seen if row["hook"] == "on_session_end"]}
+        from loopdy_plugin.adapter import profile_display_name
+        return {"ends": [row for row in seen if row["hook"] == "on_session_end"],
+                "names": [profile_display_name("default"), profile_display_name("night-shift")]}
 
 
 class HostTests(unittest.TestCase):
@@ -40,6 +42,11 @@ class HostTests(unittest.TestCase):
                                 timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr[-2000:])
         return json.loads(result.stdout.splitlines()[-1])
+
+    def test_an_alert_is_titled_with_the_agents_own_name(self):
+        # The primary agent's profile is always "default"; "Default" is nobody's name.
+        self.assertEqual(self.run_case({"default": "Juniper"})["names"], ["Juniper", "Night Shift"])
+        self.assertEqual(self.run_case({})["names"], ["Default", "Night Shift"])
 
     def test_a_stopped_turn_is_not_a_failed_one_and_a_failure_has_words(self):
         ends = self.run_case({})["ends"]

@@ -57,6 +57,9 @@ class Host:
         self.allow_writes = config.get("allowWorkspaceWrites") is True
         # Profiles whose agent the Gateway lets have the tools. An older parent sends none.
         self.tool_profiles = set(config.get("toolProfiles", config["profiles"]))
+        names = config.get("names", {})
+        self.names = {profile: name for profile, name in names.items()
+                      if isinstance(name, str) and 0 < len(name) <= 80}
         if self.default not in config["profiles"] or len(config["profiles"]) > 128:
             raise ValueError()
         if not root.is_absolute() or root.is_symlink() or os.name != "posix":
@@ -104,7 +107,7 @@ class Host:
         self.store = BighelpStore(self.root / "cards.sqlite3")
         module("loopdy_plugin.adapter", get_service=lambda: SimpleNamespace(store=self.store),
                data_path=lambda: self.root / "cards.sqlite3",
-               profile_display_name=lambda name: name.replace("-", " ").title())
+               profile_display_name=lambda name: self.names.get(name) or name.replace("-", " ").title())
         # Bind the HTTP owner before loading any of the plugin's route handlers.
         context.native_context = lambda request: self.owner
 

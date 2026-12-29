@@ -346,3 +346,79 @@ extension OpenClawWorkspace {
         }
     }
 }
+
+extension OpenClawGateway {
+    /// What Voice settings can show and choose on a Gateway, where Hermes has
+    /// tts.* and stt.* in an agent's config. The speech provider is one
+    /// preference for the whole Gateway; a bot keeps only its voice, model
+    /// and speed (`speechChoices`), which talk.speak alone can apply.
+    struct VoiceSetup: Equatable {
+        struct Provider: Equatable {
+            let id: String
+            let name: String
+            let configured: Bool
+            var models: [String] = []
+            var voices: [String] = []
+            var defaultModel = ""
+        }
+        /// The provider read aloud tries first. Empty when none is chosen or set up.
+        var provider = ""
+        var providers: [Provider] = []
+        /// talk.speak's own provider. A bot's voice, model and speed apply only when there is one.
+        var talkProvider = ""
+        /// The Gateway can turn a recording into words ("Listens with: Computer").
+        var listens = false
+        /// Where the Gateway's transcription comes from, in its own word (`media-understanding`
+        /// is a model or local command from tools.media; the others are streaming providers).
+        var listenSource = ""
+        var listeners: [Provider] = []
+
+        var readsAloud: Bool { providers.contains(where: \.configured) }
+    }
+
+    func voiceSetup() async throws -> VoiceSetup {
+        func names(_ value: JSON?) -> [String] {
+            (value?.array ?? []).prefix(256).compactMap(\.string).filter { !$0.isEmpty && $0.utf8.count <= 160 }
+        }
+        func providers(_ value: JSON?, title: String) -> [VoiceSetup.Provider] {
+            (value?.array ?? []).prefix(64).compactMap { item in
+                guard let row = item.object, let id = row["id"]?.string, !id.isEmpty, id.utf8.count <= 128 else { return nil }
+                return .init(id: id, name: String((row[title]?.string ?? id).prefix(160)),
+                             configured: row["configured"] == .boolean(true), models: names(row["models"]),
+                             voices: names(row["voices"]), defaultModel: row["defaultModel"]?.string ?? "")
+            }
+        }
+        var setup = VoiceSetup()
+        if methods.contains("tts.providers") {
+            let speech = try await call("tts.providers", [:]).object
+            setup.provider = speech?["active"]?.string ?? ""
+            setup.providers = providers(speech?["providers"], title: "name")
+        }
+        if methods.isSuperset(of: ["talk.speak", "talk.config"]) {
+            let talk = try await call("talk.config", [:]).object?["config"]?.object?["talk"]?.object
+            setup.talkProvider = talk?["resolved"]?.object?["provider"]?.string ?? talk?["provider"]?.string ?? ""
+        }
+        if methods.isSuperset(of: ["talk.catalog", "talk.session.create"]) {
+            let listening = try await call("talk.catalog", [:]).object?["transcription"]?.object
+            setup.listens = listening?["ready"] == .boolean(true)
+            setup.listenSource = listening?["source"]?.string ?? ""
+            // With a tools.media model listening, the streaming providers move to their own list.
+            setup.listeners = providers(listening?["providers"], title: "label")
+                + providers(listening?["streamingProviders"], title: "label")
+        }
+        return setup
+    }
+
+    /// Changes the Gateway's preferred speech provider, for every bot on it
+    /// and every other client. `before` is what the person saw when they chose.
+    func setSpeechProvider(_ id: String, before: VoiceSetup, current: @MainActor () -> Bool) async throws -> VoiceSetup {
+        guard canSend, methods.contains("tts.setProvider") else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+        guard before.providers.contains(where: { $0.id == id }) else { throw WorkspaceClientError.invalidRequest }
+        guard try await voiceSetup() == before else { throw WorkspaceClientError.conflict }
+        guard current() else { throw WorkspaceClientError.ownerChanged }
+        let saved = try await call("tts.setProvider", ["provider": .string(id)]).object
+        guard current(), saved?["provider"] == .string(id), let verified = try? await voiceSetup(),
+              verified.provider == id else { throw WorkspaceClientError.outcomeUnknown }
+        return verified
+    }
+}

@@ -684,4 +684,83 @@ struct OpenClawSpeechTests {
         #expect(status["available"] == .boolean(true))
         #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"]])
     }
+
+    // MARK: What Voice settings can read and change
+
+    @Test func voiceSetupListsWhatTheGatewayOffersAndWhatIsReady() async throws {
+        // Recorded from a Gateway with a local voice for tts and Talk, and no transcription key.
+        let speech = try decoded(#"{"providers":[{"id":"openai","name":"OpenAI","configured":false,"models":["gpt-4o-mini-tts","gpt-4o-mini-tts-2025-12-15","tts-1","tts-1-hd"],"voices":["alloy","ash","ballad","cedar","coral","echo","fable","juniper","marin","onyx","nova","sage","shimmer","verse"]},{"id":"tts-local-cli","name":"Local CLI","configured":true,"models":[],"voices":[]}],"active":"tts-local-cli"}"#)
+        let talk = try decoded(#"{"config":{"talk":{"agentId":"main","providers":{"tts-local-cli":{"command":"/opt/sample/speak.sh","args":["{{OutputPath}}","{{Text}}"],"outputFormat":"wav"}},"realtime":{"provider":"openai","providers":{"openai":{"apiKey":"__OPENCLAW_REDACTED__"}}},"provider":"tts-local-cli","resolved":{"provider":"tts-local-cli","config":{"command":"/opt/sample/speak.sh","args":["{{OutputPath}}","{{Text}}"],"outputFormat":"wav"}}}}}"#)
+        let catalog = try decoded(#"{"transcription":{"source":"streaming-auto","keyOwnerAgentId":"main","ready":false,"providers":[{"id":"openai","label":"OpenAI Realtime Transcription","configured":false,"modes":["transcription"],"transports":["gateway-relay"],"brains":["none"],"local":false,"authRoute":"api-key","defaultModel":"gpt-4o-transcribe","aliases":["openai-realtime"]},{"id":"deepgram","label":"Deepgram Realtime Transcription","configured":false,"modes":["transcription"],"transports":["gateway-relay"],"brains":["none"],"local":false,"authRoute":"api-key","defaultModel":"nova-3","aliases":["deepgram-realtime","nova-3-streaming"]}]}}"#)
+        var preferred = "tts-local-cli"
+        var writes = [[String: JSON]]()
+        let gateway = try gateway(methods: ["tts.setProvider"]) { method, params in
+            switch method {
+            case "tts.providers":
+                var answer = speech.object ?? [:]
+                answer["active"] = .string(preferred)
+                return .object(answer)
+            case "talk.config": return talk
+            case "talk.catalog":
+                #expect(params.isEmpty)
+                return catalog
+            case "tts.setProvider":
+                writes.append(params)
+                preferred = try #require(params["provider"]?.string)
+                return .object(["provider": .string(preferred)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let setup = try await gateway.voiceSetup()
+        #expect(setup.provider == "tts-local-cli")
+        #expect(setup.providers.map(\.id) == ["openai", "tts-local-cli"])
+        #expect(setup.providers.map(\.configured) == [false, true])
+        #expect(setup.providers.first?.voices.count == 14)
+        #expect(setup.providers.first?.models.count == 4)
+        #expect(setup.readsAloud)
+        #expect(setup.talkProvider == "tts-local-cli")
+        #expect(!setup.listens)
+        #expect(setup.listenSource == "streaming-auto")
+        #expect(setup.listeners.map(\.id) == ["openai", "deepgram"])
+        #expect(setup.listeners.map(\.defaultModel) == ["gpt-4o-transcribe", "nova-3"])
+        // Nothing secret or local to the host is kept.
+        #expect(!String(describing: setup).contains("REDACTED"))
+        #expect(!String(describing: setup).contains("/opt/sample"))
+
+        let changed = try await gateway.setSpeechProvider("openai", before: setup, current: { true })
+        #expect(changed.provider == "openai")
+        #expect(writes == [["provider": .string("openai")]])
+        // A choice made on a list that has changed since is refused, and so is a provider the Gateway never listed.
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await gateway.setSpeechProvider("tts-local-cli", before: setup, current: { true })
+        }
+        await #expect(throws: WorkspaceClientError.invalidRequest) {
+            try await gateway.setSpeechProvider("elsewhere", before: changed, current: { true })
+        }
+        #expect(writes.count == 1)
+    }
+
+    @Test func voiceSetupOfAStockGatewayHasNothingReady() async throws {
+        let gateway = try gateway { method, _ in
+            switch method {
+            case "tts.providers":
+                return try decoded(#"{"providers":[{"id":"openai","name":"OpenAI","configured":false,"models":["tts-1"],"voices":["alloy"]}],"active":""}"#)
+            case "talk.config": return try decoded(#"{"config":{"talk":{"agentId":"main"}}}"#)
+            case "talk.catalog":
+                // A Gateway whose words come from a tools.media model lists streaming providers apart.
+                return try decoded(#"{"transcription":{"source":"media-understanding","keyOwnerAgentId":"main","streamingProviders":[{"id":"xai","label":"xAI Realtime Transcription","configured":false}],"ready":true,"providers":[]}}"#)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let setup = try await gateway.voiceSetup()
+        #expect(setup.provider.isEmpty && setup.talkProvider.isEmpty)
+        #expect(!setup.readsAloud)
+        #expect(setup.listens)
+        #expect(setup.listenSource == "media-understanding")
+        #expect(setup.listeners.map(\.id) == ["xai"])
+        // Without the write method or write access, nothing is sent.
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await gateway.setSpeechProvider("openai", before: setup, current: { true })
+        }
+    }
 }

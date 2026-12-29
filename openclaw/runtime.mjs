@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { brief } from "./brief.mjs";
+import { brief, chatBrief, unattendedTools } from "./brief.mjs";
 import { Worker } from "./companion/client.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url)));
@@ -32,6 +32,20 @@ function scope(ctx, runtime) {
   if (!(sessionKey?.startsWith(base) && chatName.test(sessionKey.slice(base.length))) &&
       !(sessionKey?.startsWith(dashboard) && /^[0-9a-f-]{36}$/i.test(sessionKey.slice(dashboard.length)))) return;
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
+}
+
+// A scheduled task's own run: the Gateway's scheduler started it in that job's session, and
+// nobody is at the other end. The Gateway states where a run came from; a session key alone
+// can be anyone's. It gets the tools that need no chat, and its result alerts the phone.
+function scheduled(ctx, runtime) {
+  if (!runtime || ctx.sandboxed || ctx.readOnly || ctx.oneShotCliRun || ctx.memoryFlush ||
+      ctx.hookInvocation?.cacheOnly || ctx.requesterProfile || ctx.messageChannel) return;
+  const from = ctx.inputProvenance;
+  if (from?.kind !== "internal_system" || from.sourceTool !== "cron" || typeof from.jobId !== "string") return;
+  const { agentId, sessionKey } = ctx;
+  if (!runtime.profiles.has(agentId) || typeof ctx.sessionId !== "string" || !sessionId.test(ctx.sessionId) ||
+      sessionKey !== "agent:" + agentId + ":cron:" + from.jobId + ":run:" + ctx.sessionId) return;
+  return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId, source: "cron" };
 }
 
 // OpenClaw builds a run's tool list without waiting, and a dashboard key can be any
@@ -358,18 +372,21 @@ export function register(api, sdk) {
       }
     },
   });
-  api.registerTool(ctx => {
+  // Two registrations, so a scheduled task is told only about the tools it has.
+  const unattended = new Set(unattendedTools);
+  const register = (names, guidance, anywhere) => api.registerTool(ctx => {
     const runtime = current();
-    const binding = scope(ctx, runtime);
-    if (!binding || !listed(ctx, runtime, binding)) return null;
+    const run = anywhere ? scheduled(ctx, runtime) : undefined;
+    const binding = run ?? scope(ctx, runtime);
+    if (!binding || (!run && !listed(ctx, runtime, binding))) return null;
     const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
-    return runtime.tools.map(tool => ({
+    return runtime.tools.filter(tool => names.includes(tool.name)).map(tool => ({
       ...tool,
       label: tool.name,
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
-        if (!await currentSession(api, runtime, chat) || workers.get(key) !== runtime) {
+        if (!(run || await currentSession(api, runtime, chat)) || workers.get(key) !== runtime) {
           throw new Error("Bighelp session is unavailable");
         }
         await runtime.worker.call({ op: "session", ...binding });
@@ -382,7 +399,9 @@ export function register(api, sdk) {
         return { content: [{ type: "text", text }], details: details(text) };
       },
     }));
-  }, { names: manifest.contracts.tools, optional: true, promptGuidance: brief });
+  }, { names, optional: true, promptGuidance: guidance });
+  register(manifest.contracts.tools.filter(name => unattended.has(name)), brief, true);
+  register(manifest.contracts.tools.filter(name => !unattended.has(name)), chatBrief, false);
 
   // These observations must not fail a chat or an unrelated tool when the optional
   // companion is offline. Never pass arbitrary tool arguments or results to observers.
@@ -483,6 +502,22 @@ export function register(api, sdk) {
     runtime.models.set(event.runId, said);
     bounded(runtime.models);
     tell(runtime, runtime.runs.get(event.runId), event.runId, "model", modelFacts(event, event));
+  });
+  // A scheduled task's run ended: the Gateway says how, with the run's reply. An agent's own
+  // turn in the job's session, never a command or a main-chat reminder.
+  api.on("cron_changed", event => {
+    const runtime = current();
+    const agentId = event.agentId ?? event.job?.agentId;
+    const profile = runtime?.profiles.get(agentId);
+    if (event.action !== "finished" || !profile || event.job?.payload?.kind !== "agentTurn" ||
+        runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true ||
+        typeof event.sessionId !== "string" || !sessionId.test(event.sessionId) ||
+        event.sessionKey !== "agent:" + agentId + ":cron:" + event.jobId + ":run:" + event.sessionId) return;
+    const failed = event.status === "error";
+    if (!failed && event.status !== "ok") return;
+    const text = String((failed ? event.error : event.summary) ?? "").slice(0, 16384);
+    tell(runtime, { profile, sessionId: event.sessionId, source: "cron" }, event.sessionId, "scheduled",
+      { jobId: event.jobId, failed, text });
   });
   // OpenClaw names the chat that asked for a helper. That chat's running turn is its parent.
   api.on("subagent_spawned", (event, ctx) => {

@@ -57,6 +57,8 @@ class Chat:
     runtime: str
     history: deque = field(default_factory=lambda: deque(maxlen=50))
     turn: str = ""
+    # "cron" for a scheduled task's own run: nobody opens it as a chat.
+    source: str = "bighelp"
 
     def append(self, role, text):
         if role in ("assistant", "user") and isinstance(text, str) and text:
@@ -97,6 +99,7 @@ class Host:
             self.workspaces[profile] = workspace
 
         self.current = ContextVar("home", default=self.homes[self.default])
+        self.job = ContextVar("job", default=None)
         self.chats = OrderedDict()
         self.registries = {}
         self.notifiers = {}
@@ -116,6 +119,7 @@ class Host:
         profiles = module("hermes_cli.profiles", profile_exists=self.homes.__contains__,
                           get_profile_dir=self.homes.__getitem__)
         module("hermes_cli", profiles=profiles)
+        module("cron", execution_identity=module("cron.execution_identity", current_cron_execution=self.job.get))
         from loopdy_plugin.store import BighelpStore
         self.store = BighelpStore(self.root / "cards.sqlite3")
         module("loopdy_plugin.adapter", get_service=lambda: SimpleNamespace(store=self.store),
@@ -285,9 +289,8 @@ class Host:
             raise LookupError()
 
         def get_session(session):
-            if (profile, session) in self.chats:
-                return {"id": session, "profile_name": profile, "source": "bighelp"}
-            return None
+            chat = self.chats.get((profile, session))
+            return {"id": session, "profile_name": profile, "source": chat.source} if chat else None
 
         return callback(SimpleNamespace(get_session=get_session))
 
@@ -359,6 +362,7 @@ class Host:
                 raise ValueError()
             chat = self.chats.setdefault(key, Chat(runtime))
             chat.runtime = runtime
+            chat.source = "cron" if data.get("source") == "cron" else "bighelp"
             self.chats.move_to_end(key)
             if "history" in data:
                 chat.history.clear()
@@ -433,6 +437,17 @@ class Host:
         elif name == "model":
             payload.update(model=data.get("model", ""), context_length=data.get("window"),
                            usage={"prompt_tokens": data.get("used")})
+        elif name == "scheduled":
+            # A scheduled task's run, told once when it ends: its reply, or why it failed.
+            failed = data.get("failed") is True
+            payload.update(platform="cron", user_message="", assistant_response="" if failed else text,
+                           completed=not failed, interrupted=False, failed=failed)
+            if failed:
+                payload["error"] = text or "The scheduled task could not finish."
+            hooks = ("on_session_end",) if failed else ("post_llm_call", "on_session_end")
+            job = data.get("jobId")
+            # The alert's link names the job: the notifier asks which job this run is of.
+            self.job.set(SimpleNamespace(job_id=job, profile=profile) if isinstance(job, str) else None)
         for hook in hooks:
             for observe in registry.hooks[hook]:
                 if observe.__module__ == "loopdy_plugin.agent_board":

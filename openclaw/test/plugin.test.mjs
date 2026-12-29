@@ -8,7 +8,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmod } from "node:fs/promises";
 import { Companion, timing } from "../companion/client.mjs";
-import { brief } from "../brief.mjs";
+import { brief, chatBrief, unattendedTools } from "../brief.mjs";
 import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
@@ -21,7 +21,7 @@ const guest = { scopes: ["operator.read"] };
 const owner = { scopes: ["operator.write"], assertCurrent() {}, async revalidate() {} };
 
 function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
-  const plugin = { hooks: {}, chats: {}, entry: { sessionId, createdVia: "operator", chatType: "direct",
+  const plugin = { hooks: {}, chats: {}, registrations: [], entry: { sessionId, createdVia: "operator", chatType: "direct",
     participants: [{ identity: { type: "profile", id: "gateway-owner" } }], participantCount: 1,
     createdActor: { type: "human", source: "profile", id: "gateway-owner" } } };
   const config = { gateway: { auth: { mode: "token" } } };
@@ -47,7 +47,7 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
       },
     } },
     registerHttpRoute: route => plugin.route = route,
-    registerTool: (factory, options) => Object.assign(plugin, { factory, options }),
+    registerTool: (factory, options) => plugin.registrations.push({ factory, options }),
     registerService: service => plugin.service = service,
     on: (name, observer) => plugin.hooks[name] = observer,
     logger: { warn(message) { plugin.log ? plugin.log.push(message) : assert.fail(message); } },
@@ -60,6 +60,13 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
   };
   register(api, sdk);
   plugin.api = api;
+  // A run's tools are what every registration gives it, as the Gateway puts them together.
+  plugin.factory = context => {
+    const tools = plugin.registrations.flatMap(({ factory }) => factory(context) ?? []);
+    return tools.length ? tools : null;
+  };
+  plugin.options = { optional: plugin.registrations.every(({ options }) => options.optional),
+    names: plugin.registrations.flatMap(({ options }) => options.names) };
   plugin.request = async (path, data, extraHeaders = {}, method) => {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data ?? {}));
     const req = Readable.from(data === undefined ? [] : [body]);
@@ -468,12 +475,20 @@ test("the Gateway's tool lists decide which agents can have the tools", () => {
 test("the bot is told what the tools are for, in OpenClaw's own terms", real, async t => {
   const { plugin: p } = await launch(t, false);
   const names = new Set(p.options.names);
-  assert.equal(p.options.promptGuidance, brief);
+  // Each registration's guidance names only tools that registration gives, so a run is told
+  // about exactly the tools it has: a scheduled task gets the first registration's alone.
+  const [anywhere, inChat] = p.registrations.map(({ options }) => options);
+  assert.deepEqual([anywhere.promptGuidance, inChat.promptGuidance], [brief, chatBrief]);
+  assert.deepEqual(anywhere.names, p.options.names.filter(name => unattendedTools.includes(name)));
+  assert.equal(anywhere.names.length, unattendedTools.length);
+  assert.equal(names.size, anywhere.names.length + inChat.names.length);
   for (const [name] of brief.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) {
-    assert.ok(names.has(name) || name === "bighelp_render_", name);
+    assert.ok(anywhere.names.includes(name) || name === "bighelp_render_", name);
   }
+  for (const [name] of chatBrief.matchAll(/\b(?:bighelp|iphone)_[a-z_]+\b/g)) assert.ok(names.has(name), name);
   assert.match(brief, /dispatch_action with the name in id and the parameters in args/);
-  assert.doesNotMatch(brief, /Hermes|tool_call|cron|skill_view/);
+  assert.doesNotMatch(brief + chatBrief, /Hermes|tool_call|cron|skill_view/);
+  assert.doesNotMatch(brief, /iphone_[a-z]|form|You're talking/);
   const tools = p.factory(ctx);
   for (const tool of tools) assert.doesNotMatch(JSON.stringify(tool), /Hermes|tool_call|skill\b/, tool.name);
   assert.equal(tools.find(tool => tool.name === "bighelp_board").parameters.properties.images.description, "https URLs of pictures.");
@@ -524,6 +539,72 @@ test("a turn's request is its own message, and a stopped turn is told as stopped
     ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
     ["start", failed.runId, "Another job"], ["error", failed.runId, refusal],
   ]);
+});
+
+// What OpenClaw 2026.12.22 gave the tool factory and the hooks for a scheduled task's run.
+function cronRun() {
+  const jobId = randomUUID();
+  const run = randomUUID();
+  const key = "agent:main:cron:" + jobId + ":run:" + run;
+  return { jobId, key, run, context: { agentId, sessionKey: key, sessionId: run, runId: randomUUID(), sandboxed: false,
+    conversationReadOrigin: "delegated", inputProvenance: { kind: "internal_system", sourceTool: "cron",
+      sourcePromptPrefix: "[cron:" + jobId + " evening news]", jobId, runId: run, sourceSessionKey: key } } };
+}
+
+test("a scheduled task can post to the Feed, alert the phone and draw a card, and nothing else", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  const { context, jobId, key, run } = cronRun();
+  assert.deepEqual(p.factory(context).map(tool => tool.name).sort(), [...unattendedTools].sort());
+  const post = await p.tool("bighelp_board", { action: "post", title: "Evening news", body: "Three things happened." }, context);
+  assert.equal(post.error, undefined, JSON.stringify(post));
+  assert.equal((await p.post("board/list", { agentId: "default" })).items[0].title, "Evening news");
+  const card = await p.tool("bighelp_render_summary", { version: 1, component: "summary", title: "News", body: "Quiet." }, context);
+  assert.match(card.display_markdown, /^```loopdy-card\n/);
+  // No phone has alerts on in this test: the tool ran and says so.
+  assert.deepEqual(await p.tool("bighelp_send_notification", { title: "News", message: "The evening news is in your Feed." }, context),
+    { sent: 0, reason: "No phone has notifications on for this agent." });
+  // Only the Gateway's own scheduler makes such a run. A session key proves nothing by itself.
+  const from = context.inputProvenance;
+  for (const patch of [{ inputProvenance: undefined }, { inputProvenance: { ...from, kind: "external_user" } },
+      { inputProvenance: { ...from, sourceTool: "sessions_send" } }, { inputProvenance: { ...from, jobId: randomUUID() } },
+      { sessionId: randomUUID() }, { sandboxed: true }, { readOnly: true }, { messageChannel: "telegram" },
+      { requesterProfile: { id: "gateway-owner" } }, { agentId: "unknown" },
+      { sessionKey: "agent:main:cron:" + jobId + ":run:" + run + ":extra" }]) {
+    assert.equal(p.factory({ ...context, ...patch }), null, JSON.stringify(patch));
+  }
+  // A chat keeps every tool, and its hooks stay a chat's.
+  assert.equal(p.factory(ctx).length, p.options.names.length);
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "[cron:" + jobId + " evening news] Post the news." }, { ...context, jobId }), undefined);
+  assert.equal(key, context.sessionKey);
+});
+
+test("a scheduled task's result is told once, when the Gateway says the run ended", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  const { jobId, key, run } = cronRun();
+  // cron_changed as OpenClaw 2026.12.22 sent it, with the job as a plugin sees it.
+  const job = { id: jobId, agentId, name: "evening news", enabled: true, schedule: { kind: "every", everyMs: 3600000 },
+    sessionTarget: "isolated", wakeMode: "now", payload: { kind: "agentTurn", message: "Post the news.", toolsAllow: ["*"] } };
+  const finished = { action: "finished", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now(), durationMs: 1050,
+    status: "ok", completionStatus: "succeeded", delivered: false, deliveryStatus: "not-requested", sessionId: run, sessionKey: key,
+    runId: "cron-request." + randomUUID(), model: "fake-model", provider: "fake", summary: "The evening news is in your Feed." };
+  p.hooks.cron_changed({ action: "started", jobId, job, sessionTarget: "isolated", agentId, runAtMs: Date.now() }, {});
+  p.hooks.cron_changed(finished, {});
+  const failed = randomUUID();
+  p.hooks.cron_changed({ ...finished, status: "error", completionStatus: "failed", summary: undefined, sessionId: failed,
+    sessionKey: "agent:main:cron:" + jobId + ":run:" + failed, error: "The model could not be reached." }, {});
+  // Not an agent's turn, skipped, or another agent's job: nothing to tell.
+  p.hooks.cron_changed({ ...finished, job: { ...job, payload: { kind: "systemEvent", text: "Stand up." } } }, {});
+  p.hooks.cron_changed({ ...finished, status: "skipped", summary: undefined }, {});
+  p.hooks.cron_changed({ ...finished, agentId: "unknown", job: { ...job, agentId: "unknown" } }, {});
+  p.hooks.cron_changed({ ...finished, sessionKey: "agent:main:main" }, {});
+  const told = (await worker.arrived(2)).map(({ id, op, ...event }) => event);
+  await p.request("context");
+  assert.deepEqual(told, [
+    { profile: "default", sessionId: run, source: "cron", name: "scheduled", runId: run, jobId, failed: false, text: "The evening news is in your Feed." },
+    { profile: "default", sessionId: failed, source: "cron", name: "scheduled", runId: failed, jobId, failed: true, text: "The model could not be reached." },
+  ]);
+  assert.equal((await worker.events()).length, 2);
 });
 
 // Stands between the plugin and its real worker, and keeps what the plugin sends.

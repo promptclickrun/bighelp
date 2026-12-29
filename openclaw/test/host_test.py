@@ -110,6 +110,21 @@ def alerted(observes):
             steps["delegating"] = card()
             await send("helper_end", runId="run1", child=child, status="completed")
             steps["done"] = card()
+            # A scheduled task's run, in its own session. A phone that opens links is sent to the job.
+            notifier.set_preferences(grant_id, peer_chats=False, scheduled_links=True)
+            for run, failed, text in (("run-ok", False, "The evening news is in your Feed."),
+                                      ("run-bad", True, "The model could not be reached.")):
+                task = {"profile": "default", "sessionId": run, "source": "cron"}
+                await host.dispatch({"op": "session", "id": "3", **task})
+                await host.dispatch({"op": "event", "id": "4", "name": "scheduled", "runId": run, "jobId": "job-7",
+                                     "failed": failed, "text": text, **task})
+            from loopdy_plugin.managed_notifications import session_reference
+            with sqlite3.connect(notifier.db_path) as db:
+                steps["scheduled_links"] = [row[0] == session_reference("default", "scheduled.job.job-7")
+                                            for row in db.execute(
+                    "SELECT session_ref FROM pending WHERE grant_id=? AND path='/events' ORDER BY rowid DESC LIMIT 2",
+                    (grant_id,))]
+            steps["scheduled_is_no_chat"] = notifier._openable_chat("default", "run-ok")
 
         if observes:
             asyncio.run(run())
@@ -147,7 +162,11 @@ class HostTests(unittest.TestCase):
             ["approval.required", "touch observed-approval.txt"],
             ["clarification.required", "Which color should the report use?"],
             ["session.completed", "The helper is counting."],
-            ["subagent.completed", "count the files — completed"]])
+            ["subagent.completed", "count the files — completed"],
+            ["scheduled.completed", "The evening news is in your Feed."],
+            ["scheduled.failed", "The model could not be reached."]])
+        self.assertEqual(seen["scheduled_links"], [True, True])
+        self.assertIsNot(seen["scheduled_is_no_chat"], True)
         # The bot page's Approvals list keeps the answer in the words it shows.
         self.assertEqual(seen["approvals"], [["touch observed-approval.txt", "once"]])
 

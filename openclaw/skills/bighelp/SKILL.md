@@ -8,6 +8,10 @@ description: Cards, forms, Feed, Ideas and Goals, notifications and iPhone tools
 This applies in a chat whose tools include the `bighelp_*` and `iphone_*` tools: a chat the person started in
 the Bighelp app. In any other chat these tools are not there, and the app's cards are plain text.
 
+A scheduled task has `bighelp_board`, `bighelp_send_notification` and the cards that only show something
+(summary, metrics, list, timeline, weather, sports, stock, chart, dashboard). Nobody is there to answer, so it
+has no forms, no apps and no iPhone tools. Its final reply is what the person is alerted with.
+
 ## Calling the tools
 
 - A tool in your tool list is called directly.

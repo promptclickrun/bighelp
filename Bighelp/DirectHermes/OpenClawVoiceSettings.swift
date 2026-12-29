@@ -45,13 +45,14 @@ final class OpenClawVoiceSettingsClient: VoiceSettingsClient {
             if let model = settings.model { next.model = model }
         }
         let current: @MainActor () -> Bool = { [gateway] in gateway() === before.gateway }
-        if next != before.choices.value {
-            try await before.gateway.workspace.setSpeech(next, before: before.choices, current: current)
-        }
         // With a voice of its own the bot speaks through Talk. Without one it reads aloud with
         // the Gateway's provider, so choosing a provider means making it that one, for every bot.
+        // That comes first: if it fails, the bot still has the voice it would have given up for it.
         if !(chosen.id == before.setup.talkProvider && !next.isEmpty), before.setup.provider != chosen.id {
             _ = try await before.gateway.setSpeechProvider(chosen.id, before: before.setup, current: current)
+        }
+        if next != before.choices.value {
+            try await before.gateway.workspace.setSpeech(next, before: before.choices, current: current)
         }
         let saved = try await read(agentID)
         guard saved.configuration.providerID == settings.providerID, saved.choices.value == next else {

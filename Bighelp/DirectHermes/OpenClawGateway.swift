@@ -100,6 +100,7 @@ final class OpenClawGateway {
             return []
         }
         roomActivity.observe(name, payload)
+        if name == "agent" { noteApprovalElsewhere(payload) }
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {

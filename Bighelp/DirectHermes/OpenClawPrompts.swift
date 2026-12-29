@@ -227,6 +227,10 @@ final class OpenClawPrompts {
         return request
     }
 
+    func offers(approval id: String) -> Bool {
+        existing(id: id, method: "approval") != nil
+    }
+
     func origin(of request: DirectHermesServerRequest) -> String? {
         guard let entry = entries[request.id], entry.request == request else { return nil }
         return entry.physicalID
@@ -462,6 +466,31 @@ extension OpenClawGateway {
                 throw DirectHermesError.unsupportedAuthentication
             }
             return try await call(name, input)
+        }
+    }
+
+    /// The Gateway asks for a yes only on the device that sent the message and on devices paired
+    /// to manage it, but it tells every device that the run waits. On a device that was not asked
+    /// the chat only looked busy, for up to half an hour. Say why on the command's own row.
+    func noteApprovalElsewhere(_ payload: Object) {
+        guard payload["stream"]?.string == "lifecycle", let data = payload["data"]?.object,
+              data["phase"]?.string == "waiting-approval", let approval = data["approvalId"]?.string,
+              let tool = data["toolCallId"]?.string, let key = payload["sessionKey"]?.string,
+              let id = keyIndex[key], let session = sessions[id], session.attached,
+              !prompts.offers(approval: approval) else { return }
+        let list = approval.hasPrefix("plugin:") ? "plugin.approval.list" : "exec.approval.list"
+        Task { @MainActor [weak self] in
+            // The request can come after this event. The list holds what this device may answer.
+            guard let self, let rows = try? await self.promptLists(list, [:]).array,
+                  !rows.contains(where: { $0.object?["id"]?.string == approval }),
+                  !self.prompts.offers(approval: approval), self.sessions[id] === session, session.attached else { return }
+            var row: Object = ["tool_id": .string(tool),
+                               "context": .string("Waiting for approval on the device that sent this message")]
+            if let command = data["command"] {
+                row["name"] = .string("exec")
+                row["args"] = .object(["command": command])
+            }
+            self.publish?([session.event("tool.progress", row)])
         }
     }
 

@@ -3,8 +3,8 @@ import Testing
 @testable import Bighelp
 
 /// What the bot asks, as an OpenClaw 2026.12.22 Gateway sent it. The frames and refusals below were
-/// recorded from a real Gateway; only the expiry (moved to the future), the socket sequence (removed)
-/// and the working folder (a made-up path) differ.
+/// recorded from a real Gateway. Four things differ: the expiry (moved to the future), the socket
+/// sequence (removed), the working folder (a made-up path) and the chat (one key and ID for all).
 @MainActor
 struct OpenClawRecordedPromptTests {
     typealias JSON = BighelpJSONValue
@@ -31,6 +31,11 @@ struct OpenClawRecordedPromptTests {
     """#
     static let questionExpired = #"""
     {"type":"event","event":"question.resolved","payload":{"id":"ask_ae3e3638c0f9e8846bf4b7923e80a04b","status":"expired"},"seq":70,"recipientProfileId":"gateway-owner"}
+    """#
+
+    /// What a device that did not send the message is told: the run waits, and for what.
+    static let waitsElsewhere = #"""
+    {"type":"event","event":"agent","payload":{"runId":"37295140-b1db-41ff-b630-569d3dabaaaf","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","sessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff","stream":"lifecycle","data":{"phase":"waiting-approval","approvalId":"8c6d44ae-178d-42ab-8446-86665d457082","toolCallId":"call_fake_64","command":"touch ops-watcher.txt","host":"gateway"},"agentId":"main","seq":10,"ts":1798510827135},"seq":13,"recipientProfileId":"gateway-owner"}
     """#
 
     // The Gateway's own words for an answer it does not take.
@@ -187,6 +192,33 @@ struct OpenClawRecordedPromptTests {
         #expect(await recorded.gateway.answer(approval, response: Self.once))
         #expect(recorded.methods == ["sessions.describe"])
         #expect(recorded.requests.isEmpty)
+    }
+
+    @Test func aCommandThatWaitsForAnotherDevicesYesSaysSoOnItsRow() async throws {
+        // The Gateway asks only the device that sent the message (and devices paired to manage it).
+        // Another device reads an empty list and gets no request, only this lifecycle event.
+        let watcher = try Recorded()
+        #expect(try watcher.gateway.receive(try Self.event(Self.waitsElsewhere)).isEmpty)
+        for _ in 0..<100 where watcher.published.isEmpty { await Task.yield() }
+        guard case .event(let note) = try #require(watcher.published.first) else { throw DirectHermesError.invalidResponse }
+        #expect(watcher.published.count == 1 && watcher.methods == ["exec.approval.list"])
+        #expect(note.type == "tool.progress" && note.sessionID == Self.sessionID)
+        #expect(note.payload["tool_id"] == .string("call_fake_64") && note.payload["name"] == .string("exec"))
+        #expect(note.payload["args"] == .object(["command": .string("touch ops-watcher.txt")]))
+        #expect(note.payload["context"]?.string?.contains("the device that sent") == true)
+
+        // The device that was asked has the card, in either order of the two events.
+        var listed = try Self.payload(Self.execRequested)
+        listed["id"] = .string("8c6d44ae-178d-42ab-8446-86665d457082")
+        let asked = try Recorded()
+        asked.replies["exec.approval.list"] = [.ok(.array([.object(listed)]))]
+        _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
+        var requested = try #require(try Self.event(Self.execRequested).object)
+        requested["payload"] = .object(listed)
+        #expect(try asked.gateway.receive(.object(requested)).count == 1)
+        _ = try asked.gateway.receive(try Self.event(Self.waitsElsewhere))
+        for _ in 0..<100 { await Task.yield() }
+        #expect(asked.published.isEmpty)
     }
 
     /// The card the chat draws for a request, as the app's prompt store reads it.

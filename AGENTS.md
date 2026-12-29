@@ -477,6 +477,11 @@ change in both repos.
   through its Talk speech provider (`talk.speak`), so they show for that provider alone. Its voices and models
   come with the configuration (`VoiceProviderConfiguration.voiceOptions`), never from the app's lists of Hermes'
   providers. Hermes' own settings client must not answer for a Gateway: it would list Hermes' providers.
+- **A live call on OpenClaw** (`OpenClawTalk.swift`): the Gateway saves what is said in the call's chat itself,
+  and sends a client that hasn't subscribed no event for it. So the journal of spoken lines runs there too
+  (`voiceFeatures`), and the adapter answers its write once `chat.history` holds the line: nothing is written
+  twice, and the chat rereads on that answer. Work the voice model asks the bot for is a run in the chat whose
+  ID starts with `talk-`; the call screen's working state comes from that run.
 - **Browser sign-ins stay signed in:** a Nous Portal sign-in's access token lasts 15 minutes and its refresh
   token rotates. The saved sign-in keeps its refresh token until a renewal succeeds; only a 401 from
   `/auth/native/refresh` ends it (`performRefresh`). Every other failure keeps it for the next try, as Hermes

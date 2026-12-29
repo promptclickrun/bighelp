@@ -369,7 +369,7 @@ struct DirectHermesVoiceClientTests {
         let transport = DirectHermesVoiceTransportFixture(owner: owner)
         transport.results[WorkspaceOperation.voiceWarm.rawValue] = [
             "ok": .boolean(true), "active": .boolean(true), "provider": .string(""),
-            "warmed": .boolean(false), "action": .string("error"), "reason": .string("not_configured"),
+            "warmed": .boolean(false), "action": .string("error"), "reason": .string("openclaw_speech_not_configured"),
             "error": .string("No speech provider is set up on this OpenClaw Gateway."),
         ]
         transport.failures[WorkspaceOperation.voiceSpeak.rawValue] = WorkspaceClientError.rejected(code: nil)

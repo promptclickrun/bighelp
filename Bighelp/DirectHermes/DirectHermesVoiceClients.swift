@@ -908,8 +908,8 @@ final class DirectHermesVoiceSpeechOutput: VoiceSpeechOutput {
 
     private static func warmUpFailure(_ receipt: [String: BighelpJSONValue]) -> DirectHermesVoiceError? {
         guard receipt["action"]?.string == "error" else { return nil }
-        // OpenClaw's answer: no speech provider is configured on the Gateway.
-        if receipt["reason"]?.string == "not_configured" { return .voiceNotSetUp }
+        // Only the OpenClaw adapter answers this: no speech provider is configured on the Gateway.
+        if receipt["reason"]?.string == "openclaw_speech_not_configured" { return .voiceNotSetUp }
         let reason = String(receipt["error"]?.string?.prefix(2_048) ?? "")
         if reason.localizedCaseInsensitiveContains("restart Hermes") { return .hostRestartRequired }
         // Hermes' add-on for each voice whose package installs on first use.

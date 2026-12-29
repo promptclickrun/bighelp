@@ -453,7 +453,7 @@ struct OpenClawSpeechTests {
         #expect(missing?["lease"] == .string("bighelp:voice:sample"))
         #expect(missing?["active"] == .boolean(true))
         #expect(missing?["action"] == .string("error"))
-        #expect(missing?["reason"] == .string("not_configured"))
+        #expect(missing?["reason"] == .string("openclaw_speech_not_configured"))
         #expect(missing?["warmed"] == .boolean(false))
         status = local
         let ready = try await gateway.http(lease(true)).object

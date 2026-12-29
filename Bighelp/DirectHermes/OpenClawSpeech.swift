@@ -114,7 +114,7 @@ extension OpenClawWorkspace {
         } else {
             answer["warmed"] = .boolean(false)
             answer["action"] = .string("error")
-            answer["reason"] = .string("not_configured")
+            answer["reason"] = .string("openclaw_speech_not_configured")
             answer["error"] = .string("No speech provider is set up on this OpenClaw Gateway.")
         }
         return .object(answer)

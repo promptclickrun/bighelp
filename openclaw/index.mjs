@@ -5,6 +5,7 @@ import { appendSessionTranscriptMessagesByIdentity, readVisibleSessionTranscript
 import { registerAdministration } from "./administration.mjs";
 import { registerPreferences } from "./preferences.mjs";
 import { listAgentIds, resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { resolveAgentRunLifecycleTerminalFacts } from "openclaw/plugin-sdk/agent-lifecycle";
 import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import { readRecentUserAssistantTextForSession } from "openclaw/plugin-sdk/session-store-runtime";
 import { dispatchGatewayMethod } from "openclaw/plugin-sdk/gateway-method-runtime";
@@ -27,6 +28,7 @@ export default {
       listAgentIds, resolveDefaultAgentId,
       authority: getGatewayRequestAuthorityV1,
       history: readRecentUserAssistantTextForSession,
+      outcome: resolveAgentRunLifecycleTerminalFacts,
       dispatch: dispatchGatewayMethod, append: appendSessionTranscriptMessagesByIdentity,
     });
   },

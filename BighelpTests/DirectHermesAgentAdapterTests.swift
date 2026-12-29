@@ -211,6 +211,33 @@ struct DirectHermesAgentAdapterTests {
         #expect(!workspace.calls.contains { $0.operation == .profilesSoulSet })
     }
 
+    /// The bot list refreshes while an editor stays open, so the app has already read the newer text.
+    @Test func aRefreshNeverLetsAnOlderEditorReplaceNewerInstructions() async throws {
+        let workspace = try AgentNativeWorkspace()
+        var now = Date.now
+        let client = DirectHermesAgentDirectoryClient(
+            workspace: workspace, owner: workspace.initialOwner, currentOwner: { workspace.owner },
+            readCache: DirectHermesAgentReadCache(now: { now }))
+        let opened = try #require(try await client.list().first)
+        var edit = draft(opened)
+        edit.originalInstructions = opened.instructions
+        edit.instructions = "My edit"
+        workspace.souls["studio"] = "Saved on another device"
+        now += 61
+        #expect(try await client.list().first?.instructions == "Saved on another device")
+        for _ in 0..<2 {
+            await #expect(throws: WorkspaceClientError.conflict) { _ = try await client.update(id: opened.id, draft: edit) }
+        }
+        #expect(workspace.souls["studio"] == "Saved on another device")
+
+        // Changing only the name from that older editor leaves the newer instructions alone.
+        edit.instructions = opened.instructions
+        edit.name = "Renamed"
+        let saved = try await client.update(id: opened.id, draft: edit)
+        #expect(saved.name == "Renamed" && saved.instructions == "Saved on another device")
+        #expect(!workspace.calls.contains { $0.operation == .profilesSoulSet })
+    }
+
     @Test func avatarUploadAndRemovalAreConfirmedByNativeAssetReads() async throws {
         let workspace = try AgentNativeWorkspace()
         let client = directory(workspace)

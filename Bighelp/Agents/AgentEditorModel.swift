@@ -522,6 +522,7 @@ final class AgentEditorModel: Identifiable {
             role: profile.role,
             summary: profile.summary,
             instructions: profile.instructions,
+            originalInstructions: profile.instructions,
             avatarFileName: profile.avatarFileName,
             avatar: profile.avatar,
             isDefault: profile.isDefault

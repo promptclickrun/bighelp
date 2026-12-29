@@ -1383,6 +1383,9 @@ private struct SimpleBotInstructionsEditor: View {
     let profile: AgentProfile
     let agents: AgentDirectoryStore
 
+    /// What this editor opened with. `profile` follows every refresh, so it can't show that the
+    /// instructions changed somewhere else meanwhile.
+    @State private var original: String
     @State private var text: String
     @State private var isSaving = false
     @State private var errorMessage: String?
@@ -1392,6 +1395,7 @@ private struct SimpleBotInstructionsEditor: View {
     init(profile: AgentProfile, agents: AgentDirectoryStore) {
         self.profile = profile
         self.agents = agents
+        _original = State(initialValue: profile.instructions)
         _text = State(initialValue: profile.instructions)
     }
 
@@ -1415,14 +1419,14 @@ private struct SimpleBotInstructionsEditor: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .background(theme.canvas.ignoresSafeArea())
             // A swipe down never throws away unsaved instructions.
-            .interactiveDismissDisabled(isSaving || text != profile.instructions)
+            .interactiveDismissDisabled(isSaving || text != original)
             .navigationTitle("Instructions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
-                        .disabled(isSaving || text == profile.instructions
+                        .disabled(isSaving || text == original
                                   || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("simple-bots.instructions.save")
                 }
@@ -1435,12 +1439,15 @@ private struct SimpleBotInstructionsEditor: View {
         defer { isSaving = false }
         let current = agents.profiles.first { $0.id == profile.id } ?? profile
         var draft = AgentDraft(name: current.name, role: current.role, summary: current.summary,
-                               instructions: text, avatarFileName: current.avatarFileName,
+                               instructions: text, originalInstructions: original,
+                               avatarFileName: current.avatarFileName,
                                avatar: current.avatar, isDefault: current.isDefault)
         draft.look = nil
         do {
             _ = try await agents.update(id: profile.id, draft: draft)
             dismiss()
+        } catch WorkspaceClientError.conflict {
+            errorMessage = String(localized: "These instructions changed on your computer after you opened them. Your text is still here. Copy it, then open Instructions again to see the new version.")
         } catch {
             errorMessage = String(localized: "The computer didn't save that. Your text is still here; try again.")
         }

@@ -15,6 +15,11 @@ final class OpenClawSession {
     var acceptedRun: String?
     var lastCompletedRun: String?
     var partial: [String: String] = [:]
+    /// Runs known to belong to this conversation, not just to its routing key.
+    var ownedRuns = Set<String>()
+    /// Events of runs still being checked, in the order they came.
+    var heldEvents: [String: [(name: String, payload: Object)]] = [:]
+    var checkingRuns = Set<String>()
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []
@@ -25,6 +30,15 @@ final class OpenClawSession {
         self.profile = profile
         self.key = key
         self.row = row
+    }
+
+    func owns(_ run: String) -> Bool {
+        ownedRuns.contains(run) || row["activeRunIds"]?.array?.contains(.string(run)) == true
+    }
+
+    func own(_ run: String) {
+        if ownedRuns.count >= 1_024 { ownedRuns.removeAll() }
+        ownedRuns.insert(run)
     }
 
     var running: Bool { acceptedRun != nil || !runs.isEmpty || row["hasActiveRun"]?.boolean == true }
@@ -89,7 +103,7 @@ extension OpenClawGateway {
         }
         let session = sessions[id] ?? OpenClawSession(id: id, profile: profile, key: key, row: row)
         guard session.profile == profile, session.key == key else { throw DirectHermesError.identityChanged }
-        if let replaced = keyIndex[key], replaced != id { sessions[replaced] = nil }
+        if let replaced = keyIndex[key], replaced != id { retire(replaced) }
         var current = row
         current["sessionRoot"] = row["sessionRoot"] ?? session.row["sessionRoot"]
         session.row = current
@@ -97,6 +111,27 @@ extension OpenClawGateway {
         keyIndex[key] = id
         if session.canonical { workspace.canonicalSessions[profile] = id }
         return session
+    }
+
+    /// Another device reset this chat: its key now leads to a new conversation. Nothing that arrives
+    /// for the key may reach the old one, and its open prompts end.
+    func retire(_ id: String) {
+        guard let session = sessions.removeValue(forKey: id) else { return }
+        if keyIndex[session.key] == id { keyIndex[session.key] = nil }
+        if workspace.canonicalSessions[session.profile] == id { workspace.canonicalSessions[session.profile] = nil }
+        let ended = prompts.end(physicalID: id)
+        if !ended.isEmpty { publish?(ended) }
+    }
+
+    /// Whether the key still leads to this conversation. Nil when the Gateway didn't say.
+    func isCurrent(_ session: OpenClawSession) async -> Bool? {
+        do {
+            try await refresh(session)
+            return true
+        } catch DirectHermesError.rpcRejected(code: 4001, _) {
+            if sessions[session.id] === session { retire(session.id) }
+            return false
+        } catch { return nil }
     }
 
     func refresh(_ session: OpenClawSession) async throws {

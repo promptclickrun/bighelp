@@ -181,7 +181,7 @@ Of the Hermes plugin's 53 tools, 43 are here. The ten left out, and why:
 | `bighelp_templates_create_agent` | It creates a Hermes profile behind Hermes' approval prompt. The person makes the agent in the app (New Bot, Templates). |
 | `bighelp_draft_space`, `bighelp_update_space`, `bighelp_space_settings` | A space is kept current by a routine in Hermes' scheduler. Nothing here writes OpenClaw automations for it yet. |
 | `bighelp_workflows` | Workflows run in the Hermes plugin's own coordinator. |
-| `bighelp_react_to_message` | A reaction reaches the app as a Hermes chat event the Gateway has no counterpart for. |
+| `bighelp_react_to_message` | The Gateway saves a reaction for the identified person who sets it (`session.reactions.set`). A bot has no such identity there, so its reaction would show as the person's own. |
 | `bighelp_request_secure_input` | OpenClaw's own `secrets` tool asks for a value with a masked prompt. |
 | `bighelp_catalog_login`, `bighelp_submit_catalog_template` | Publishing to the Template Catalog signs in to GitHub on the host and relies on Hermes' approval prompt. |
 

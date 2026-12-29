@@ -503,9 +503,17 @@ change in both repos.
 - **Read aloud on OpenClaw** (`OpenClawSpeech.swift`): `tts.speak` answers with the whole clip in one frame on
   the app's one socket, refuses text over 4,096 characters and gives a provider 30 seconds. So a reply goes a few
   sentences at a time, and the WAV or MP3 clips are joined into the one clip the app plays. Two limits above the
-  adapter fail without a word. A frame over the socket's limit closes the connection under every chat, so the
-  limit follows hello-ok's `policy.maxPayload`. And `DirectHermesCoreRequestScope.perform` refuses a result over
-  2 MiB: that is lifted for speech on OpenClaw only, so on Hermes a clip past about 1.5 MB of audio stops there.
+  adapter fail without a word. A frame over the socket's limit closes the connection under every chat, and
+  URLSession may not take a new limit once the socket is open. So an OpenClaw socket opens for 32 MiB
+  (`DirectHermesClient.socketLimit`), and the reader then refuses a frame over hello-ok's `policy.maxPayload`.
+  And `DirectHermesCoreRequestScope.perform` refuses a result over 2 MiB, except speech, which may be the 8 MiB
+  clip the app plays, on Hermes and OpenClaw alike (`resultLimit`).
+- **An OpenClaw computer without the plugin** has no older plugin to update: Bighelp's plugin is optional there
+  and set up by hand. A page that needs it says so with `OpenClawPlugin`, never "Update the plugin" or "a newer
+  Hermes", and a page OpenClaw has nothing for (Built-in apps, Composio, the credential vault, Spaces) isn't
+  offered (`WorkspaceOwner.isOpenClaw`, `BighelpConfiguredHost.isOpenClaw`). What the Gateway answers itself must
+  not wait for the plugin: Activities reads through `AgentBoardStore.gatewayWork` while there are no boards, and a
+  bot's Files tab uses the Gateway's own calls with or without it (`OpenClawBotFiles`).
 - **Voice settings on OpenClaw** (`OpenClawVoiceSettingsClient`): the same store and screens as on Hermes. A
   Gateway has one speech provider for every bot (`tts.setProvider`), and a bot's own voice and model apply only
   through its Talk speech provider (`talk.speak`), so they show for that provider alone. Its voices and models

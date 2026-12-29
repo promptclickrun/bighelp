@@ -16,6 +16,7 @@ final class OpenClawPrompts {
         let expiresAtMs: Int
         let request: DirectHermesServerRequest
         let questions: [Question]
+        var locked = false
 
         var cancellation: Message {
             .event(.init(type: "request.cancel", sessionID: request.sessionID, payload: [
@@ -153,6 +154,7 @@ final class OpenClawPrompts {
         let localID = UUID().uuidString
         var params: Object
         var questions: [Question] = []
+        var locked = false
         if method == "approval" {
             guard payload["approvalKind"] == .string(plugin ? "plugin" : "exec") || (!plugin && payload["approvalKind"] == nil),
                   payload["canDecide"] == nil || payload["canDecide"] == .boolean(true),
@@ -195,7 +197,20 @@ final class OpenClawPrompts {
                       !questions.contains(where: { $0.id == question.id }) else { return nil }
                 questions.append(question)
             }
-            if questions.count == 1 {
+            if questions.contains(where: \.locked) {
+                // A secret never travels over unencrypted HTTP. Dropping the request left the bot
+                // waiting it out (15 minutes) with nothing on screen, so show a card that can only
+                // skip: no field, and a skip is all it ever sends.
+                let asked = questions.compactMap { $0.params["question"]?.string } + [
+                    "This connection uses unencrypted HTTP, so Bighelp won't send a secret over it. "
+                        + "Answer in OpenClaw on the computer, or connect over HTTPS. "
+                        + "Skip tells the bot that no answer came."]
+                let text = asked.joined(separator: "\n\n")
+                guard text.utf8.count <= 65_536 else { return nil }
+                params = ["question": .string(text), "choices": .array([.string("Skip")]),
+                          "multi_select": .boolean(false), "allows_custom_response": .boolean(false)]
+                locked = true
+            } else if questions.count == 1 {
                 params = questions[0].params
             } else {
                 params = ["questions": .array(questions.map { .object($0.params) })]
@@ -208,7 +223,7 @@ final class OpenClawPrompts {
         params["session_id"] = .string(runtime)
         let request = DirectHermesServerRequest(id: localID, method: method, params: params)
         entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
-                                      request: request, questions: questions)
+                                      request: request, questions: questions, locked: locked)
         return request
     }
 
@@ -235,7 +250,9 @@ final class OpenClawPrompts {
             return (entry.plugin ? "plugin.approval.resolve" : "exec.approval.resolve",
                     ["id": id, "decision": .string(decision)], entry.physicalID)
         }
-        if fields.isEmpty { return ("question.resolve", ["id": id, "cancel": .boolean(true)], entry.physicalID) }
+        if fields.isEmpty || entry.locked {
+            return ("question.resolve", ["id": id, "cancel": .boolean(true)], entry.physicalID)
+        }
         guard fields.count == 1 else { throw DirectHermesError.invalidResponse }
         var answers: Object = [:]
         if entry.questions.count == 1 {
@@ -328,6 +345,8 @@ final class OpenClawPrompts {
         let allowedHosts: JSON?
         let allowEmpty: Bool
         let secret: Bool
+        /// A secret this connection may not carry.
+        let locked: Bool
         private var options: [Data: String] = [:]
 
         @MainActor
@@ -339,8 +358,9 @@ final class OpenClawPrompts {
                   row["isSecret"] == nil || row["isSecret"]?.boolean != nil,
                   row["answerFormat"] == nil || row["answerFormat"] == .string("lines") else { return nil }
             secret = row["isSecret"] == .boolean(true) || row["secretStore"] != nil
-            guard !secret || (secure && rows.isEmpty && row["desktop"] == nil && row["resource"] == nil),
+            guard !secret || (rows.isEmpty && row["desktop"] == nil && row["resource"] == nil),
                   row["secretStoreExisting"] == nil || row["secretStore"]?.object != nil else { return nil }
+            locked = secret && !secure
             if let binding = row["secretStore"] {
                 guard let store = binding.object, let name = text(store["name"], limit: 128),
                       name.range(of: "^[A-Z][A-Z0-9_]*$", options: .regularExpression) != nil,
@@ -377,7 +397,7 @@ final class OpenClawPrompts {
                 if let hosts = allowedHosts?.array {
                     lines.append("Allowed hosts  " + hosts.compactMap(\.string).joined(separator: ", "))
                 }
-            } else if secret { lines.append("This value will be sent to OpenClaw.") }
+            } else if secret, !locked { lines.append("This value will be sent to OpenClaw.") }
             if let message, message != question { lines.insert(message, at: 0) }
             var choices: [JSON] = []
             for choice in rows {

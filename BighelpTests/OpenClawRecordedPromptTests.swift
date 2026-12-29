@@ -188,4 +188,65 @@ struct OpenClawRecordedPromptTests {
         #expect(recorded.methods == ["sessions.describe"])
         #expect(recorded.requests.isEmpty)
     }
+
+    /// The card the chat draws for a request, as the app's prompt store reads it.
+    private func card(_ request: DirectHermesServerRequest) async throws -> DirectHermesPrompt {
+        let identity = NSObject()
+        let connection = DirectHermesPromptConnection(
+            owner: UUID(), principalIdentity: "host", clientIdentity: ObjectIdentifier(identity),
+            transportGeneration: .init(UUID())
+        )
+        let store = DirectHermesPromptStore()
+        store.beginConnection(connection)
+        defer { store.retireConnection(connection) }
+        try store.bind(profile: "default", runtimeID: Self.sessionID, visibleSessionID: "chat", connection: connection)
+        try store.setContract(.serverRequests, legacy: [], hostIdentity: "host", profile: "default",
+                              runtimeID: Self.sessionID, visibleSessionID: "chat")
+        let task = Task { await store.handle(request, connection: connection) }
+        for _ in 0..<100 where store.waitingPrompts().isEmpty { await Task.yield() }
+        let card = try #require(store.waitingPrompts().first)
+        task.cancel()
+        return card
+    }
+
+    @Test func aSecretAskedOverAPlainConnectionShowsACardThatCanOnlySkip() async throws {
+        for skip in [DirectHermesServerResponse.result(.object(["answer": .string("Skip")])), .result(.object([:]))] {
+            let recorded = try Recorded()
+            #expect(recorded.gateway.prompts.secureTransport == false)
+            let asked = try recorded.request(Self.secretQuestion)
+            let question = try #require(try await card(asked).clarification?.questions.first)
+            #expect(question.question.contains("OPS_SAMPLE_KEY") && question.question.contains("sample probe"))
+            #expect(question.question.contains("api.example.com"))
+            #expect(question.choices == ["Skip"])
+            // No field of any kind: nothing typed here may reach the Gateway over this connection.
+            #expect(question.gatewayInput == nil && !question.allowsCustomResponse)
+            #expect(!ClarificationAnswers.acceptsOwnWords([question.answerShape]))
+            recorded.replies["question.resolve"] = [.ok(.object(["status": .string("cancelled")]))]
+            #expect(await recorded.gateway.answer(asked, response: skip))
+            #expect(recorded.calls.last?.method == "question.resolve")
+            #expect(recorded.calls.last?.params == ["id": .string("ask_d5f9a3491e2e1e4bf70c9a2ca6787cda"), "cancel": .boolean(true)])
+        }
+        // Whatever the card sends back, a secret never leaves over a plain connection.
+        let recorded = try Recorded()
+        let asked = try recorded.request(Self.secretQuestion)
+        recorded.replies["question.resolve"] = [.ok(.object(["status": .string("cancelled")]))]
+        #expect(await recorded.gateway.answer(asked, response: .result(.object(["answer": .string("sample-value-123")]))))
+        #expect(!String(describing: recorded.calls).contains("sample-value-123"))
+        #expect(recorded.calls.last?.params["cancel"] == .boolean(true))
+    }
+
+    @Test func aSecretAskedOverAPrivateConnectionIsAnsweredInItsOwnField() async throws {
+        let recorded = try Recorded()
+        recorded.gateway.prompts.secureTransport = true
+        let asked = try recorded.request(Self.secretQuestion)
+        let question = try #require(try await card(asked).clarification?.questions.first)
+        #expect(question.gatewayInput?["isSecret"] == .boolean(true) && question.choices.isEmpty)
+        recorded.replies["question.resolve"] = [.ok(try Self.json(#"{"status":"answered","answers":{"answers":{"secret_value":["stored"]}}}"#))]
+        #expect(await recorded.gateway.answer(asked, response: .result(.object(["answer": .string("  sample-value-123 ")]))))
+        // The shape the real Gateway stored a value from.
+        #expect(recorded.calls.last?.params == [
+            "id": .string("ask_d5f9a3491e2e1e4bf70c9a2ca6787cda"),
+            "answers": .object(["answers": .object(["secret_value": .array([.string("  sample-value-123 ")])])]),
+            "secretStoreAllowedHosts": .array([.string("api.example.com")])])
+    }
 }

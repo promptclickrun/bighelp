@@ -271,7 +271,10 @@ extension OpenClawPromptTests {
         let secret: Object = ["questionId": .string("credential"), "question": .string("Provide a token"),
             "isSecret": .boolean(true), "options": .array([]),
             "secretStore": .object(["name": .string("SERVICE_TOKEN"), "kind": .string("secret"), "allowedHosts": hosts])]
-        #expect(receive(bridge, "question.requested", question([secret])).isEmpty)
+        // Over unencrypted HTTP the card can only skip (OpenClawRecordedPromptTests has the whole card).
+        let locked = try request(bridge, "question.requested", question([secret]))
+        #expect(locked.params["choices"] == .array([.string("Skip")]) && locked.params["gateway_input"] == nil)
+        _ = receive(bridge, "question.resolved", ["id": .string("remote")])
         bridge.secureTransport = true
         let ask = try request(bridge, "question.requested", question([secret, city]))
         let values: Object = ["credential": .string("  sample  "), "city": .string("Rome")]

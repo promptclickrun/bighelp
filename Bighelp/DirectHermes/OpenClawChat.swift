@@ -226,26 +226,11 @@ extension OpenClawGateway {
 
     func turn(_ session: OpenClawSession, method: String, params: Object) async throws -> JSON {
         let target: Object = ["sessionKey": .string(session.key), "sessionId": .string(session.id)]
-        if method == "session.interrupt" {
-            let interrupted: JSON = .object(["status": .string("interrupted")])
-            let withdrawn = await withdraw(session, target: target)
-            // Never use a key-only abort. That stops other runs, including
-            // a new conversation that replaced this physical session.
-            let active = session.row["activeRunIds"]?.array ?? []
-            let observed = session.runs.count == 1 ? session.runs.first : session.acceptedRun
-            if observed == nil, withdrawn { return interrupted }
-            guard let run = observed ?? (active.count == 1 ? active.first?.string : nil) else {
-                throw DirectHermesError.rpcRejected(code: 4004)
-            }
-            var stop = target
-            stop["runId"] = .string(run)
-            let reply = try await call("chat.abort", stop)
-            guard reply.object?["aborted"]?.boolean == true || withdrawn else { throw DirectHermesError.rpcRejected(code: 4004) }
-            return interrupted
-        }
-        guard canSend else { throw DirectHermesError.rpcRejected(code: 4030) }
+        if method != "session.interrupt", !canSend { throw DirectHermesError.rpcRejected(code: 4030) }
+        // Stop waits its turn too: a send still on its way is then the reply it stops.
         try await admit(session.id)
         defer { release(session.id) }
+        if method == "session.interrupt" { return try await stop(session, target: target) }
         var text = params["text"]?.string ?? ""
         if method == "slash.exec" { text = params["command"]?.string ?? "" }
         if method == "command.dispatch", let name = params["name"]?.string {
@@ -313,6 +298,11 @@ extension OpenClawGateway {
         // A command is run by the Gateway at once. It is no message waiting for the bot.
         let command = text.drop(while: \.isWhitespace).first.map { "/!".contains($0) } ?? false
         let receipt = try await send(request, waitingIn: busy && !side && !command ? session : nil)
+        // The Gateway answers "/stop" as it answers Stop: with what it stopped, and no run of the command's own.
+        if !side, receipt.object?["runId"] == nil, let stopped = receipt.object?["aborted"]?.boolean {
+            if method == "prompt.submit" { return .object(["status": .string("queued")]) }
+            return .object(["output": .string(stopped ? "Stopped." : "Nothing was running.")])
+        }
         guard let run = receipt.object?["runId"]?.string,
               ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
             throw DirectHermesError.invalidResponse

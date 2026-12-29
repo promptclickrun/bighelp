@@ -18,6 +18,138 @@ struct OpenClawStopTests {
         return recording
     }
 
+    /// The Gateway's hello, for the tests that put recorded answers in an order of their own.
+    private func hello(_ gateway: OpenClawGateway) throws {
+        let methods = ["agents.list", "sessions.list", "chat.history", "chat.send", "chat.abort", "sessions.describe"]
+        _ = try gateway.receive(.object([
+            "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+    }
+
+    // MARK: - Stop
+
+    /// Hermes answers Stop the same whether or not a turn ran. The Gateway answers a Stop that finds
+    /// nothing with `aborted: false`, which was shown as "The active turn could not be stopped".
+    @Test func stopWithNothingRunningIsNoFailure() async throws {
+        let recording = try await recording("stop-nothing-running")
+        #expect(recording.answers == ["streaming", "interrupted", "streaming"])
+        #expect(recording.errors.isEmpty)
+        #expect(recording.turnsStarted == 2)
+        #expect(recording.working == [true, false, true, false])
+        #expect(recording.replies == ["DONE_FIRST [Received, answer]", "AFTER_STOP [Received, answer]"])
+    }
+
+    @Test func aSecondStopIsNoFailure() async throws {
+        let recording = try await recording("stop-twice")
+        #expect(recording.answers == ["streaming", "interrupted", "interrupted", "streaming"])
+        #expect(recording.errors.isEmpty)
+        #expect(recording.turnsStarted == recording.turnsEnded)
+        #expect(recording.replies == ["\(slow(6)) [Received, answer]", "AFTER_STOP [Received, answer]"])
+    }
+
+    /// The Gateway answers `/stop` as it answers Stop, with no run of the command's own. The app read
+    /// that as a lost receipt: "delivery is unconfirmed", and Send off until the chat was opened again.
+    @Test func stopTypedWhileTheBotWorksIsTaken() async throws {
+        let recording = try await recording("stop-command-while-busy")
+        #expect(recording.answers == ["streaming", "queued", "streaming"])
+        #expect(recording.errors.isEmpty)
+        #expect(recording.turnsStarted == 2)
+        #expect(recording.turnsEnded == 2)
+        #expect(recording.completions.first?["status"] == .string("interrupted"))
+        #expect(recording.replies == ["\(slow(6)) [Received, answer]", "AFTER_STOP [Received, answer]"])
+    }
+
+    @Test func stopTypedWithNothingRunningAnswersInWords() async throws {
+        let recording = try await recording("stop-command-while-idle")
+        #expect(recording.answers == ["streaming", "Nothing was running.", "streaming"])
+        #expect(recording.errors.isEmpty)
+        #expect(recording.replies == ["DONE_FIRST [Received, answer]", "AFTER_STOP [Received, answer]"])
+    }
+
+    /// The Gateway lets only the device that started a reply stop it. The app said "Hermes refused to
+    /// stop this turn (unauthorized). Try again.", and trying again never worked.
+    @Test func aReplyAnotherDeviceStartedSaysWhyStopIsRefused() async throws {
+        let recording = try await recording("stop-from-another-device")
+        let refusal = try #require(recording.errors.first)
+        #expect(recording.errors.count == 1)
+        #expect(refusal as? DirectHermesError == .rpcRejected(code: 4030))
+        let line = "Another device started this reply, and only that device can stop it. A device that manages the Gateway can stop any reply."
+        #expect(ChatStopFailure.message(for: refusal) == line)
+        // The reply goes on until its own device stops it, and the chat follows it to its end.
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false])
+        #expect(recording.completions.last?["status"] == .string("interrupted"))
+        // Hermes' own refusals read as before.
+        #expect(ChatStopFailure.message(for: DirectHermesError.rpcRejected(code: 4030, message: .init("forbidden")))
+            == "Hermes refused to stop this turn (forbidden). Try again.")
+        #expect(ChatStopFailure.message(for: DirectHermesError.rpcRejected(code: -32000, message: .init("busy", openClaw: true)))
+            == "OpenClaw refused to stop this turn (busy). Try again.")
+    }
+
+    /// Stop pressed while the send is still on its way: the adapter knew no run yet and refused.
+    @Test func stopWhileTheSendIsOnItsWayStopsThatReply() async throws {
+        var calls: [String] = []
+        var release: CheckedContinuation<Void, Never>?
+        var sending: CheckedContinuation<Void, Never>?
+        let gateway = OpenClawGateway(scope: "fixture") { method, params in
+            calls.append(method)
+            switch method {
+            case "chat.send":
+                sending?.resume()
+                await withCheckedContinuation { release = $0 }
+                return .object(["runId": params["idempotencyKey"] ?? .null, "status": .string("started"), "messageSeq": .integer(1)])
+            case "chat.abort":
+                return .object(["ok": .boolean(true), "aborted": .boolean(true), "runIds": .array([params["runId"] ?? .null])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        try hello(gateway)
+        try gateway.remember(["sessionId": .string("physical"), "key": .string("agent:main:bighelp:chat")], profile: "default").attached = true
+        async let sent = gateway.rpc("prompt.submit", ["session_id": .string("physical"), "text": .string("Hello"),
+                                                        "submission_id": .string("submission")])
+        await withCheckedContinuation { sending = $0 }
+        async let stopped = gateway.rpc("session.interrupt", ["session_id": .string("physical")])
+        for _ in 0..<20 { await Task.yield() }
+        release?.resume()
+        #expect(try await sent.object?["status"] == .string("streaming"))
+        #expect(try await stopped.object?["status"] == .string("interrupted"))
+        #expect(calls == ["chat.send", "chat.abort"])
+    }
+
+    /// The Gateway has nothing to stop and lists nothing, but the chat still shows a turn: Stop ends it,
+    /// so the chat can take the next message.
+    @Test func stopEndsATurnTheGatewayNoLongerRuns() async throws {
+        var calls: [String] = []
+        var published: [String] = []
+        let key = "agent:main:bighelp:chat"
+        let gateway = OpenClawGateway(scope: "fixture") { method, _ in
+            calls.append(method)
+            switch method {
+            case "chat.abort": return .object(["ok": .boolean(true), "aborted": .boolean(false), "runIds": .array([])])
+            case "sessions.describe":
+                return .object(["session": .object(["key": .string(key), "sessionId": .string("physical"),
+                    "hasActiveRun": .boolean(false), "activeRunIds": .array([])])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        try hello(gateway)
+        gateway.publish = { messages in
+            for case .event(let event) in messages {
+                published.append(event.type + (event.payload["running"]?.boolean.map { " running=\($0)" } ?? ""))
+            }
+        }
+        let session = try gateway.remember(["sessionId": .string("physical"), "key": .string(key)], profile: "default")
+        session.attached = true
+        session.acceptedRun = "lost"
+        let answer = try await gateway.rpc("session.interrupt", ["session_id": .string("physical")])
+        #expect(answer.object?["status"] == .string("interrupted"))
+        #expect(calls == ["chat.abort", "sessions.describe"])
+        #expect(published == ["message.complete", "session.info running=false"])
+        #expect(!session.running)
+    }
+
     // MARK: - A reply the provider fails
 
     /// Hermes ends a failed turn with `status: "error"`, its account of the failure as the reply and an

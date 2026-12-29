@@ -197,5 +197,59 @@ extension OpenClawGateway {
         }
         return withdrawn
     }
+
+    /// Stop, as Hermes takes it: it ends what works in the chat, and it is no failure to find nothing left
+    /// to stop (a second Stop, or one in the moment the reply ends).
+    func stop(_ session: OpenClawSession, target: Object) async throws -> JSON {
+        let interrupted: JSON = .object(["status": .string("interrupted")])
+        var stopped = await withdraw(session, target: target)
+        // Never use a key-only abort. That stops other runs, including
+        // a new conversation that replaced this physical session.
+        let seen = [session.runs.count == 1 ? session.runs.first : session.acceptedRun].compactMap { $0 }
+        var runs = seen
+        if seen.isEmpty, !stopped {
+            // Nothing seen on this socket. The Gateway names what works, if anything does.
+            try await refresh(session)
+            runs = (session.row["activeRunIds"]?.array ?? []).compactMap(\.string)
+        }
+        var refusal: DirectHermesError?
+        for run in runs {
+            var stop = target
+            stop["runId"] = .string(run)
+            do {
+                if try await call("chat.abort", stop).object?["aborted"]?.boolean == true { stopped = true }
+            } catch let error as DirectHermesError {
+                refusal = refusal ?? error
+            }
+        }
+        if stopped { return interrupted }
+        if case .rpcRejected(_, let message) = refusal, message.text == "unauthorized" {
+            // The Gateway's rule, in words a person can act on. Trying again never works.
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "Another device started this reply, and only that device can stop it. "
+                    + "A device that manages the Gateway can stop any reply.", openClaw: true))
+        }
+        if let refusal { throw refusal }
+        if session.running {
+            if !seen.isEmpty { try await refresh(session) }
+            if session.row["hasActiveRun"] != .boolean(true) { publish?(settle(session)) }
+        }
+        return interrupted
+    }
+
+    /// The Gateway has nothing to stop in this chat and lists nothing as working, so the turn the app
+    /// still shows is over. Left as it was, the chat would refuse every message as a steer.
+    func settle(_ session: OpenClawSession) -> [Wire] {
+        let said = session.runs.first.flatMap { session.partial[$0] } ?? ""
+        session.runs = []
+        session.acceptedRun = nil
+        session.partial = [:]
+        session.said = [:]
+        session.waiting = []
+        _ = session.takeAnnounced()
+        return [session.event("message.complete", ["text": .string(said), "status": .string("interrupted")]),
+                session.event("session.info", ["running": .boolean(session.running), "stored_session_id": .string(session.id),
+                                               "profile_name": .string(session.profile)])]
+    }
 }
 

@@ -195,6 +195,42 @@ def called():
         return {**seen, "instructions": minted.get("instructions", "")}
 
 
+def templated():
+    """The Template Catalog tools with a stand-in for the catalog's web address, which answers the
+    made-up catalog bighelp-plugin's own tests use."""
+    from host import Host
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        (root / "workspace").mkdir()
+        host = Host(root / "state", {"defaultProfile": "default", "profiles": {"default": str(root / "workspace")}})
+        from loopdy_plugin import template_catalog, template_tools
+        document = {"schemaVersion": 1, "revision": "rev-1", "agents": [{
+            "id": "anchor", "name": "Anchor", "role": "Steady daily planner", "vibe": "Grounded",
+            "instructions": "You are {{agent_name}}. Help with {{focus_area}} every morning.",
+            "category": "productivity", "source": "bighelp", "updatedAt": "2026-06-01T00:00:00Z"}],
+            "blueprints": [{"id": "feed-productivity-1", "board": "feed", "category": "productivity", "source": "bighelp",
+                            "text": "Every Monday, list the three [projects] that need me most.",
+                            "updatedAt": "2026-08-15T00:00:00Z"}]}
+        token = host.current.set(host.homes["default"])
+        template_tools.catalog_client()._fetch = lambda url, headers, **limits: template_catalog.Response(
+            status=200, headers={"etag": '"rev-1"'}, body=json.dumps(document).encode(), url=url)
+        host.current.reset(token)
+
+        async def run():
+            chat = {"profile": "default", "sessionId": "chat1"}
+            await host.dispatch({"op": "session", "id": "1", **chat})
+            call = lambda name, args: host.dispatch({"op": "tool", "id": "2", "name": name, "args": args, **chat})
+            return {"names": sorted(name for name in host.registry("default").tools if name.startswith("bighelp_templates_")),
+                    "search": json.loads(await call("bighelp_templates_search", {"query": "monday", "kind": "blueprint"})),
+                    "get": json.loads(await call("bighelp_templates_get", {"id": "anchor"})),
+                    "fill": json.loads(await call("bighelp_templates_fill", {
+                        "id": "anchor", "agent_name": "Juniper", "values": {"focus_area": "the garden"}}))}
+
+        seen = asyncio.run(run())
+        host.close()
+        return seen
+
+
 class HostTests(unittest.TestCase):
     def run_case(self, names):
         result = subprocess.run([sys.executable, "-B", __file__, json.dumps(names)], capture_output=True, text=True,
@@ -251,6 +287,13 @@ class HostTests(unittest.TestCase):
         # A line the Gateway could not write is given back, and taken at the next send.
         self.assertEqual(seen["after_release"][1]["saved"], ["a2"])
 
+    def test_a_bot_can_search_read_and_fill_catalog_templates_but_not_make_an_agent(self):
+        seen = self.run_case({"templated": True})
+        self.assertEqual(seen["names"], ["bighelp_templates_fill", "bighelp_templates_get", "bighelp_templates_search"])
+        self.assertEqual([row["id"] for row in seen["search"]["templates"]], ["feed-productivity-1"])
+        self.assertEqual(seen["get"]["template"]["id"], "anchor")
+        self.assertIn("You are Juniper. Help with the garden every morning.", json.dumps(seen["fill"]))
+
     def test_without_conversation_access_no_alert_is_promised(self):
         seen = self.run_case({"alerted": False})
         self.assertEqual({seen["capabilities"][key] for key in
@@ -273,7 +316,7 @@ class HostTests(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1].startswith("{"):
         case = json.loads(sys.argv[1])
-        print(json.dumps(called() if "called" in case else alerted(case["alerted"]) if "alerted" in case
-                         else observed(case)))
+        print(json.dumps(templated() if "templated" in case else called() if "called" in case
+                         else alerted(case["alerted"]) if "alerted" in case else observed(case)))
     else:
         unittest.main()

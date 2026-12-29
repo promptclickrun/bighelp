@@ -42,7 +42,9 @@ permission_declined, don't retry it in this chat. Health trends: bighelp_render_
 - iphone_appearance sets Bighelp's look (mode, chat color).
 - iphone_navigation opens a page in the app to show where something is: call places with the user's words, \
 then open the best match.
-- Something interactive (a tool, a live dashboard): bighelp_show_app, an HTML page opened from a card.`;
+- Something interactive (a tool, a live dashboard): bighelp_show_app, an HTML page opened from a card.
+- Ready-made agents and board tasks from Bighelp's Template Catalog: bighelp_templates_search, then \
+bighelp_templates_get and bighelp_templates_fill. The user makes the agent in the app (New Bot, Templates).`;
 
 // The tools a scheduled task has too: they write to the user's boards, alert the phone or
 // draw a card, and need no chat, no answer and no phone.

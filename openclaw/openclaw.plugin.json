@@ -47,7 +47,10 @@
       "bighelp_update_app_data",
       "bighelp_draft_contact",
       "bighelp_draft_event",
-      "bighelp_offer_photo_action"
+      "bighelp_offer_photo_action",
+      "bighelp_templates_search",
+      "bighelp_templates_get",
+      "bighelp_templates_fill"
     ],
     "conversationAccess": [
       "read"
@@ -216,6 +219,15 @@
       "optional": true
     },
     "bighelp_offer_photo_action": {
+      "optional": true
+    },
+    "bighelp_templates_search": {
+      "optional": true
+    },
+    "bighelp_templates_get": {
+      "optional": true
+    },
+    "bighelp_templates_fill": {
       "optional": true
     },
     "bighelp_send_notification": {

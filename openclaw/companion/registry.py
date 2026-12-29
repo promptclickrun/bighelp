@@ -5,7 +5,8 @@ from collections import defaultdict
 import json
 import re
 
-from loopdy_plugin import agent_board, device_tools, html_apps, image_drafts, notify_tool, people, tools
+from loopdy_plugin import (agent_board, device_tools, html_apps, image_drafts, notify_tool, people,
+                           template_tools, tools)
 from loopdy_plugin.store import BighelpStore
 
 
@@ -17,6 +18,8 @@ HERMES_WORDING = (
     r"If Hermes has progressively disclosed this tool), (?:use|run it through) tool_search, "
     r"tool_describe,? and tool_call[^.]*\.",
     r"Call this tool directly; it must not be routed through[^.]*\.",
+    r"Call it directly when it is in your tool list; when Hermes has hidden it, use tool_search, "
+    r"tool_describe and tool_call[^.]*\.",
     r"; see the bighelp-feed-and-ideas skill",
 )
 
@@ -31,8 +34,15 @@ class Registry:
         tools.register(self, profile=profile, store=store)
         for module in (agent_board, people, device_tools, html_apps, image_drafts, notify_tool):
             module.register(self)
+        # The Template Catalog, to search, read and fill. Making an agent from a template is done in
+        # the app: the tool for it creates a Hermes profile behind Hermes' own approval prompt.
+        template_tools.register(self, tools=template_tools.TemplateTools(
+            catalog=lambda: template_tools.catalog_client().catalog(), allowed=lambda: False,
+            approve=lambda *_: {"approved": False}, unattended=lambda: "approvals_unavailable", profiles=None))
 
     def register_tool(self, *, name, schema, handler, **kwargs):
+        if name == template_tools.CREATE_TOOL:
+            return
         description = schema["description"]
         for pattern in HERMES_WORDING:
             description = re.sub(pattern, "", description, flags=re.S)

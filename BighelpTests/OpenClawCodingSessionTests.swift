@@ -114,6 +114,17 @@ struct OpenClawCodingSessionTests {
         #expect(request["projectId"] == .string("orchard") && request["cwd"] == nil && request["worktree"] == nil)
     }
 
+    @Test func anOrdinaryPairingPicksABotsActiveProjectAndChangesNone() async throws {
+        let scripted = try gateway()
+        let picked = try await scripted.gateway.rpc("projects.set_active", ["profile": .string("default"), "id": .string("orchard")])
+        #expect(picked.object?["active_id"] == .string("orchard"))
+        #expect(try await scripted.gateway.rpc("projects.list", ["profile": .string("default")]).object?["active_id"] == .string("orchard"))
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await scripted.gateway.rpc("projects.update", ["profile": .string("default"), "id": .string("orchard"), "name": .string("Shed")])
+        }
+        #expect(Set(scripted.methods) == ["projects.list"])
+    }
+
     @Test func aManagementPairingStillNamesTheFolder() async throws {
         let scripted = try gateway(scopes: Self.ordinary + ["operator.admin"])
         _ = try await catalog(scripted, folder: "/home/sample/loose").create(kind: .direct, agentIDs: ["default"])

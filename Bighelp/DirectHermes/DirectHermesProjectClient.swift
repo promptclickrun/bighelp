@@ -103,7 +103,10 @@ final class DirectHermesProjectClient: HermesWorkspaceCatalogClient {
             guard resolveSession(sessionID) == coordinate else { throw WorkspaceClientError.outcomeUnknown }
             return try catalog(refreshed, sessionProjectID: id)
         }
-        try scope.require(.projectsEdit, profile: profile)
+        // On OpenClaw the active project is kept here, not on the Gateway, so an ordinary pairing can pick one.
+        if (scope.workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw != true {
+            try scope.require(.projectsEdit, profile: profile)
+        }
         let selected = try await scope.perform(.projectsSetActive, ["profile": .string(profile), "id": .string(id)])
         guard selected["active_id"]?.string == id else { throw WorkspaceClientError.outcomeUnknown }
         let result = try await load(agentID: profile)

@@ -472,6 +472,37 @@ struct OpenClawBusySendTests {
                                       "QUEUED_OK [Received, answer]"])
     }
 
+    /// Hermes' Stop clears its queue and drops a steer nobody read yet; OpenClaw's stops one run and
+    /// starts on the next waiting message at once.
+    @Test func stopAlsoWithdrawsWhatWaitsBehindTheReply() async throws {
+        let recording = try OpenClawRecording("stop-with-queue-and-steer")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "queued", "interrupted"])
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(4)) [Received, answer]"])
+        #expect(recording.gateway.sessions.values.allSatisfy { !$0.running })
+    }
+
+    @Test func stopBetweenQueuedTurnsEndsTheWait() async throws {
+        let recording = try OpenClawRecording("stop-between-queued-turns")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "interrupted"])
+        #expect(recording.turnsStarted == recording.turnsEnded)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(12)) [Received, answer]"])
+        #expect(recording.gateway.sessions.values.allSatisfy { !$0.running })
+    }
+
+    @Test func interruptAndSendDropsTheOldQueue() async throws {
+        let recording = try OpenClawRecording("interrupt-and-send")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued", "interrupted", "streaming"])
+        #expect(recording.turnsStarted == 2)
+        #expect(recording.replies.count == 2)
+        #expect(recording.replies.last == "AFTER_INTERRUPT [Received, answer]")
+    }
+
     /// The chat's frames are throttled: "Let me check" was all that streamed of the first message.
     @Test func whatTheBotSaysBeforeAToolIsAMessageOfItsOwn() async throws {
         let recording = try OpenClawRecording("talk-then-tool")

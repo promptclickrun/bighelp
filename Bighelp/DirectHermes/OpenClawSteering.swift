@@ -155,5 +155,19 @@ extension OpenClawGateway {
         }
         return [session.event("message.start")]
     }
+
+    /// Hermes' Stop also clears its queue and drops a steer the bot has not read. OpenClaw's stops one run
+    /// and starts on the next waiting message at once, so take back what was sent from here first.
+    func withdraw(_ session: OpenClawSession, target: Object) async -> Bool {
+        var withdrawn = false
+        for run in session.waiting {
+            var stop = target
+            stop["runId"] = .string(run)
+            guard (try? await call("chat.abort", stop))?.object?["aborted"]?.boolean == true else { continue }
+            withdrawn = true
+            forget(run, in: session, interrupted: true)
+        }
+        return withdrawn
+    }
 }
 

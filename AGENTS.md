@@ -425,6 +425,11 @@ change in both repos.
   A failed run ends as Hermes' failed final (`status: "error"`, `error_surface`): any other status leaves Send
   off. A restarted Gateway refuses sends for its first seconds and says to ask again. Recorded frames:
   `BighelpTests/Fixtures/OpenClawStop` (`OpenClawStopTests`).
+- **One Bot Chat per bot on OpenClaw:** the app knows a bot's ongoing chat by its title alone (`isBotChat`), and a
+  chat keeps the title it was made with on the Gateway. So `OpenClawSession.title` gives "Bot Chat" only to the
+  `canonical` one, the newest that wasn't retired, and any other the title of one set aside, as on Hermes.
+- **A read that failed after an OpenClaw restart says nothing:** the Gateway takes connections some seconds before
+  its plugin's routes answer (503). Keep what was known and ask again for a while (`OpenClawGatewayStatus`).
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
   the saved history after this device's own turn. A reply segment Hermes completes live takes the time it
   arrived (`DirectHermesProjection.accept(_:arrivedAt:)`); a replay takes none, since it ended at a time the
@@ -833,7 +838,12 @@ Code mode.
   `SessionStartRuntime.worktree`): a worktree made first belongs to nobody, and an ordinary pairing can't start a
   chat in it. OpenClaw names the branch `openclaw/<name>` and picks the folder, so the launch's destination holds the
   project's folder until the session answers. An ordinary pairing names a folder by its project, never by path
-  (`OpenClawGateway.place`). What needs management (YOLO, another folder) is refused before anything is made.
+  (`OpenClawGateway.place`). What needs management (YOLO, another folder) is refused before anything is made. The
+  picked branch goes out as it is: a Gateway that just started lists no branches yet, and refuses one that is gone.
+- OpenClaw removes a chat's worktree after a week without use, and a message never brings it back.
+  `OpenClawGateway.bringBackWorktree` does before each new turn where the pairing manages the Gateway; elsewhere it
+  refuses the message in Bighelp's words, so it stays in the box. It never restores without the saved copy: a fresh
+  checkout would pass for the bot's lost work.
 - Git may act in a project's linked worktrees only when the main folder's latest snapshot lists them
   (`DirectHermesStockGitClient.isProjectWorktree`). No other path is ever a target.
 - Hermes puts worktrees in `<repo>/.worktrees/`, which the main checkout sees as an untracked folder (git names

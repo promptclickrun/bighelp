@@ -612,4 +612,76 @@ struct OpenClawSpeechTests {
         #expect(OpenClawGateway.muLaw(1_000) == 0xce)
         #expect(OpenClawGateway.muLaw(-1_000) == 0x4e)
     }
+
+    // MARK: Live voice readiness
+
+    private let chat = "agent:main:bighelp:09755202-4734-447a-98cf-8fe709470a7c"
+
+    /// talk.catalog's realtime group on a Gateway with an OpenAI API key and no ChatGPT sign-in.
+    private func catalog(configured: Bool) throws -> JSON {
+        try decoded(#"{"realtime":{"ready":\#(configured),"providers":[{"id":"openai","label":"OpenAI Realtime Voice","configured":\#(configured),\#(configured ? #""authRoute":"api-key","# : "")"modes":["realtime"],"brains":["agent-consult"],"defaultModel":"gpt-live-1","models":["gpt-realtime-2.1","gpt-realtime-2.1-mini","gpt-realtime-2","gpt-live-1","gpt-live-1.2","gpt-live-1-codex","gpt-live-1.1-codex"],"transports":["webrtc","gateway-relay"]}]}}"#)
+    }
+
+    private func voiceStatus(_ gateway: OpenClawGateway, provider: String) async throws -> [String: JSON] {
+        let row: [String: JSON] = ["key": .string(chat), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000)]
+        try gateway.remember(row, profile: "default").attached = true
+        return try await gateway.talk("native.voice.status", ["agentId": .string("default"), "sessionId": .string("a"),
+                                                              "provider": .string(provider)])
+    }
+
+    @Test func liveVoiceIsOfferedOnlyForTheModelTheGatewayCanStart() async throws {
+        var asked = [[String: JSON]]()
+        let gateway = try gateway { method, params in
+            if method == "sessions.describe" {
+                return .object(["session": .object(["key": .string(chat), "sessionId": .string("a")])])
+            }
+            #expect(method == "talk.catalog")
+            asked.append(params)
+            // Without a model the catalog answers for the Gateway's own default, gpt-live-1.
+            return try catalog(configured: params["model"] != .string("gpt-live-1.1-codex"))
+        }
+        let subscription = try await voiceStatus(gateway, provider: "codex_subscription")
+        #expect(subscription["available"] == .boolean(false))
+        #expect(subscription["enabled"] == .boolean(true))
+        let key = try await voiceStatus(gateway, provider: "api_key")
+        #expect(key["available"] == .boolean(true))
+        #expect(asked == [
+            ["sessionKey": .string(chat), "provider": .string("openai"), "model": .string("gpt-live-1.1-codex")],
+            ["sessionKey": .string(chat), "provider": .string("openai"), "model": .string("gpt-live-1")]
+        ])
+    }
+
+    @Test func liveVoiceWaitsWhileTheCatalogWarms() async throws {
+        // From the Gateway's source, not seen live: the first read after a start can answer this.
+        let warming = try refusal(#"{"code":"UNAVAILABLE","message":"Talk catalog is warming; retry shortly","retryable":true,"retryAfterMs":250,"details":{"reason":"talk-catalog-warming"}}"#)
+        var reads = 0
+        let gateway = try gateway { method, _ in
+            if method == "sessions.describe" {
+                return .object(["session": .object(["key": .string(chat), "sessionId": .string("a")])])
+            }
+            reads += 1
+            if reads < 3 { throw warming }
+            return try catalog(configured: true)
+        }
+        let status = try await voiceStatus(gateway, provider: "api_key")
+        #expect(status["available"] == .boolean(true))
+        #expect(reads == 3)
+    }
+
+    @Test func anOlderCatalogThatTakesNoModelIsAskedAsBefore() async throws {
+        // The closed schema's refusal, as a real Gateway words it for a property it doesn't know.
+        let unknown = try refusal(#"{"code":"INVALID_REQUEST","message":"invalid talk.catalog params: at root: unexpected property 'provider'"}"#)
+        var asked = [Set<String>]()
+        let gateway = try gateway { method, params in
+            if method == "sessions.describe" {
+                return .object(["session": .object(["key": .string(chat), "sessionId": .string("a")])])
+            }
+            asked.append(Set(params.keys))
+            if params["model"] != nil { throw unknown }
+            return try catalog(configured: true)
+        }
+        let status = try await voiceStatus(gateway, provider: "codex_subscription")
+        #expect(status["available"] == .boolean(true))
+        #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"]])
+    }
 }

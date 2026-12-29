@@ -561,6 +561,8 @@ extension OpenClawGateway {
         }
     }
 
+    private static func short(_ title: String) -> String { title.count > 60 ? title.prefix(59) + "…" : title }
+
     private static func kept(_ words: String) -> DirectHermesError {
         .rpcRejected(code: 4030, message: HermesRefusalMessage(words, openClaw: true))
     }
@@ -627,8 +629,7 @@ extension OpenClawGateway {
                         : words.contains("changed before deletion") ? "it changed in the meantime. Refresh, and look at it again"
                         : words
                     guard targets.count > 1 else { throw Self.kept("This chat stays: \(reason)") }
-                    let title = chat.title.count > 60 ? chat.title.prefix(59) + "…" : chat.title[...]
-                    throw Self.kept("\(done) of \(targets.count) chats deleted. “\(title)” and what came after it stay: \(reason)")
+                    throw Self.kept("\(done) of \(targets.count) chats deleted. “\(Self.short(chat.title))” and what came after it stay: \(reason)")
                 }
             }
             return .integer(targets.count)
@@ -657,8 +658,8 @@ extension OpenClawGateway {
                 guard let chat = chats.first(where: { $0.id == id }) else { throw DirectHermesError.rpcRejected(code: 4001) }
                 return chat
             }
-            guard !chosen.contains(where: { $0.row["isMain"] == .boolean(true) }) else {
-                throw Self.kept("A bot's main chat can't be deleted. Take it out of the selection")
+            if let main = chosen.first(where: { $0.row["isMain"] == .boolean(true) }) {
+                throw Self.kept("“\(Self.short(main.title))” is the bot's main chat and can't be deleted. Take it out of the selection")
             }
             return .object(["ok": .boolean(true), "deleted": try await remove(chosen)])
         case (.post, "prune"):

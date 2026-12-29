@@ -53,7 +53,7 @@ struct OpenClawComputerOperationsTests {
     static let roster = #"""
     [{"id":"main","name":"Main","workspace":"/home/sample/workspace","workspaceGit":false,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full"},
      {"id":"spare","name":"spare","identity":{"name":"spare"},"workspace":"/home/sample/workspace/spare","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514416389},
-     {"id":"tidy","name":"tidy","identity":{"name":"tidy"},"workspace":"/home/sample/workspace/tidy","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514414660}]
+     {"id":"tidy","name":"tidy","identity":{"name":"tidy"},"workspace":"/home/sample/thesis","workspaceGit":true,"agentRuntime":{"id":"auto","cloudPlacementSupported":false,"devicePlacementSupported":false,"source":"implicit"},"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"full","createdVia":"operator","creatorAgentId":null,"createdAt":1798514414660}]
     """#
     static let skillNames = #"{"skills":[{"name":"canvas"},{"name":"github"},{"name":"healthcheck"}]}"#
     static let deleted = #"""
@@ -63,25 +63,152 @@ struct OpenClawComputerOperationsTests {
     static let needsAdmin = #"{"code":"FORBIDDEN","message":"missing scope: operator.admin","details":{"code":"MISSING_SCOPE","missingScope":"operator.admin","requiredScopes":["operator.admin"]}}"#
     static let legacyOwner = #"{"code":"INVALID_REQUEST","message":"Agent \"spare\" owns the legacy shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry."}"#
 
-    /// A Gateway with three bots that removes one the way the real one did.
-    private func bots(scopes: [String] = admin) throws -> (OpenClawScriptedGateway, DirectHermesProfileLifecycleClient) {
-        let scripted = try OpenClawScriptedGateway(methods: ["agents.delete", "skills.status"], scopes: scopes)
+    /// The folders on the Gateway's computer: each with its files and when they were written, in milliseconds.
+    @MainActor private final class Folders {
+        /// The real roster's folders, as `workspace` in `agents.list`. `tidy` got one of the person's own.
+        var files: [String: [String: Int]] = [
+            "/home/sample/workspace/spare": ["SOUL.md": 1_798_514_416_000],
+            "/home/sample/thesis": ["SOUL.md": 1_798_514_414_000, "MEMORY.md": 1_798_514_500_000, "chapter1.md": 1_798_514_600_000]]
+        var trash: [String] = []
+
+        /// OpenClaw writes its templates into a bot's folder where they are missing, and leaves what is there.
+        func seed(_ folder: String, at time: Int) {
+            for name in ["AGENTS.md", "SOUL.md", "USER.md", "BOOTSTRAP.md"] where files[folder]?[name] == nil {
+                files[folder, default: [:]][name] = time
+            }
+        }
+    }
+
+    /// A Gateway with three bots that makes, moves and removes them the way the real one did.
+    private func bots(scopes: [String] = admin, folders: Folders? = nil, plugin: [String: Object]? = nil)
+        throws -> (OpenClawScriptedGateway, DirectHermesProfileLifecycleClient) {
+        let scripted = try OpenClawScriptedGateway(methods: ["agents.create", "agents.update", "agents.delete", "agents.files.list",
+            "skills.status", "chat.send"] + (plugin == nil ? [] : ["bighelp.preferences"]), scopes: scopes)
+        let folders = folders ?? Folders()
         scripted.agents = try #require(try OpenClawScriptedGateway.json(Self.roster).array)
+        var saved = plugin ?? [:]
+        var revisions = saved.mapValues { _ in 1 }
+        func index(_ id: JSON?) throws -> Int {
+            try #require(scripted.agents.firstIndex { $0.object?["id"] == id })
+        }
+        func folder(_ id: JSON?) throws -> String { try #require(scripted.agents[index(id)].object?["workspace"]?.string) }
         scripted.answer = { [unowned scripted] method, params in
             switch method {
             case "skills.status": return try OpenClawScriptedGateway.json(Self.skillNames)
+            case "agents.create":
+                #expect(Set(params.keys) == ["name", "agentId", "onboarding"])
+                let made = 1_798_600_000_000
+                let path = "/home/sample/workspace/" + (try #require(params["agentId"]?.string))
+                folders.seed(path, at: made - 800)
+                scripted.agents.append(.object(["id": params["agentId"] ?? .null, "name": params["name"] ?? .null,
+                                                "workspace": .string(path), "createdAt": .integer(made)]))
+                return .object(["ok": .boolean(true), "agentId": params["agentId"] ?? .null, "workspace": .string(path)])
+            case "agents.update":
+                let at = try index(params["agentId"])
+                let path = try #require(params["workspace"]?.string)
+                folders.seed(path, at: 1_798_600_001_000)
+                scripted.agents[at] = .object((scripted.agents[at].object ?? [:]).merging(["workspace": .string(path)]) { $1 })
+                return .object(["ok": .boolean(true), "agentId": params["agentId"] ?? .null])
+            case "agents.files.list":
+                let path = try folder(params["agentId"])
+                let files = ["AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md"].map { name -> JSON in
+                    guard let time = folders.files[path]?[name] else { return .object(["name": .string(name), "missing": .boolean(true)]) }
+                    return .object(["name": .string(name), "missing": .boolean(false), "updatedAtMs": .integer(time)])
+                }
+                return .object(["agentId": params["agentId"] ?? .null, "workspace": .string(path), "files": .array(files)])
             case "agents.delete":
                 if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
                 if params["agentId"] == .string("spare") { throw try scripted.refusal(Self.legacyOwner) }
                 #expect(params == ["agentId": .string("tidy")])
+                let path = try folder(params["agentId"])
                 scripted.agents.removeAll { $0.object?["id"] == .string("tidy") }
+                // A folder that another bot's folder holds, or lies in, stays. Any other goes to the Trash whole.
+                let shared = scripted.agents.compactMap { $0.object?["workspace"]?.string }.contains {
+                    $0 == path || path.hasPrefix($0 + "/") || $0.hasPrefix(path + "/")
+                }
+                if !shared, folders.files.removeValue(forKey: path) != nil { folders.trash.append(path) }
                 return try OpenClawScriptedGateway.json(Self.deleted)
+            case "bighelp.preferences":
+                guard params["agent"]?.string != nil, let item = params["item"]?.string,
+                      (try? index(params["agent"])) != nil else { throw DirectHermesError.invalidResponse }
+                if let value = params["value"]?.object {
+                    #expect(params["revision"]?.integer == revisions[item] ?? 0)
+                    saved[item] = value
+                    revisions[item, default: 0] += 1
+                    return .object(["revision": .integer(revisions[item] ?? 0)])
+                }
+                return .object(["revision": .integer(revisions[item] ?? 0), "value": saved[item].map(JSON.object) ?? .null])
             default: throw DirectHermesError.invalidResponse
             }
         }
         let host = try OpenClawAdaptedHost(scripted)
         let owner = host.owner
         return (scripted, DirectHermesProfileLifecycleClient(rpc: host, http: host, owner: owner, currentOwner: { owner }))
+    }
+
+    /// OpenClaw keeps a bot's instructions, its memory and the person's files in one folder. Hermes leaves a
+    /// bot's working folder alone, so this one stays too, and what goes to the Trash is an empty one.
+    @Test func deleteBotLeavesItsFolderAndEveryFileInIt() async throws {
+        let folders = Folders()
+        let (scripted, client) = try bots(folders: folders)
+        let review = try await client.prepareDelete(profileID: "tidy")
+        _ = try await client.delete(reviewed: review) { _ in }
+        #expect(folders.files["/home/sample/thesis"]?.keys.contains("chapter1.md") == true)
+        #expect(folders.trash == ["/home/sample/thesis-bighelp-deleted-tidy"])
+        #expect(!scripted.agents.contains { $0.object?["id"] == .string("tidy") })
+    }
+
+    @Test func aBotThatCouldNotBeDeletedHasItsFolderBack() async throws {
+        let folders = Folders()
+        let (scripted, client) = try bots(folders: folders)
+        let review = try await client.prepareDelete(profileID: "spare")
+        await #expect(throws: (any Error).self) { try await client.delete(reviewed: review) { _ in } }
+        #expect(scripted.agents[1].object?["workspace"] == .string("/home/sample/workspace/spare"))
+        // Beside the default bot's folder: inside it, the empty one would stay there for good.
+        #expect(scripted.calls.filter { $0.method == "agents.update" }.map { $0.params["workspace"] }
+            == [.string("/home/sample/workspace-bighelp-deleted-spare"), .string("/home/sample/workspace/spare")])
+        #expect(folders.trash.isEmpty)
+    }
+
+    /// The folder of a deleted bot is still there under its name.
+    @Test func aNewBotNeverStartsInTheFolderOfADeletedOne() async throws {
+        let folders = Folders()
+        folders.files["/home/sample/workspace/sam"] = ["SOUL.md": 1_798_000_000_000, "MEMORY.md": 1_798_000_100_000]
+        folders.files["/home/sample/workspace/sam-2"] = ["SOUL.md": 1_798_000_200_000]
+        let (scripted, _) = try bots(folders: folders)
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("sam")])
+        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/sam-3"))
+        #expect(folders.files["/home/sample/workspace/sam"]?["SOUL.md"] == 1_798_000_000_000)
+        // One whose name nobody had stays where OpenClaw put it.
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("robin")])
+        #expect(scripted.agents.last?.object?["workspace"] == .string("/home/sample/workspace/robin"))
+    }
+
+    /// The plugin keeps a bot's choices by its name, also after the bot is gone.
+    @Test func aNewBotHasNoneOfTheChoicesSavedForADeletedOne() async throws {
+        let old: [String: Object] = ["voice": ["voiceId": .string("deep")], "personalities": ["gruff": .object(["system_prompt": .string("Be gruff.")])],
+                                     "projects": ["abc": .object(["archived": .string("1")])], "avatar": ["found": .boolean(true)],
+                                     "display": ["description": .string("The old one")]]
+        let (scripted, _) = try bots(plugin: old)
+        #expect(scripted.gateway.workspace.sharedAvailable)
+        _ = try await scripted.gateway.rpc("profiles.create", ["name": .string("sam"), "description": .string("New")])
+        for item in ["voice", "personalities", "projects"] {
+            #expect(try await scripted.gateway.workspace.sharedRead("sam", item)?.value == [:])
+        }
+        #expect(try await scripted.gateway.workspace.sharedRead("sam", "avatar")?.value == ["found": .boolean(false)])
+        #expect(try await scripted.gateway.workspace.sharedRead("sam", "display")?.value == ["description": .string("New")])
+    }
+
+    /// Without the plugin they are on this device.
+    @Test func whatThisDeviceKeptForABotGoesWithIt() async throws {
+        let (scripted, client) = try bots()
+        let workspace = try #require(scripted.gateway.workspace as OpenClawWorkspace?)
+        let before = try await workspace.speechChoices(agent: "tidy")
+        try await workspace.setSpeech(.init(voice: "deep", model: "", speed: nil), before: before) { true }
+        #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "deep")
+        let review = try await client.prepareDelete(profileID: "tidy")
+        _ = try await client.delete(reviewed: review) { _ in }
+        #expect(try await workspace.speechChoices(agent: "tidy").value.voice == "")
     }
 
     @Test func deleteBotRemovesItFromTheGateway() async throws {
@@ -99,7 +226,7 @@ struct OpenClawComputerOperationsTests {
         let (scripted, client) = try bots(scopes: Array(Self.admin.dropLast()))
         #expect(!scripted.gateway.workspace.canDeleteAgents)
         let review = try await client.prepareDelete(profileID: "tidy")
-        await #expect(throws: HermesProfileLifecycleError.outcomeUnknown) {
+        await #expect(throws: HermesProfileLifecycleError.rejected("Deleting a bot needs this computer added with Manage this Gateway on")) {
             try await client.delete(reviewed: review) { _ in }
         }
         #expect(!scripted.methods.contains("agents.delete"))
@@ -114,7 +241,8 @@ struct OpenClawComputerOperationsTests {
     @Test func aBotTheGatewayKeepsIsStillThereAfterDelete() async throws {
         let (scripted, client) = try bots()
         let review = try await client.prepareDelete(profileID: "spare")
-        await #expect(throws: HermesProfileLifecycleError.outcomeUnknown) {
+        await #expect(throws: HermesProfileLifecycleError.rejected("OpenClaw did not delete this bot. Agent \"spare\" owns the legacy "
+            + "shared auth store and cannot be deleted. Run openclaw doctor --fix to migrate shared auth, then retry.")) {
             try await client.delete(reviewed: review) { _ in }
         }
         #expect(scripted.agents.count == 3)
@@ -314,7 +442,7 @@ struct OpenClawComputerOperationsTests {
         let before = deletions(scripted)
         let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
         let words = try await refusal { try await client.deleteBulk(reviewed: review) }
-        #expect(words == "A bot's main chat can't be deleted. Take it out of the selection")
+        #expect(words == "“pear order” is the bot's main chat and can't be deleted. Take it out of the selection")
         #expect(deletions(scripted) == before)
         #expect(try await client.statistics(profileID: "clerk").total == 4)
     }

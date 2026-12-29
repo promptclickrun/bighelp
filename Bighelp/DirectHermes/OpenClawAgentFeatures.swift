@@ -166,6 +166,12 @@ extension OpenClawWorkspace {
         return folder.appendingPathComponent(Self.digest(scope + "/" + id) + ".json")
     }
 
+    func forgetPersonalities(of id: String) {
+        personalityLibrary[id] = nil
+        personalityReads[id] = nil
+        if let file = try? libraryURL(id) { try? FileManager.default.removeItem(at: file) }
+    }
+
     private func definitions(_ id: String) throws -> Object {
         guard let file = try libraryURL(id) else { return personalityLibrary[id] ?? [:] }
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }

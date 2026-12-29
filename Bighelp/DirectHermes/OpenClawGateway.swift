@@ -57,6 +57,7 @@ final class OpenClawGateway {
         workspace = OpenClawWorkspace(scope: scope, call: call)
         self.call = call
         projectState.scope = scope
+        workspace.forgetProjects = { [projectState] in projectState.forget($0) }
     }
 
     func receive(_ frame: JSON) throws -> [Wire] {

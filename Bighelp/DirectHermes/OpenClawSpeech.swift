@@ -329,6 +329,10 @@ extension OpenClawWorkspace {
         return "bighelp.openclaw.speech." + Data(scope.utf8).base64EncodedString() + "." + agent
     }
 
+    func forgetSpeech(of agent: String) {
+        if let key = speechKey(agent) { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
     func speechChoices(agent: String) async throws -> SpeechChoices {
         let shared = try await sharedRead(agent, "voice")
         let raw: Object

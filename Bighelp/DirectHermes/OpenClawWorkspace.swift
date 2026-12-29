@@ -24,6 +24,8 @@ final class OpenClawWorkspace {
     private var prefs: [String: Object] = [:]
     private var savingDisplay = Set<String>()
     private var ephemeralAvatars: [String: JSON] = [:]
+    /// The project notes this device has for a bot (`OpenClawProjectState`).
+    var forgetProjects: ((String) -> Void)?
 
     init(scope: String? = nil, call: @escaping Call) {
         self.scope = scope
@@ -366,8 +368,12 @@ final class OpenClawWorkspace {
         guard try await roster(refresh: true).contains(where: { $0.id == name }) else {
             throw WorkspaceClientError.outcomeUnknown
         }
+        try await forgetChoices(of: name)
+        var folder = created.object?["workspace"]?.string
+        // The plugin's clone has put its copies in the folder by now.
+        if !(auth || skills || history), let unused = try await unusedFolder(for: name) { folder = unused }
         if !source.isEmpty {
-            guard let directory = created.object?["workspace"]?.string else { throw WorkspaceClientError.outcomeUnknown }
+            guard let directory = folder else { throw WorkspaceClientError.outcomeUnknown }
             do { try await applyClone(source, destination: name, directory: directory) }
             catch { throw WorkspaceClientError.outcomeUnknown }
         }
@@ -381,27 +387,106 @@ final class OpenClawWorkspace {
         ])])
     }
 
-    /// Hermes' profile delete. The Gateway stops the bot's work, takes it out of its config and
-    /// moves its files to the Trash. It lets only an admin pairing do that, and never the default bot.
+    /// Hermes' profile delete. The Gateway stops the bot's work and takes it out of its config, with its
+    /// chats and its settings. It lets only an admin pairing do that, and never the default bot.
+    ///
+    /// The Gateway also moves the bot's folder to the Trash whole, and that is where the person's files are.
+    /// Hermes leaves a bot's working folder alone. `deleteFiles: false` would keep the bot's database too, with
+    /// its sign-ins, for the next bot of that name. So the bot gets an empty folder first, and that one goes.
     private func deleteAgent(_ profile: String) async throws -> JSON {
         guard canDeleteAgents else {
             throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
                 "Deleting a bot needs this computer added with Manage this Gateway on", openClaw: true))
         }
-        let row = try await agent(profile)
-        guard row.profile != "default" else { throw WorkspaceClientError.unavailable(.policyRestricted) }
-        let result = try await call("agents.delete", ["agentId": .string(row.id)]).object
-        guard result?["ok"] == .boolean(true), result?["agentId"] == .string(row.id),
-              try await !roster(refresh: true).contains(where: { $0.id == row.id }) else {
-            throw WorkspaceClientError.outcomeUnknown
+        let agents = try await roster(refresh: true)
+        guard let row = agents.first(where: { $0.profile == profile }) else {
+            throw WorkspaceClientError.rejected(code: "profile_unavailable")
         }
-        // What this device kept for the bot goes with it, so a later bot of the same name starts clean.
+        guard row.profile != "default" else { throw WorkspaceClientError.unavailable(.policyRestricted) }
+        var request: Object = ["agentId": .string(row.id)]
+        var folder: (own: String, empty: String)?
+        if canRenameAgents, let own = row.row["workspace"]?.string, own.count > 1 {
+            let empty = Self.emptyFolder(for: row.id, at: own, among: agents.compactMap { $0.row["workspace"]?.string })
+            // It is there already when an earlier delete was cut off.
+            if own != empty { folder = (own, empty) }
+        } else {
+            request["deleteFiles"] = .boolean(false)
+        }
+        do {
+            if let folder { try await move(row.id, to: folder.empty) }
+            let result = try await call("agents.delete", request).object
+            guard result?["ok"] == .boolean(true), result?["agentId"] == .string(row.id),
+                  try await !roster(refresh: true).contains(where: { $0.id == row.id }) else {
+                throw WorkspaceClientError.outcomeUnknown
+            }
+        } catch DirectHermesError.rpcRejected(let code, let refusal) {
+            // One that is half gone is off the list, and the Gateway finishes it by itself.
+            guard (try? await roster(refresh: true))?.contains(where: { $0.id == row.id }) == true else {
+                throw DirectHermesError.rpcRejected(code: code, message: refusal)
+            }
+            // The Gateway kept the bot, so its folder is its own again.
+            if let folder { try? await move(row.id, to: folder.own) }
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                "OpenClaw did not delete this bot. " + (refusal.text ?? "Try again"), openClaw: true))
+        }
         canonicalSessions[profile] = nil
         prefs[row.id] = nil
-        ephemeralAvatars[row.id] = nil
         if let key = storageKey(row.id) { UserDefaults.standard.removeObject(forKey: key) }
-        if let file = avatarFile(row.id) { try? FileManager.default.removeItem(at: file) }
+        forgetDeviceChoices(of: row.id)
         return .object(["ok": .boolean(true)])
+    }
+
+    /// Beside the bot's folder, and outside every bot's: the Gateway keeps a folder that lies in another bot's.
+    private static func emptyFolder(for id: String, at folder: String, among folders: [String]) -> String {
+        let suffix = "-bighelp-deleted-" + id
+        guard !folder.hasSuffix(suffix) else { return folder }
+        let around = folders.filter { folder.hasPrefix($0 + "/") }.min { $0.count < $1.count } ?? folder
+        return around + suffix
+    }
+
+    private func move(_ id: String, to folder: String) async throws {
+        let result = try await call("agents.update", ["agentId": .string(id), "workspace": .string(folder)]).object
+        guard result?["ok"] == .boolean(true), result?["agentId"] == .string(id) else { throw WorkspaceClientError.outcomeUnknown }
+    }
+
+    /// The folder of a new bot. OpenClaw names it after the bot and takes one that is there already, with the
+    /// instructions and the memory of a deleted bot of that name. A new bot on Hermes starts with neither.
+    private func unusedFolder(for id: String) async throws -> String? {
+        guard let first = try await roster().first(where: { $0.id == id }) else { return nil }
+        guard let folder = first.row["workspace"]?.string, canRenameAgents else { return first.row["workspace"]?.string }
+        let made = first.row["createdAt"]?.number ?? 0
+        var current = folder
+        for number in 2...20 {
+            let files = (try? await call("agents.files.list", ["agentId": .string(id)]))?.object?["files"]?.array ?? []
+            let isUsed = files.contains { file in
+                guard let file = file.object, file["missing"] == .boolean(false) else { return false }
+                // OpenClaw writes the other files itself as it makes the bot.
+                return file["name"] == .string("MEMORY.md") || (file["updatedAtMs"]?.number ?? made) < made - 60_000
+            }
+            guard isUsed else { break }
+            current = folder + "-\(number)"
+            try await move(id, to: current)
+        }
+        if current != folder { _ = try await roster(refresh: true) }
+        return current
+    }
+
+    /// A new bot has nothing that was saved for an earlier one of its name, on this device or, with the plugin,
+    /// on the Gateway. The plugin reads and saves only for a bot that is there, so this waits for the new one.
+    private func forgetChoices(of id: String) async throws {
+        forgetDeviceChoices(of: id)
+        for item in ["voice", "personalities", "projects", "avatar"] {
+            guard let saved = try await sharedRead(id, item), saved.revision > 0 else { continue }
+            try await sharedSave(saved, item == "avatar" ? ["found": .boolean(false)] : [:])
+        }
+    }
+
+    private func forgetDeviceChoices(of id: String) {
+        ephemeralAvatars[id] = nil
+        if let file = avatarFile(id) { try? FileManager.default.removeItem(at: file) }
+        forgetSpeech(of: id)
+        forgetPersonalities(of: id)
+        forgetProjects?(id)
     }
 
     private func soul(_ id: String) async throws -> Object {

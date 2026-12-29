@@ -183,6 +183,29 @@ struct OpenClawSteeringTests {
         #expect(gateway.sessions["physical"]?.waiting == ["queued-message", "earlier-steer", "submission"])
     }
 
+    @Test func requestsThatOverlapGoOutOneAfterTheOther() async throws {
+        let fixture = Fixture()
+        let gateway = try fixture.connect(strict: false)
+        var held: CheckedContinuation<Void, Never>?
+        fixture.duringDelivery = {
+            guard fixture.methods.filter({ $0 == "chat.send" }).count == 1 else { return }
+            await withCheckedContinuation { held = $0 }
+        }
+        async let steered = fixture.steer(gateway)
+        while held == nil { await Task.yield() }
+        async let queued = gateway.rpc("prompt.submit", [
+            "session_id": .string("physical"), "submission_id": .string("second"), "text": .string("Then this"),
+            "queued": .boolean(true)
+        ])
+        for _ in 0..<64 { await Task.yield() }
+        #expect(fixture.methods == ["sessions.describe", "chat.send"])
+        held?.resume()
+        #expect(try await steered == "queued")
+        #expect(try await queued.object?["status"] == .string("queued"))
+        #expect(fixture.methods == ["sessions.describe", "chat.send", "chat.send"])
+        #expect(gateway.admitting.isEmpty)
+    }
+
     /// The bare `final` of a steer's own run, as the Gateway sent it (`Fixtures/OpenClawSteering/steer-text.jsonl`).
     @Test func aSteerTheBotTakesBeforeTheReceiptIsNoTurnEither() async throws {
         let fixture = Fixture()

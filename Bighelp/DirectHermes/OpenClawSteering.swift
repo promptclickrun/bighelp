@@ -98,6 +98,25 @@ extension OpenClawSession {
 /// and lists it beside the working run until the bot takes it. Hermes keeps them inside the chat's one turn
 /// and its queue, so the app must see them the same way.
 extension OpenClawGateway {
+    /// One request per chat at a time, in the order they came. The app sends a second message while the
+    /// first is on its way, and a refusal here read as "this chat is open in another Hermes process".
+    func admit(_ id: String) async throws {
+        if admitting.insert(id).inserted { return }
+        guard admissions[id, default: []].count < 16 else { throw DirectHermesError.rpcRejected(code: 4009) }
+        await withCheckedContinuation { admissions[id, default: []].append($0) }
+    }
+
+    func release(_ id: String) {
+        guard var line = admissions[id], !line.isEmpty else {
+            admitting.remove(id)
+            return
+        }
+        // The chat stays taken: the next request in line has it now.
+        let next = line.removeFirst()
+        admissions[id] = line.isEmpty ? nil : line
+        next.resume()
+    }
+
     /// `chat.send` into a working chat. The bot can take the message before the Gateway answers, so its
     /// run waits from the moment it is sent.
     func send(_ request: Object, waitingIn session: OpenClawSession?) async throws -> JSON {

@@ -218,8 +218,8 @@ extension OpenClawGateway {
             return interrupted
         }
         guard canSend else { throw DirectHermesError.rpcRejected(code: 4030) }
-        guard admitting.insert(session.id).inserted else { throw DirectHermesError.rpcRejected(code: 4090) }
-        defer { admitting.remove(session.id) }
+        try await admit(session.id)
+        defer { release(session.id) }
         var text = params["text"]?.string ?? ""
         if method == "slash.exec" { text = params["command"]?.string ?? "" }
         if method == "command.dispatch", let name = params["name"]?.string {

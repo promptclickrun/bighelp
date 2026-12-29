@@ -326,12 +326,27 @@ extension OpenClawGateway {
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }
 
+    /// A message the Gateway listed short of its whole text: one over the page's own limit is cut, and one
+    /// too big for a history page (about 128 KB) is only named ("[chat.history omitted: message too large]").
+    /// The Gateway gives either whole when asked for it. What it cannot give stays as it was listed.
+    private func whole(_ listed: Object, id: JSON?, in session: OpenClawSession) async -> Object {
+        guard methods.contains("chat.message.get"), let id = id?.string, !id.isEmpty else { return listed }
+        let reply = try? await call("chat.message.get", ["sessionKey": .string(session.key), "sessionId": .string(session.id),
+            "messageId": .string(id), "maxChars": .integer(1_000_000)]).object
+        guard reply?["ok"] == .boolean(true), let message = reply?["message"]?.object, message["role"] == listed["role"],
+              message["__openclaw"]?.object?["id"] == .string(id) else { return listed }
+        return message
+    }
+
     func history(_ session: OpenClawSession, latest: Int? = nil, includeEntryIDs: Bool = false) async throws -> [JSON] {
-        var request: Object = ["sessionKey": .string(session.key),
-                               "limit": .integer(200)]
+        // The Gateway cuts each text it lists at 8,000 characters unless the request says how many it takes.
+        // A tool's output stays the preview it was: the steps under an answer show no more.
+        var request: Object = ["sessionKey": .string(session.key), "limit": .integer(200),
+                               "maxChars": .integer(500_000), "toolResultMaxChars": .integer(8_000)]
         var pages: [[JSON]] = []
         var ids = Set<Int>()
         var bytes = 0
+        var fetched = 0
         var cursors = Set<String>()
         repeat {
             let page: Object?
@@ -351,10 +366,16 @@ extension OpenClawGateway {
             }
             var rows: [JSON] = []
             for value in messages {
-                guard let message = value.object, let role = message["role"]?.string,
+                guard var message = value.object, let role = message["role"]?.string,
                       let meta = message["__openclaw"]?.object, let seq = meta["seq"]?.integer,
                       seq > 0, ids.insert(seq).inserted, message["truncated"]?.boolean != true else {
                     throw DirectHermesError.invalidResponse
+                }
+                if meta["truncated"] == .boolean(true), ["user", "assistant"].contains(role), fetched < 32 {
+                    fetched += 1
+                    message = await whole(message, id: meta["id"], in: session)
+                    bytes += Self.text(message["content"]).utf8.count
+                    guard bytes <= 32 * 1_048_576 else { throw DirectHermesError.messageTooLarge }
                 }
                 // The Gateway saves a failed reply's account as a row of its own kind. Live, it is the
                 // turn's reply, as on Hermes; read again, it stays one.

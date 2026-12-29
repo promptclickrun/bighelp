@@ -264,7 +264,14 @@ extension OpenClawGateway {
         }
         var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(id)]
         if delete {
-            let reply = try await call("sessions.delete", patch)
+            let reply: JSON
+            do {
+                reply = try await call("sessions.delete", patch)
+            } catch DirectHermesError.rpcRejected(code: 4030, _) {
+                // The Gateway deletes a chat only for an admin pairing. Say so in plain words.
+                throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                    "Deleting a chat needs this computer added with Manage this Gateway on", openClaw: true))
+            }
             guard reply.object?["deleted"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             keyIndex[session.key] = nil
             sessions[id] = nil
@@ -350,6 +357,66 @@ extension OpenClawGateway {
         return .object(["results": .array(results)])
     }
 
+    /// Settings › Chat › Clean up chats. Hermes answers these from its chat store; here each is read
+    /// from the bot's own chat list, and a delete is one `sessions.delete` per chat with the ID it
+    /// was listed under, so a chat that changed since is refused by the Gateway.
+    private func cleanup(_ request: DirectHermesHTTPRequest, route: String, profile: String) async throws -> JSON {
+        let chats = try await inventory(profile)
+        // A blank chat on screen, or a chat that works, is still in use.
+        func idle(_ chat: OpenClawSession) -> Bool { !chat.attached && !chat.running }
+        func remove(_ targets: [OpenClawSession]) async throws -> JSON {
+            for chat in targets { _ = try await edit(chat, fields: [:], delete: true) }
+            return .integer(targets.count)
+        }
+        let blank = chats.filter {
+            $0.row["hasMessages"] != .boolean(true) && $0.row["archived"] != .boolean(true) && !$0.canonical && idle($0)
+        }
+        switch (request.method, route) {
+        case (.get, "stats"):
+            let archived = chats.filter { $0.row["archived"] == .boolean(true) }.count
+            // The Gateway's list says whether a chat has messages, not how many.
+            let messages = chats.reduce(0) { $0 + ($1.summary["message_count"]?.integer ?? 0) }
+            return .object(["total": .integer(chats.count), "active_store": .integer(chats.count - archived),
+                "archived": .integer(archived), "messages": .integer(messages),
+                "by_source": .object(chats.isEmpty ? [:] : ["bighelp": .integer(chats.count)])])
+        case (.get, "empty/count"): return .object(["count": .integer(blank.count)])
+        case (.delete, "empty"): return .object(["ok": .boolean(true), "deleted": try await remove(blank)])
+        case (.post, "bulk-delete"):
+            guard let ids = request.body?["ids"]?.array?.compactMap(\.string), (1...500).contains(ids.count),
+                  Set(ids).count == ids.count, ids.count == request.body?["ids"]?.array?.count else {
+                throw WorkspaceClientError.invalidRequest
+            }
+            let chosen = try ids.map { id -> OpenClawSession in
+                guard let chat = chats.first(where: { $0.id == id }) else { throw DirectHermesError.rpcRejected(code: 4001) }
+                return chat
+            }
+            return .object(["ok": .boolean(true), "deleted": try await remove(chosen)])
+        case (.post, "prune"):
+            // The page asks by age, with or without archived chats. Hermes' other filters (source,
+            // cost, tool calls) have no reading in the Gateway's list: refuse them, never ignore one.
+            let body = request.body ?? [:]
+            guard Set(body.keys).isSubset(of: ["profile", "include_archived", "dry_run", "older_than_days"]),
+                  let days = body["older_than_days"]?.number, days >= 1, let dry = body["dry_run"]?.boolean else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+            let cutoff = (Date().timeIntervalSince1970 - days * 86_400) * 1_000
+            // The Bot Chat is the bot's ongoing chat, however long ago it last spoke.
+            let old = chats.filter {
+                !$0.canonical && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
+                    && ($0.row["lastActivityAt"]?.number ?? $0.row["updatedAt"]?.number ?? .infinity) < cutoff
+            }
+            let targets = old.filter(idle).sorted { $0.id < $1.id }
+            guard dry else { return .object(["ok": .boolean(true), "removed": try await remove(targets)]) }
+            let times = targets.compactMap { $0.summary["last_active"]?.number }
+            var result: Object = ["ok": .boolean(true), "removed": .integer(0), "matched": .integer(targets.count),
+                "sessions": .array(targets.map { .object($0.summary) }), "skipped_open": .integer(old.count - targets.count)]
+            result["oldest_last_active"] = times.min().map(JSON.number)
+            result["newest_last_active"] = times.max().map(JSON.number)
+            return .object(result)
+        default: throw DirectHermesError.rpcRejected(code: -32601)
+        }
+    }
+
     func catalog(_ request: DirectHermesHTTPRequest) async throws -> JSON {
         var q = request.body ?? [:]
         for item in request.query { q[item.name] = item.value.map(JSON.string) }
@@ -357,9 +424,14 @@ extension OpenClawGateway {
         let parts = request.path.split(separator: "/").map(String.init)
         let offset = max(0, Int(q["offset"]?.string ?? "") ?? 0)
         let limit = max(1, min(500, Int(q["limit"]?.string ?? "") ?? 100))
+        if parts.count >= 3, ["stats", "empty", "bulk-delete", "prune"].contains(parts[2]) {
+            return try await cleanup(request, route: parts.dropFirst(2).joined(separator: "/"), profile: profile)
+        }
         if request.method == .get, parts.count == 2 || parts.last == "search" {
+            // Hermes' total also counts the rows its list leaves out as hidden. Clean up chats
+            // reads those one by one and checks them against it.
+            var hidden = 0
             let rows = try await inventory(profile).filter { session in
-                if session.hidden { return false }
                 let archived = session.row["archived"]?.boolean == true
                 switch q["archived"]?.string {
                 case "include": break
@@ -367,7 +439,8 @@ extension OpenClawGateway {
                 default: if archived { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
-                return true
+                if session.hidden { hidden += 1 }
+                return !session.hidden
             }.sorted { lhs, rhs in
                 let date = q["order"]?.string == "created" ? "createdAt" : "updatedAt"
                 return (lhs.row[date]?.number ?? 0) > (rhs.row[date]?.number ?? 0)
@@ -376,7 +449,7 @@ extension OpenClawGateway {
                 return try await search(rows, profile: profile, query: q["q"]?.string ?? "", limit: min(limit, 100))
             }
             let page = rows.dropFirst(offset).prefix(limit).map { JSON.object($0.summary) }
-            return .object(["sessions": .array(page), "total": .integer(rows.count),
+            return .object(["sessions": .array(page), "total": .integer(rows.count + hidden),
                             "offset": .integer(offset), "limit": .integer(limit)])
         }
         guard parts.count == 3 || parts.count == 4 else { throw DirectHermesError.rpcRejected(code: -32601) }

@@ -1178,7 +1178,8 @@ struct ChatView: View {
                 try await client.compact(conversationID: model.conversationID)
             } catch is CancellationError {
             } catch {
-                compactError = "Hermes couldn't compact this chat. Try again when the bot isn't replying."
+                compactError = DirectHermesCompaction.failure(
+                    error, openClaw: model.nativeConversationClient?.usesOpenClaw == true)
             }
         }
     }

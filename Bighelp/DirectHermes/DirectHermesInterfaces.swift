@@ -338,6 +338,9 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     var sentence: String? { text.map { (openClaw ? "OpenClaw said: " : "Hermes said: ") + $0 } }
 
+    /// Whether an OpenClaw Gateway is the computer that refused.
+    var fromOpenClaw: Bool { openClaw }
+
     /// The refusal from either layer. Nil for any other failure.
     static func refusal(in error: any Error) -> HermesRefusalMessage? {
         switch error {

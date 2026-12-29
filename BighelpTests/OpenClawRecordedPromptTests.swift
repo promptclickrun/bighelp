@@ -250,3 +250,107 @@ struct OpenClawRecordedPromptTests {
             "secretStoreAllowedHosts": .array([.string("api.example.com")])])
     }
 }
+
+/// YOLO for one chat and a bot's Approvals setting, against the replies a real Gateway gave.
+extension OpenClawRecordedPromptTests {
+    private static let patched = #"{"ok":true,"key":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","entry":{"sessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff","permissionMode":"full","fullAccessConsentSessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff"}}"#
+    private static let cleared = #"{"ok":true,"key":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","entry":{"sessionId":"43920101-0cfb-4fd1-bcd3-ae3a34a261ff"}}"#
+    private static let roster = #"{"defaultId":"main","ownership":"explicit","agents":[{"id":"main","name":"Main","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"guarded"},{"id":"helper","name":"helper","model":{"primary":"fake/fake-model"},"defaultPermissionMode":"guarded"}]}"#
+    private static let config = #"{"exists":true,"valid":true,"hash":"hmac-sha256:v1:Wc1LaWH5L4KlrYZa5f5Erabu3_nKwpO4fwSetfztK-U","issues":[],"configRevisionHash":"hmac-sha256:v1:jmeDsWk9K-Az-5cQv6bchg06mP1ZW68w_Y992ET9OBU","appliedConfigHash":"hmac-sha256:v1:jmeDsWk9K-Az-5cQv6bchg06mP1ZW68w_Y992ET9OBU"}"#
+    private static let configPatched = #"{"ok":true,"hash":"hmac-sha256:v1:uIYeCwMdbW_ZxKTqvixCcCria4F_MWWmDOWKIc6rZs0","changedPaths":["agents.entries.helper.tools"],"sentinel":{"persisted":true,"payload":{"kind":"config-patch","status":"ok","stats":{"mode":"config.patch","requiresRestart":false}}}}"#
+    private static let admin = ["operator.read", "operator.write", "operator.approvals", "operator.questions", "operator.admin"]
+
+    private func yolo(_ gateway: OpenClawGateway, _ value: String) async throws -> JSON {
+        try await gateway.rpc("config.set", ["profile": .string("default"), "session_id": .string(Self.sessionID),
+                                             "key": .string("yolo"), "value": .string(value), "scope": .string("session")])
+    }
+
+    @Test func yoloGivesOneChatFullAccessAndTakesItBack() async throws {
+        let recorded = try Recorded(scopes: Self.admin)
+        var full = recorded.row
+        full["permissionMode"] = .string("full")
+        recorded.replies["sessions.patch"] = [.ok(try Self.json(Self.patched)), .ok(try Self.json(Self.cleared))]
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(full)]))]
+        // What Hermes answers for `config.set yolo`: "1" for on.
+        #expect(try await yolo(recorded.gateway, "on").object?["value"] == .string("1"))
+        let patch = try #require(recorded.calls.first { $0.method == "sessions.patch" })
+        #expect(patch.params == ["key": .string(Self.key), "expectedSessionId": .string(Self.sessionID),
+                                 "permissionMode": .string("full")])
+
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(full)])),
+                                                 .ok(.object(["session": .object(recorded.row)]))]
+        #expect(try await yolo(recorded.gateway, "off").object?["value"] == .string("0"))
+        #expect(recorded.calls.last { $0.method == "sessions.patch" }?.params["permissionMode"] == JSON.null)
+    }
+
+    @Test func yoloOffLeavesAModeSomeoneElseChose() async throws {
+        let recorded = try Recorded(scopes: Self.admin)
+        var guarded = recorded.row
+        guarded["permissionMode"] = .string("guarded")
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(guarded)]))]
+        #expect(try await yolo(recorded.gateway, "off").object?["value"] == .string("0"))
+        #expect(!recorded.methods.contains("sessions.patch"))
+    }
+
+    @Test func yoloSaysWhyAPairingWithoutManageCannotTurnItOn() async throws {
+        let recorded = try Recorded()
+        recorded.replies["sessions.patch"] = [.refused(Self.needsAdmin)]
+        do {
+            _ = try await yolo(recorded.gateway, "on")
+            Issue.record("A pairing without Manage this Gateway turned YOLO on")
+        } catch DirectHermesError.rpcRejected(let code, let message) {
+            #expect(code == 4030)
+            #expect(message.text?.contains("Manage this Gateway") == true)
+        }
+        #expect(!recorded.methods.contains("sessions.patch"))
+    }
+
+    private func configRequest(_ method: DirectHermesHTTPRequest.Method, mode: String? = nil) -> DirectHermesHTTPRequest {
+        guard let mode else {
+            return .init(path: "/api/config", method: method, query: [URLQueryItem(name: "profile", value: "helper")])
+        }
+        return .init(path: "/api/config", method: method, body: [
+            "profile": .string("helper"), "config": .object(["approvals": .object(["mode": .string(mode)])])])
+    }
+
+    @Test func aBotsApprovalsSettingReadsAndSavesItsExecMode() async throws {
+        let recorded = try Recorded(scopes: Self.admin)
+        recorded.replies["agents.list"] = [.ok(try Self.json(Self.roster))]
+        recorded.replies["config.get"] = [.ok(try Self.json(Self.config))]
+        recorded.replies["config.patch"] = [.ok(try Self.json(Self.configPatched))]
+        // `ask` reads back as the posture "guarded": Hermes' Manual.
+        let read = try await recorded.gateway.http(configRequest(.get))
+        #expect(read.object?["approvals"] == .object(["mode": .string("manual")]))
+        #expect(read.object?["agent"]?.object?["reasoning_effort"] != nil)
+
+        for (mode, exec) in [("off", "full"), ("smart", "auto"), ("manual", "ask")] {
+            let saved = try await recorded.gateway.http(configRequest(.put, mode: mode))
+            #expect(saved.object?["ok"] == .boolean(true))
+            let patch = try #require(recorded.calls.last { $0.method == "config.patch" })
+            #expect(patch.params["baseHash"] == .string("hmac-sha256:v1:Wc1LaWH5L4KlrYZa5f5Erabu3_nKwpO4fwSetfztK-U"))
+            let raw = try Self.json(try #require(patch.params["raw"]?.string))
+            #expect(raw == .object(["agents": .object(["entries": .object(["helper": .object([
+                "tools": .object(["exec": .object(["mode": .string(exec)])])])])])]))
+        }
+        // Only this one setting is saved here; anything else is still not a Gateway route.
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            _ = try await recorded.gateway.http(.init(path: "/api/config", method: .put, body: [
+                "profile": .string("helper"), "config": .object(["timezone": .string("Europe/Paris")])]))
+        }
+    }
+
+    @Test func theApprovalsSettingIsOnlyThereWhenItCanBeSaved() async throws {
+        let plain = try Recorded()
+        plain.replies["agents.list"] = [.ok(try Self.json(Self.roster))]
+        #expect(try await plain.gateway.http(configRequest(.get)).object?["approvals"] == nil)
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            _ = try await plain.gateway.http(self.configRequest(.put, mode: "off"))
+        }
+        #expect(!plain.methods.contains("config.patch"))
+
+        // A posture that is none of the three (an allowlist with no asking) shows no row to mislead.
+        let admin = try Recorded(scopes: Self.admin)
+        admin.replies["agents.list"] = [.ok(try Self.json(Self.roster.replacingOccurrences(of: #","defaultPermissionMode":"guarded""#, with: "")))]
+        #expect(try await admin.gateway.http(configRequest(.get)).object?["approvals"] == nil)
+    }
+}

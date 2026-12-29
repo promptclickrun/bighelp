@@ -257,6 +257,7 @@ final class OpenClawGateway {
         if request.path == "/api/webhooks", request.method == .get, methods.contains("config.get") {
             return try await workspace.inboundHooks()
         }
+        if request.path == "/api/config", let policy = try await approvalPolicy(request) { return policy }
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))

@@ -25,6 +25,7 @@ extension OpenClawGateway {
         if method == "config.set" {
             let value = try OpenClawWorkspace.required(p["value"])
             var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(session.id)]
+            var changes = true
             switch key {
             case "model":
                 let args = value.components(separatedBy: " ")
@@ -42,10 +43,30 @@ extension OpenClawGateway {
                     throw DirectHermesError.invalidResponse
                 }
                 patch["fastMode"] = .boolean(value == "fast")
+            case "yolo":
+                // Hermes' YOLO is one chat that runs commands without asking: here, Full access.
+                guard p["scope"]?.string == "session", ["on", "off"].contains(value) else {
+                    throw DirectHermesError.invalidResponse
+                }
+                if value == "on" {
+                    // The Gateway gives Full access only to an admin pairing. Say so in plain words.
+                    guard scopes.contains("operator.admin") else {
+                        throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                            "Full access needs this computer added with Manage this Gateway on", openClaw: true))
+                    }
+                    patch["permissionMode"] = .string("full")
+                } else {
+                    // Off goes back to the bot's own setting. A mode someone else chose stays.
+                    try await refresh(session)
+                    changes = session.row["permissionMode"] == .string("full")
+                    patch["permissionMode"] = .null
+                }
             default: throw DirectHermesError.rpcRejected(code: -32601)
             }
-            let reply = try await call("sessions.patch", patch)
-            guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
+            if changes {
+                let reply = try await call("sessions.patch", patch)
+                guard reply.object?["ok"]?.boolean == true else { throw DirectHermesError.invalidResponse }
+            }
         }
         try await refresh(session)
         let value: JSON
@@ -55,6 +76,7 @@ extension OpenClawGateway {
             let level = session.row["thinkingLevel"]?.string ?? session.row["thinkingDefault"]?.string ?? ""
             value = .string(level == "off" ? "none" : level)
         case "fast": value = .string(session.row["effectiveFastMode"]?.boolean == true ? "fast" : "normal")
+        case "yolo": value = .string(session.row["permissionMode"] == .string("full") ? "1" : "0")
         default: throw DirectHermesError.rpcRejected(code: -32601)
         }
         return .object(["key": .string(key), "value": value, "scope": .string("session"),
@@ -130,5 +152,51 @@ extension OpenClawGateway {
         result["messages"] = .array(expected)
         result["message_count"] = .integer(expected.count)
         return .object(result)
+    }
+}
+
+/// A bot's Approvals setting (Advanced Options › Safety) is its exec mode on OpenClaw: Manual asks
+/// (`ask`), Smart has a reviewer look first (`auto`), Off never asks (`full`). The Gateway reports
+/// the posture that results as `defaultPermissionMode`, after its own and the host's limits.
+extension OpenClawGateway {
+    private static let approvalModes = [(hermes: "manual", exec: "ask", posture: "guarded"),
+                                        (hermes: "smart", exec: "auto", posture: "workspace"),
+                                        (hermes: "off", exec: "full", posture: "full")]
+
+    /// Only a pairing that may change the Gateway's config gets the setting, so the row is
+    /// there when it works. Nil leaves the request to the routes that were there before.
+    func approvalPolicy(_ request: DirectHermesHTTPRequest) async throws -> JSON? {
+        guard request.path == "/api/config", scopes.contains("operator.admin"),
+              methods.isSuperset(of: ["config.get", "config.patch"]) else { return nil }
+        if request.method == .get {
+            guard var config = try await workspace.http(request)?.object else { return nil }
+            let profile = request.query.first { $0.name == "profile" }?.value ?? "default"
+            let posture = try await workspace.roster(refresh: true).first { $0.profile == profile }?
+                .row["defaultPermissionMode"]?.string
+            if let mode = Self.approvalModes.first(where: { $0.posture == posture }) {
+                config["approvals"] = .object(["mode": .string(mode.hermes)])
+            }
+            return .object(config)
+        }
+        guard request.method == .put, let body = request.body, body.count == 2, let profile = body["profile"]?.string,
+              let config = body["config"]?.object, config.count == 1, let approvals = config["approvals"]?.object,
+              approvals.count == 1, let mode = Self.approvalModes.first(where: { approvals["mode"] == .string($0.hermes) })
+        else { return nil }
+        let agent = try await workspace.agentID(profile)
+        guard !["__proto__", "constructor", "prototype"].contains(agent) else { throw WorkspaceClientError.invalidRequest }
+        let current = try await call("config.get", [:]).object
+        guard current?["valid"] == .boolean(true), let hash = current?["hash"]?.string, !hash.isEmpty,
+              current?["applyFailed"] != .boolean(true), current?["appliedConfigHash"] == nil
+                || current?["configRevisionHash"] == current?["appliedConfigHash"] else { throw WorkspaceClientError.conflict }
+        let change: JSON = .object(["agents": .object(["entries": .object([agent: .object([
+            "tools": .object(["exec": .object(["mode": .string(mode.exec)])])])])])])
+        let raw = String(decoding: try JSONEncoder().encode(change), as: UTF8.self)
+        let result = try await call("config.patch", ["baseHash": .string(hash), "response": .string("summary"),
+                                                     "raw": .string(raw)]).object
+        // The page reads the setting back, so a limit on the computer that keeps another posture shows there.
+        guard result?["ok"] == .boolean(true), result?["restartPending"] != .boolean(true) else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        return .object(["ok": .boolean(true)])
     }
 }

@@ -55,6 +55,15 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return self.owner == self.capturedOwner
         })
     }
+    /// What Settings › Voice and a bot's Default Voice edit on this computer: a Gateway's own speech
+    /// providers on OpenClaw, else `hermes`, which also speaks the sample for both.
+    func voiceSettings(hermes: any VoiceSettingsClient) -> any VoiceSettingsClient {
+        guard let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw else { return hermes }
+        return OpenClawVoiceSettingsClient(gateway: { [weak self, weak client] in
+            guard let self, self.owner == self.capturedOwner else { return nil }
+            return client?.openClaw
+        }, sample: hermes)
+    }
     var voiceFeatures: Set<String>? {
         guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
         return (nativeContext?.features ?? []).union(["native-voice-v1"])

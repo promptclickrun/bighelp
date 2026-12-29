@@ -472,6 +472,11 @@ change in both repos.
   adapter fail without a word. A frame over the socket's limit closes the connection under every chat, so the
   limit follows hello-ok's `policy.maxPayload`. And `DirectHermesCoreRequestScope.perform` refuses a result over
   2 MiB: that is lifted for speech on OpenClaw only, so on Hermes a clip past about 1.5 MB of audio stops there.
+- **Voice settings on OpenClaw** (`OpenClawVoiceSettingsClient`): the same store and screens as on Hermes. A
+  Gateway has one speech provider for every bot (`tts.setProvider`), and a bot's own voice and model apply only
+  through its Talk speech provider (`talk.speak`), so they show for that provider alone. Its voices and models
+  come with the configuration (`VoiceProviderConfiguration.voiceOptions`), never from the app's lists of Hermes'
+  providers. Hermes' own settings client must not answer for a Gateway: it would list Hermes' providers.
 - **Browser sign-ins stay signed in:** a Nous Portal sign-in's access token lasts 15 minutes and its refresh
   token rotates. The saved sign-in keeps its refresh token until a renewal succeeds; only a 401 from
   `/auth/native/refresh` ends it (`performRefresh`). Every other failure keeps it for the next try, as Hermes

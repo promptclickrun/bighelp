@@ -284,6 +284,9 @@ extension OpenClawWorkspace {
         var model = ""
         var speed: Double?
 
+        /// Nothing of the bot's own: it reads aloud with the Gateway's voice.
+        var isEmpty: Bool { self == .init() }
+
         func fields() throws -> Object {
             var result: Object = [:]
             for (key, text) in [("voiceId", voice), ("modelId", model)] where !text.isEmpty {
@@ -366,6 +369,9 @@ extension OpenClawGateway {
         var providers: [Provider] = []
         /// talk.speak's own provider. A bot's voice, model and speed apply only when there is one.
         var talkProvider = ""
+        /// The voice and model that provider uses for a bot with none of its own, where its config names them.
+        var talkVoice = ""
+        var talkModel = ""
         /// The Gateway can turn a recording into words ("Listens with: Computer").
         var listens = false
         /// Where the Gateway's transcription comes from, in its own word (`media-understanding`
@@ -397,6 +403,9 @@ extension OpenClawGateway {
         if methods.isSuperset(of: ["talk.speak", "talk.config"]) {
             let talk = try await call("talk.config", [:]).object?["config"]?.object?["talk"]?.object
             setup.talkProvider = talk?["resolved"]?.object?["provider"]?.string ?? talk?["provider"]?.string ?? ""
+            let resolved = talk?["resolved"]?.object?["config"]?.object
+            setup.talkVoice = names((resolved?["voice"] ?? resolved?["voiceId"]).map { .array([$0]) }).first ?? ""
+            setup.talkModel = names((resolved?["model"] ?? resolved?["modelId"]).map { .array([$0]) }).first ?? ""
         }
         if methods.isSuperset(of: ["talk.catalog", "talk.session.create"]) {
             let listening = try await call("talk.catalog", [:]).object?["transcription"]?.object

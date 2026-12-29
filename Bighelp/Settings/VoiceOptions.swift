@@ -48,10 +48,11 @@ protocol VoiceOptionsClient: AnyObject {
 extension VoiceProviderConfiguration {
     /// A voice can be chosen. A custom command's voice is optional (empty is the command's own); every
     /// other provider with a voice needs one (`hasVoice`).
-    var takesVoice: Bool { hasVoice || voiceLocation == .commandProvider }
+    var takesVoice: Bool { hasVoice || voiceLocation == .commandProvider || voiceOptions != nil }
 
-    /// Its voices come from the computer, not the app's own list.
-    var listsVoicesOnComputer: Bool { id == "elevenlabs" || voiceLocation == .plugin }
+    /// Its voices come from the computer, not the app's own list. A provider that came with its
+    /// list (`voiceOptions`) has nothing more to read.
+    var listsVoicesOnComputer: Bool { voiceOptions == nil && (id == "elevenlabs" || voiceLocation == .plugin) }
 }
 
 /// What a provider's voice and model pickers list: Hermes' own names first, what the computer lists
@@ -59,6 +60,7 @@ extension VoiceProviderConfiguration {
 enum VoiceOptions {
     static func voices(for provider: VoiceProviderConfiguration, model: String, serverURL: String,
                        host: VoiceHostCatalogState?, current: String) -> VoiceOptionList {
+        if let listed = provider.voiceOptions { return keeping(current, in: computerList(listed), known: []) }
         let spec = VoiceProviderSpec.builtIn(provider.id)
         var list = VoiceOptionList(options: spec?.voices ?? [], allowsOther: spec?.acceptsOtherVoices ?? false)
         switch provider.voiceLocation {
@@ -89,6 +91,7 @@ enum VoiceOptions {
     }
 
     static func models(for provider: VoiceProviderConfiguration, serverURL: String, current: String) -> VoiceOptionList {
+        if let listed = provider.modelOptions { return keeping(current, in: computerList(listed), known: []) }
         let spec = VoiceProviderSpec.builtIn(provider.id)
         var list = VoiceOptionList(options: spec?.models ?? [])
         if spec?.allowsAutomaticModel == true {
@@ -114,6 +117,11 @@ enum VoiceOptions {
         let value = id.trimmingCharacters(in: .whitespacesAndNewlines)
         if let option = list.options.first(where: { $0.id == value }) { return option.name }
         return value.isEmpty ? String(localized: "Default") : value
+    }
+
+    /// What the computer lists. Where that is only its own default, any other value can be typed.
+    private static func computerList(_ options: [VoiceOption]) -> VoiceOptionList {
+        VoiceOptionList(options: options, allowsOther: options.allSatisfy(\.id.isEmpty))
     }
 
     private static func isSelfHosted(_ provider: VoiceProviderConfiguration, serverURL: String) -> Bool {

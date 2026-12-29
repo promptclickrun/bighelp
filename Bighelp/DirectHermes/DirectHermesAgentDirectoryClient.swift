@@ -159,7 +159,12 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
         _ = try DirectHermesAgentProfileService.profileIdentifier(id)
         readCache.clear()
         guard !isMutating else { throw WorkspaceClientError.invalidRequest }
-        guard let baseline = baselines[id] else { throw WorkspaceClientError.conflict }
+        guard var baseline = baselines[id] else { throw WorkspaceClientError.conflict }
+        if let original = draft.originalInstructions, original != baseline.profile.instructions {
+            // The list refreshed while this editor was open. Judge the edit by the text it began with:
+            // left alone, the newer instructions stay, and edited, `apply` reports the conflict.
+            baseline.profile.instructions = original
+        }
         let draft = try DirectHermesAgentProfileService.validatedDraft(draft, preserving: baseline.profile)
         isMutating = true
         defer { isMutating = false }
@@ -221,7 +226,7 @@ final class DirectHermesAgentDirectoryClient: AgentDirectoryClient, AgentListPla
                 }
             }
             if pending.contains(.instructions) {
-                try await service.writeSoul(draft.instructions, profileID: id)
+                try await service.writeSoul(draft.instructions, replacing: baseline.profile.instructions, profileID: id)
                 current = try await service.snapshot(id: id)
                 guard current.profile.instructions == draft.instructions else { throw WorkspaceClientError.conflict }
                 pending.remove(.instructions)

@@ -64,10 +64,11 @@ extension OpenClawGateway {
             request["expectedSessionId"] = .string(session.id)
             request["queueMode"] = .string("steer")
             let receipt = try await send(request, waitingIn: session)
-            guard receipt.object?["runId"]?.string?.isEmpty == false,
+            guard let started = receipt.object?["runId"]?.string, !started.isEmpty,
                   ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
                 throw DirectHermesError.disconnected(outcomeUnknown: true)
             }
+            session.own(started)
         }
         return .object(["status": .string("queued")])
     }

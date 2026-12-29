@@ -424,7 +424,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return try rpc(operation, payload, allowed: ["name"], required: ["name"])
         case .profilesSoulGet, .profilesSoulSet:
             let profile = try pathIdentifier(payload["profile"])
-            try fields(payload, allowed: operation == .profilesSoulGet ? ["profile"] : ["profile", "content"],
+            try fields(payload, allowed: operation == .profilesSoulGet ? ["profile"]
+                           : openClaw ? ["profile", "content", "expected_content"] : ["profile", "content"],
                        required: operation == .profilesSoulGet ? ["profile"] : ["profile", "content"])
             if operation == .profilesSoulGet {
                 return .http(.init(path: "/api/profiles/\(profile)/soul", method: .get))
@@ -432,8 +433,9 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             guard let content = payload["content"]?.string, content.utf8.count <= 512 * 1_024 else {
                 throw WorkspaceClientError.invalidRequest
             }
-            return .http(.init(path: "/api/profiles/\(profile)/soul", method: .put,
-                               body: ["content": .string(content)]))
+            var body: [String: BighelpJSONValue] = ["content": .string(content)]
+            body["expected_content"] = payload["expected_content"]
+            return .http(.init(path: "/api/profiles/\(profile)/soul", method: .put, body: body))
         case .profilesGetAsset:
             try fields(payload, allowed: ["name", "asset"], required: ["name", "asset"])
             guard payload["asset"] == .string("avatar") else { throw WorkspaceClientError.invalidRequest }

@@ -145,6 +145,7 @@ struct OpenClawGatewayTests {
     @Test func globalEpochAndReplayMatchTheChatCatalog() async throws {
         let gateway = try gateway()
         let session = try attach(gateway)
+        session.own("run")
         let empty = try await gateway.rpc("session.events.since", ["session_id": .string("")])
         #expect(empty.object?["count"] == .integer(0))
         #expect(empty.object?["truncated"] == .boolean(false))
@@ -385,5 +386,201 @@ extension OpenClawGatewayTests {
         #expect(offered == 1)
         #expect(closed == 2)
         #expect(client.talks.isEmpty)
+    }
+}
+
+/// A reset on another device keeps a chat's routing key and gives it a new conversation. OpenClaw 2026.12's
+/// chat, tool and question events name the key and the run, never the conversation.
+@MainActor
+struct OpenClawSessionResetTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+    private let key = "agent:main:bighelp:test"
+
+    /// A Gateway whose key leads to `current`. `sessions.describe` waits while `holdsAnswers` is on.
+    @MainActor
+    private final class Host {
+        var current = "a"
+        var describes = 0
+        var fails = false
+        var holdsAnswers = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var published: [DirectHermesWire.Message] = []
+
+        func answer(_ method: String, _ input: Object) async throws -> JSON {
+            switch method {
+            case "sessions.describe":
+                describes += 1
+                if holdsAnswers { await withCheckedContinuation { waiting.append($0) } }
+                if fails { throw DirectHermesError.timedOut(outcomeUnknown: false) }
+                return .object(["session": .object(["key": input["key"] ?? .null, "sessionId": .string(current)])])
+            case "chat.send":
+                return .object(["status": .string("started"), "runId": .string("mine")])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+
+        func release() {
+            holdsAnswers = false
+            let ready = waiting
+            waiting = []
+            ready.forEach { $0.resume() }
+        }
+
+        var events: [DirectHermesEvent] {
+            published.compactMap { if case .event(let event) = $0 { event } else { nil } }
+        }
+        var requests: [DirectHermesServerRequest] {
+            published.compactMap { if case .request(let request) = $0 { request } else { nil } }
+        }
+        var text: String {
+            events.filter { $0.type == "message.delta" }.compactMap { $0.payload["text"]?.string }.joined()
+        }
+    }
+
+    private func open(_ host: Host) throws -> (gateway: OpenClawGateway, session: OpenClawSession) {
+        let gateway = OpenClawGateway(scope: "fixture") { method, input in try await host.answer(method, input) }
+        gateway.publish = { host.published += $0 }
+        _ = try gateway.receive(.object([
+            "type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"),
+                                 "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(["agents.list", "sessions.list", "sessions.describe",
+                                                        "chat.history", "chat.send"].map(JSON.string))])])]))
+        let session = try gateway.remember(["key": .string(key), "sessionId": .string("a")], profile: "default")
+        session.attached = true
+        return (gateway, session)
+    }
+
+    private func deliver(_ gateway: OpenClawGateway, _ host: Host, _ name: String, _ payload: Object) throws {
+        host.published += try gateway.receive(.object(["type": .string("event"), "event": .string(name),
+                                                       "payload": .object(payload)]))
+    }
+
+    private func chat(_ run: String, _ state: String, _ text: String) -> Object {
+        ["sessionKey": .string(key), "runId": .string(run), "state": .string(state),
+         "message": .object(["content": .string(text)])]
+    }
+
+    private func tool(_ run: String) -> Object {
+        ["sessionKey": .string(key), "runId": .string(run), "stream": .string("tool"),
+         "data": .object(["toolCallId": .string("call"), "phase": .string("start"), "name": .string("exec")])]
+    }
+
+    private var expires: JSON { .integer(Int(Date.now.timeIntervalSince1970 * 1_000) + 60_000) }
+
+    private func approval(_ id: String) -> Object {
+        ["id": .string(id), "approvalKind": .string("exec"), "expiresAtMs": expires,
+         "request": .object(["command": .string("echo Bighelp"), "sessionKey": .string(key),
+                             "allowedDecisions": .array([.string("allow-once"), .string("deny")])])]
+    }
+
+    private func question(_ id: String) -> Object {
+        ["id": .string(id), "sessionKey": .string(key), "status": .string("pending"), "expiresAtMs": expires,
+         "questions": .array([.object(["questionId": .string("city"), "question": .string("Which city?"),
+                                       "options": .array([.object(["label": .string("Rome")])])])])]
+    }
+
+    private func settle(_ done: () -> Bool = { false }) async {
+        for _ in 0..<200 where !done() { await Task.yield() }
+    }
+
+    @Test func aResetOnAnotherDeviceNeverStreamsIntoTheOldChat() async throws {
+        let host = Host()
+        let (gateway, _) = try open(host)
+        host.current = "b"
+        try deliver(gateway, host, "chat", chat("theirs", "delta", "New conversation"))
+        try deliver(gateway, host, "agent", tool("theirs"))
+        try deliver(gateway, host, "chat", chat("theirs", "final", "New conversation"))
+        await settle()
+        #expect(host.published.isEmpty)
+        #expect(gateway.sessions["a"] == nil)
+        // The answer covers everything else that arrives for the key.
+        try deliver(gateway, host, "chat", chat("next", "delta", "More"))
+        await settle()
+        #expect(host.published.isEmpty)
+        #expect(host.describes == 1)
+    }
+
+    @Test func aResetOnAnotherDeviceNeverAsksInTheOldChat() async throws {
+        for (event, payload) in [("exec.approval.requested", approval("one")), ("question.requested", question("one"))] {
+            let host = Host()
+            let (gateway, _) = try open(host)
+            host.current = "b"
+            try deliver(gateway, host, event, payload)
+            await settle()
+            #expect(host.requests.isEmpty)
+        }
+    }
+
+    @Test func anotherDevicesRunInTheSameConversationKeepsItsOrder() async throws {
+        let host = Host()
+        host.holdsAnswers = true
+        let (gateway, session) = try open(host)
+        try deliver(gateway, host, "chat", chat("theirs", "delta", "Good"))
+        try deliver(gateway, host, "agent", tool("theirs"))
+        await settle { host.describes == 1 }
+        #expect(host.published.isEmpty)
+        // Learning of the run some other way doesn't let a later event overtake the held ones.
+        session.row["activeRunIds"] = .array([.string("theirs")])
+        try deliver(gateway, host, "chat", chat("theirs", "delta", "Good morning"))
+        #expect(host.published.isEmpty)
+        host.release()
+        await settle { !host.published.isEmpty }
+        #expect(host.events.map(\.type) == ["message.start", "message.delta", "tool.start", "message.delta"])
+        try deliver(gateway, host, "chat", chat("theirs", "final", "Good morning"))
+        #expect(host.text == "Good morning")
+        #expect(host.events.last?.type == "session.info")
+        #expect(!session.running)
+        #expect(host.describes == 1)
+    }
+
+    @Test func aRunThisAppStartedStreamsAtOnce() async throws {
+        let host = Host()
+        let (gateway, _) = try open(host)
+        _ = try await gateway.rpc("prompt.submit", ["session_id": .string("a"), "text": .string("Hi")])
+        try deliver(gateway, host, "chat", chat("mine", "delta", "Hello"))
+        #expect(host.text == "Hello")
+        #expect(host.describes == 0)
+    }
+
+    @Test func eventsWaitWhenTheGatewayDoesNotAnswer() async throws {
+        let host = Host()
+        host.fails = true
+        let (gateway, session) = try open(host)
+        try deliver(gateway, host, "chat", chat("theirs", "delta", "Good"))
+        await settle { host.describes == 1 && session.checkingRuns.isEmpty }
+        #expect(host.published.isEmpty)
+        #expect(gateway.sessions["a"] === session)
+        host.fails = false
+        try deliver(gateway, host, "chat", chat("theirs", "delta", "Good morning"))
+        await settle { host.text == "Good morning" }
+        #expect(host.text == "Good morning")
+    }
+
+    @Test func aPromptWithdrawnBeforeItsCheckNeverShows() async throws {
+        let host = Host()
+        host.holdsAnswers = true
+        let (gateway, _) = try open(host)
+        try deliver(gateway, host, "exec.approval.requested", approval("gone"))
+        try deliver(gateway, host, "exec.approval.requested", approval("kept"))
+        await settle { host.describes == 2 }
+        try deliver(gateway, host, "exec.approval.resolved", ["id": .string("gone")])
+        host.release()
+        await settle { !host.requests.isEmpty }
+        #expect(host.requests.map { $0.params["request_id"] } == [.string("kept")])
+    }
+
+    @Test func aResetEndsTheOldChatsPrompts() async throws {
+        let host = Host()
+        let (gateway, _) = try open(host)
+        try deliver(gateway, host, "exec.approval.requested", approval("one"))
+        await settle { !host.requests.isEmpty }
+        let shown = try #require(host.requests.first)
+        _ = try gateway.remember(["key": .string(key), "sessionId": .string("b")], profile: "default")
+        #expect(host.events.last?.type == "request.cancel")
+        #expect(host.events.last?.payload["id"] == .string(shown.id))
+        #expect(gateway.prompts.openRequests("a").isEmpty)
     }
 }

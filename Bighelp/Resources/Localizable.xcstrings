@@ -28676,6 +28676,29 @@
         }
       }
     },
+    "These instructions changed on your computer after you opened them. Your text is still here. Copy it, then open Instructions again to see the new version.": {
+      "comment": "A bot's Instructions sheet, when another device saved newer instructions. German and Simplified Chinese drafts; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Diese Anweisungen wurden auf deinem Computer geändert, nachdem du sie geöffnet hast. Dein Text ist noch vorhanden. Kopiere ihn und öffne die Anweisungen erneut, um die neue Version zu sehen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These instructions changed on your computer after you opened them. Your text is still here. Copy it, then open Instructions again to see the new version."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你打开这些指令后，它们在电脑上已被更改。你的文字仍在这里。请先复制，然后重新打开“指令”查看新版本。"
+          }
+        }
+      }
+    },
     "Thinking": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {

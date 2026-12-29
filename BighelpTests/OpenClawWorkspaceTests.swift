@@ -161,8 +161,35 @@ struct OpenClawWorkspaceTests {
             return .object(["ok": .boolean(true), "agentId": .string("studio"), "file": file])
         }
         let result = try await workspace.http(.init(path: "/api/profiles/default/soul", method: .put,
-            body: ["content": .string("After")]))
+            body: ["content": .string("After"), "expected_content": .string("Before")]))
         #expect(result?.object?["ok"] == .boolean(true))
+        #expect(writes == 1)
+    }
+
+    /// The editor opened "Before". Another client's save landed since, so this edit is older than the file.
+    @Test func anOlderSoulEditNeverReplacesANewerFile() async throws {
+        var writes = 0
+        var refusesWrite = false
+        var saved = "Saved on another device"
+        let workspace = OpenClawWorkspace { method, _ in
+            if method == "agents.list" { return directory }
+            let file: JSON = .object(["name": .string("SOUL.md"), "content": .string(saved),
+                "missing": .boolean(false), "hash": .string("newer")])
+            if method == "agents.files.set" {
+                writes += 1
+                if refusesWrite { throw DirectHermesError.rpcRejected(code: 4091) }
+            }
+            return .object(["ok": .boolean(true), "agentId": .string("studio"), "file": file,
+                            "workspace": .string("/srv/studio")])
+        }
+        let edit = DirectHermesHTTPRequest(path: "/api/profiles/default/soul", method: .put,
+            body: ["content": .string("After"), "expected_content": .string("Before")])
+        await #expect(throws: WorkspaceClientError.conflict) { try await workspace.http(edit) }
+        #expect(writes == 0)
+        // The same, when that save lands between the app's own read and its write.
+        saved = "Before"
+        refusesWrite = true
+        await #expect(throws: WorkspaceClientError.conflict) { try await workspace.http(edit) }
         #expect(writes == 1)
     }
 

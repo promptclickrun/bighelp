@@ -102,6 +102,13 @@ final class OpenClawPrompts {
         }
     }
 
+    /// The conversation these prompts belong to is gone.
+    func end(physicalID: String) -> [DirectHermesWire.Message] {
+        let ended = entries.filter { $0.value.physicalID == physicalID }
+        for id in ended.keys { entries.removeValue(forKey: id) }
+        return ended.values.map(\.cancellation)
+    }
+
     func receive(_ event: String, payload: [String: JSON], evidence: String? = nil,
                  presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
         var messages: [Message] = []

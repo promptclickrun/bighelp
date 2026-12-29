@@ -502,16 +502,23 @@ final class OpenClawWorkspace {
         return row
     }
 
-    private func writeSoul(_ id: String, content: String) async throws {
+    /// The hash read here only covers the write itself. `original`, the text the editor opened with, also
+    /// refuses an edit older than what's in the file now.
+    private func writeSoul(_ id: String, content: String, replacing original: String? = nil) async throws {
         let previous = try await soul(id)
         guard let file = previous["file"]?.object, let workspace = previous["workspace"]?.string,
               content.utf8.count <= 524288 else { throw WorkspaceClientError.invalidResponse }
+        if let original, !original.utf8.elementsEqual((file["content"]?.string ?? "").utf8) {
+            throw WorkspaceClientError.conflict
+        }
         var params: Object = ["agentId": .string(id), "name": .string("SOUL.md"),
             "content": .string(content), "expectedWorkspace": .string(workspace)]
         if file["missing"] == .boolean(true) { params["expectedMissing"] = .boolean(true) }
         else if let hash = file["hash"]?.string { params["expectedHash"] = .string(hash) }
         else { throw WorkspaceClientError.unavailable(.unsupportedHost) }
-        let result = try await call("agents.files.set", params).object
+        let result: Object?
+        do { result = try await call("agents.files.set", params).object }
+        catch DirectHermesError.rpcRejected(code: 4091, _) { throw WorkspaceClientError.conflict }
         guard result?["ok"] == .boolean(true), result?["agentId"] == .string(id),
               result?["file"]?.object?["name"] == .string("SOUL.md") else { throw WorkspaceClientError.outcomeUnknown }
     }
@@ -546,7 +553,7 @@ final class OpenClawWorkspace {
             }
         case .put:
             guard let content = request.body?["content"]?.string else { throw WorkspaceClientError.invalidRequest }
-            try await writeSoul(id, content: content)
+            try await writeSoul(id, content: content, replacing: request.body?["expected_content"]?.string)
             return .object(["ok": .boolean(true)])
         default: return nil
         }

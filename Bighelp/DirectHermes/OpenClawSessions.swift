@@ -160,9 +160,19 @@ extension OpenClawGateway {
             request["fork"] = .boolean(true)
             // The controller may be finishing cleanup after sending the final
             // text. The branch path verifies the copied prefix before use.
-            if !side { request["forkFrom"] = .string("last-completed") }
+            // A side task is asked for while the chat works, and the Gateway
+            // forks a working chat only from its last finished turn.
+            if !side || parent.running { request["forkFrom"] = .string("last-completed") }
         }
-        guard let created = try await call("sessions.create", request).object,
+        let reply: JSON
+        do {
+            reply = try await call("sessions.create", request)
+        } catch DirectHermesError.rpcRejected(code: -32000, _) where side && request["forkFrom"] == nil {
+            // The chat began to work after the app last heard of it. Nothing was made.
+            request["forkFrom"] = .string("last-completed")
+            reply = try await call("sessions.create", request)
+        }
+        guard let created = reply.object,
               created["ok"]?.boolean == true, created["key"]?.string == key,
               var row = created["entry"]?.object, let id = created["sessionId"]?.string,
               row["sessionId"]?.string == id else { throw DirectHermesError.invalidResponse }

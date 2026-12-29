@@ -8,12 +8,12 @@ Review the [OpenClaw implementation checklist](COVERAGE.md) for supported workfl
 
 ## What crosses the boundary
 
-The audit uses [Bighelp 748fa58f](https://github.com/promptclickrun/bighelp/tree/748fa58f6a27aeb8f2a242d3cc6101c3c3956386) and [bighelp-plugin 3.58.1, 048ec566](https://github.com/promptclickrun/bighelp-plugin/tree/048ec5661cf6b0271176063d5303cad61b909b24). It covers what Bighelp calls, handles or registers. Unrelated upstream Hermes endpoints fall outside that scope.
+The audit uses [Bighelp 748fa58f](https://github.com/promptclickrun/bighelp/tree/748fa58f6a27aeb8f2a242d3cc6101c3c3956386) and [bighelp-plugin 3.59.0, d6feff83](https://github.com/promptclickrun/bighelp-plugin/tree/d6feff83969a669fd39f3bce7ec38fdc1163f828) (the commit its `v3.59.0` tag names, which the [OpenClaw plugin's worker](../../openclaw/README.md) loads). It covers what Bighelp calls, handles or registers. Unrelated upstream Hermes endpoints fall outside that scope.
 
 | Index | What to look up |
 |---|---|
 | [endpoints.tsv](endpoints.tsv) | HTTP verb and path, five WS upgrades, 151 client RPC methods, eight incoming prompt methods, 45 event names, 24 group log and activity names. Search by exact name or filter the first column. |
-| [capabilities.tsv](capabilities.tsv) | All 252 workspace operations, 88 app capabilities, 82 distinct native feature names, 18 fixed action slots, 13 session controls, 52 declared tools, 43 device operations, four skills, CLI entries, hooks, middleware, notification and legacy surfaces. |
+| [capabilities.tsv](capabilities.tsv) | All 252 workspace operations, 88 app capabilities, 84 distinct native feature names, 18 fixed action slots, 13 session controls, 53 declared tools, 43 device operations, four skills, CLI entries, hooks, middleware, notification and legacy surfaces. |
 | [Wire reference](../NATIVE_TRANSPORT.md) | Parameter shapes, reads vs writes, ownership, limits, error and retry semantics. The older audit used earlier app and plugin revisions. Resolve differences in favor of the pinned source. |
 
 Each row identifies a kind and name. On endpoints, `operation` is the associated `WorkspaceOperation` raw value where there is a direct mapping. On capabilities, it is the Swift case, parent RPC or device tool where applicable. `feature` names the primary native gate. A shared path can serve multiple variants, such as ordinary voice and Gemini. Read each comma-separated field as an independent set. `app` and `plugin` locate the declarations or use sites by repository-relative file and line. A dash means no direct match in that column. Each `{id}` represents one encoded dynamic segment, with its meaning defined at the cited call site. Counts are distinct method/path templates, including both dedicated and parameterized routes.
@@ -22,9 +22,9 @@ Each row identifies a kind and name. On endpoints, `operation` is the associated
 |---|---:|---:|
 | Dashboard and sign-in | 240 | — |
 | Bundled Kanban and achievements plugins | 60 | — |
-| `/api/plugins/loopdy` | 150 | 175 |
+| `/api/plugins/loopdy` | 150 | 177 |
 
-The last row has 138 shared templates. The app retains 12 Wiki calls absent from this companion. The companion exposes 37 more templates, including legacy delivery, workspace Git, agent templates and a telemetry read. A matching route still needs the correct principal, permission and feature. The app and plugin share 78 native feature names. Only the app references the two Wiki gates. Only the plugin references `native-agent-templates-v1` and `native-agents-background-v1`.
+The last row has 138 shared templates. The app retains 12 Wiki calls absent from this companion. The companion exposes 39 more templates, including legacy delivery, workspace Git, agent templates, a telemetry read and the two browser preview reads. A matching route still needs the correct principal, permission and feature. The app and plugin share 78 native feature names. Only the app references the two Wiki gates. Only the plugin references `native-agent-templates-v1` and `native-agents-background-v1`, and the two features 3.59.0 added after the audited app revision: `native-browser-previews-v1` and `native-html-products-v1`. The current app reads both.
 
 Ten local operations have no direct registry route. `projects.list_directory`, `projects.git.prepare`, `projects.git.execute`, `attachments.upload`, `generated_media.resolve`, `skills_tools.import` and the four `dashboard.*` cases must never become arbitrary RPC calls. Look for specialized paths such as `/api/fs/list`, stock Git review, file and image staging, `/api/media` and `/native/skills/import`.
 
@@ -34,7 +34,7 @@ Run with Python 3.11+ and the pinned checkout of each repository available local
 
 ```sh
 git clone https://github.com/promptclickrun/bighelp-plugin.git ../bighelp-plugin
-git -C ../bighelp-plugin switch --detach 048ec5661cf6b0271176063d5303cad61b909b24
+git -C ../bighelp-plugin switch --detach d6feff83969a669fd39f3bce7ec38fdc1163f828
 python3 Scripts/OpenClawInventory.py --plugin ../bighelp-plugin --check
 ```
 
@@ -83,8 +83,8 @@ These calls leave the authenticated dashboard. Keep them independent of the agen
 
 * [Delivery service](../hermes/DELIVERY.md) at `link.loopdy.app/v1/notifications` uses `bootstrap`, `installations/current`, `push-target`, `live-activity-target`, `host-grants`, grant claim/read/revoke, events, wake, live activity subscriptions and updates, and `buzzkit/{identity,status,test}`. BuzzKit and APNs deliver to Apple devices. Legacy hosts also contain direct APNs and Expo adapters. Never send chat data or host credentials to a push service.
 * [Composio](../COMPOSIO_APPS.md) uses `connect.composio.dev/oauth/authorize`, `login.composio.dev/oauth2/{register,token}` and `connect.composio.dev/mcp`. The catalog lives at `catalog.bighelp.app/v1/composio/catalog.json`. Resolve Hermes-hosted connector operations through their own authenticated socket.
-* [Template catalog](../../Bighelp/Board/TemplateCatalogStore.swift) uses `catalog.bighelp.app/v1/catalog.json`. [Submissions](https://github.com/promptclickrun/bighelp-plugin/blob/048ec5661cf6b0271176063d5303cad61b909b24/loopdy_plugin/catalog_submissions.py) use GitHub device login and catalog POSTs to `/agent/register`, `/agent/revoke`, `/submit/agent/templates` and `/submit/status`. [GitHub references](../../Bighelp/GitHub/GitHubResourceProvider.swift) separately read the user, installations, repositories, issue search, issues and pull requests. Repository operations on a computer use that computer's Git credentials.
-* [Usage](https://github.com/promptclickrun/bighelp-plugin/blob/048ec5661cf6b0271176063d5303cad61b909b24/loopdy_plugin/provider_usage.py) can consult Claude Code, Codex, Copilot, Gemini, DeepSeek, OpenRouter, OpenCode and Nous. Provider quota calls include Anthropic OAuth usage, GitHub Copilot user, Google models, DeepSeek balance and OpenRouter key and credits. Preserve the provider's login owner. Voice can also contact OpenAI live sessions, Codex realtime, Google Gemini Live, ElevenLabs and configured speech endpoints.
+* [Template catalog](../../Bighelp/Board/TemplateCatalogStore.swift) uses `catalog.bighelp.app/v1/catalog.json`. [Submissions](https://github.com/promptclickrun/bighelp-plugin/blob/d6feff83969a669fd39f3bce7ec38fdc1163f828/loopdy_plugin/catalog_submissions.py) use GitHub device login and catalog POSTs to `/agent/register`, `/agent/revoke`, `/submit/agent/templates` and `/submit/status`. [GitHub references](../../Bighelp/GitHub/GitHubResourceProvider.swift) separately read the user, installations, repositories, issue search, issues and pull requests. Repository operations on a computer use that computer's Git credentials.
+* [Usage](https://github.com/promptclickrun/bighelp-plugin/blob/d6feff83969a669fd39f3bce7ec38fdc1163f828/loopdy_plugin/provider_usage.py) can consult Claude Code, Codex, Copilot, Gemini, DeepSeek, OpenRouter, OpenCode and Nous. Provider quota calls include Anthropic OAuth usage, GitHub Copilot user, Google models, DeepSeek balance and OpenRouter key and credits. Preserve the provider's login owner. Voice can also contact OpenAI live sessions, Codex realtime, Google Gemini Live, ElevenLabs and configured speech endpoints.
 * [Avatar](../../Bighelp/Companion/AvatarCatalog/AvatarCatalog.swift) and logo resources use `avatars.bighelp.app`, `petdex.dev/api/manifest` and `logos.loopdy.app/provider-logos/v1/`. The model archive for Phonon comes from a pinned GitHub release. The Hermes marketplace reads Nous's plugin feed. Bighelp checks the companion's GitHub releases and Git refs. [Telemetry](../TELEMETRY.md) posts bounded reports to `telemetry.bighelp.app/v1/batch` under its own sharing setting.
 
 ### Acceptance criteria

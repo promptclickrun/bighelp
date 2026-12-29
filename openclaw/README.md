@@ -4,20 +4,20 @@ Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this
 
 ## Install
 
-The tested environment is OpenClaw 2026.12.21, Node 24 or newer and Python 3.12 on Linux. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.
+The tested environment is OpenClaw 2026.12.22, Node 24 or newer and Python 3.12 or 3.13 on Linux. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.
 
 ```sh
 umask 077
 extras="$HOME/.local/share/bighelp-openclaw"
 mkdir -p "$extras"
 git clone https://github.com/promptclickrun/bighelp-plugin.git "$extras/companion"
-git -C "$extras/companion" checkout --detach 048ec5661cf6b0271176063d5303cad61b909b24
+git -C "$extras/companion" checkout --detach d6feff83969a669fd39f3bce7ec38fdc1163f828
 python3.12 -m venv "$extras/venv"
 "$extras/venv/bin/python" -m pip install -r companion/requirements.txt
 "$extras/venv/bin/python" -I companion/bridge.py "$extras/companion" --describe
 ```
 
-The last command prints tool schemas without opening a database. This uses the [Bighelp plugin source at 3.58.1](https://github.com/promptclickrun/bighelp-plugin/tree/048ec5661cf6b0271176063d5303cad61b909b24) as a library. No Hermes installation is needed. Keep this exact revision until the adapter and its tests are updated together.
+The last command prints tool schemas without opening a database. This uses the [Bighelp plugin's 3.59.0 release](https://github.com/promptclickrun/bighelp-plugin/tree/d6feff83969a669fd39f3bce7ec38fdc1163f828) (the commit its `v3.59.0` tag names) as a library. No Hermes installation is needed. The worker runs with this release only: with a checkout of another one it stops, and the Gateway log says `Bighelp companion stopped: needs bighelp-plugin 3.59.0`. Move to a newer release when this folder does, with the adapter and its tests.
 
 Merge these settings into `openclaw.json`. Use absolute paths, keep your existing plugin and tool entries, and preserve your Gateway token and device pairing settings. The example assumes `gateway.auth.mode` is already `"token"`.
 
@@ -47,10 +47,10 @@ Restart the Gateway and reconnect Bighelp. The Gateway supplies the plugin SDK.
 
 ### The two allow lists
 
-- **`tools.alsoAllow: ["bighelp"]` gives the bots the tools.** The 40 tools are optional, and OpenClaw offers an optional tool only to an agent whose tool lists name it: the plugin ID, `group:plugins`, a tool's name, or the `full` profile. A `tools.deny` entry or an agent's own `tools.allow` still wins. Without it every route below answers and Bighelp shows the boards, but no bot can draw a card or use the phone. The plugin says so in two places: the Gateway log names each agent left out (`Bighelp tools are off for agent main: …`), and `native/context` lists `bighelp-openclaw-tools-v1` only when the default agent can have the tools (otherwise `"unavailable": {"bighelp-openclaw-tools-v1": "tools_not_allowed"}`).
+- **`tools.alsoAllow: ["bighelp"]` gives the bots the tools.** The 43 tools are optional, and OpenClaw offers an optional tool only to an agent whose tool lists name it: the plugin ID, `group:plugins`, a tool's name, or the `full` profile. A `tools.deny` entry or an agent's own `tools.allow` still wins. Without it every route below answers and Bighelp shows the boards, but no bot can draw a card or use the phone. The plugin says so in two places: the Gateway log names each agent left out (`Bighelp tools are off for agent main: …`), and `native/context` lists `bighelp-openclaw-tools-v1` only when the default agent can have the tools (otherwise `"unavailable": {"bighelp-openclaw-tools-v1": "tools_not_allowed"}`).
 - **`plugins.allow` is not needed, and it turns other plugins off.** It is the list of every plugin the Gateway may load. Once it is set, a bundled plugin that is not on it stops loading: with `"allow": ["bighelp"]` alone, OpenClaw 2026.12.22 loaded 3 plugins where it had loaded 16, and `tts.providers` and `talk.catalog` listed no speech provider, so read aloud and live voice stopped. If your config has no `plugins.allow`, leave it out. If it already has one, add `"bighelp"` to it and keep every plugin you use, for example `["bighelp", "openai", "talk-voice"]` for OpenAI speech and Talk. Without a list, OpenClaw's log says it can't verify where this plugin came from; that is its notice for any plugin loaded from a folder.
 
-With Tool Search on, a bot sees the seven most used tools with their parameters (the four simple cards, `bighelp_board`, `bighelp_people` and `bighelp_send_notification`) and the others by name. The plugin's prompt guidance tells it when to use them and how to call a listed one: `tool_describe` for its parameters, then `dispatch_action`. OpenClaw adds that guidance only to a run that can call the tools. The `bighelp` skill in [`skills/`](skills/bighelp/SKILL.md) holds payload rules and examples.
+With Tool Search on, a bot sees the seven most used tools with their parameters (the four simple cards, `bighelp_board`, `bighelp_people` and `bighelp_send_notification`) and the others by name. The plugin's prompt guidance tells it when to use them and how to call a listed one: `tool_describe` for its parameters, then `dispatch_action`. The tools are two registrations, each with its own guidance, and OpenClaw adds a registration's guidance only to a run that can call its tools: a chat gets both, a scheduled task only the first (see [Scheduled tasks](#scheduled-tasks)). The `bighelp` skill in [`skills/`](skills/bighelp/SKILL.md) holds payload rules and examples.
 
 ## Check the connection
 
@@ -66,7 +66,7 @@ A card tool answers a mistake with `{"error": "Tool execution failed: …"}` and
 
 ## What runs where
 
-OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`, including the numbered replacement keys after a Bot Chat is retired: the chats Bighelp makes. A fork of one (`sessions.fork`, keyed `agent:<agentId>:dashboard:<uuid>`) also qualifies once the plugin has verified its chain of private Bighelp parents. OpenClaw builds a run's tool list without waiting, so the tools are listed for a fork only after that check: Bighelp's note before each message (`native/people/speaking`) makes it, and a fork that got no note has its tools from its second turn. A chat made in the Control UI has the same kind of key and is never listed. The agent's main chat is left out on purpose: channels and other people can share it. Scheduled runs get no Bighelp tools. A tool that is listed runs; a chat that would be refused is not shown the tools or their guidance. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
+OpenClaw owns the session, model, stream, tools policy and authorization. Its default agent maps to `default`. Other agents keep their IDs. Non-primary IDs `default` and `all` cannot be represented by the companion's native profile format. Bighelp tools are offered in active, unsandboxed chats keyed `agent:<agentId>:bighelp:<uuid>` or `agent:<agentId>:bighelp:bot-chat`, including the numbered replacement keys after a Bot Chat is retired: the chats Bighelp makes. A fork of one (`sessions.fork`, keyed `agent:<agentId>:dashboard:<uuid>`) also qualifies once the plugin has verified its chain of private Bighelp parents. OpenClaw builds a run's tool list without waiting, so the tools are listed for a fork only after that check: Bighelp's note before each message (`native/people/speaking`) makes it, and a fork that got no note has its tools from its second turn. A chat made in the Control UI has the same kind of key and is never listed. The agent's main chat is left out on purpose: channels and other people can share it. A scheduled task's own run gets the few tools that need nobody at the phone (see [Scheduled tasks](#scheduled-tasks)). A tool that is listed runs; a chat that would be refused is not shown the tools or their guidance. Before executing a tool, handling a session request or recording activity, the plugin checks that the current session still belongs to the Gateway owner. Group chats, other participants, archived chats, incognito sessions and background turns are excluded. The Gateway supplies the session ID and profile. A model argument cannot change them.
 
 The [room coordinator](ROOMS.md) registers the authenticated `bighelp.groups` method on the Gateway. OpenClaw still runs each agent. The coordinator supplies shared history, member routing, review and retry semantics. For [rooms spanning computers](ROOMS.md#groups-across-computers), Bighelp coordinates native sessions on the originating device.
 
@@ -114,15 +114,20 @@ Bighelp uses the Gateway’s [native automation methods](https://docs.openclaw.a
 
 Choose local delivery, an enabled messaging channel and recipient, or an HTTPS webhook without credentials or a query string. Webhook paths stay hidden in task details. New tasks with code, shared events or external delivery start paused. Review their effects before resuming or running them. The Gateway enforces its own configuration, identity, sandbox and delivery policies.
 
+With this plugin, a task that is a bot's own turn in the task's own session ("isolated") can use Bighelp too:
+
+- **Tools.** The run has `bighelp_board`, `bighelp_send_notification` and the cards that only show something (summary, metrics, list, timeline, weather, sports, stock, chart, dashboard), so "every evening post the news to my Feed" works. It has no forms, apps, people or phone tools: nobody is there to answer. The task's own tool setting still decides (a task with no tool access has none of these), and so does `tools.alsoAllow`. The plugin takes a run for a scheduled one only when the Gateway itself says its scheduler started it in that task's session. A session key alone proves nothing.
+- **Alerts.** When the run ends, the phones enrolled for that bot get one alert with the run's reply, or why it failed. Settings › Notifications › Scheduled tasks on the phone turns them off. This needs `hooks.allowConversationAccess`, since the alert carries the reply. A task that runs a command, or one that only posts a reminder into the bot's main chat, alerts nothing here.
+
 ### Companion routes
 
 The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. It checks operator access and a single bearer header and rejects delegated profile or plugin-grant requests. The companion treats this connection as a single owner with a null principal. Anyone with that Gateway token has access to its enabled features across the configured agents. Use a protected transport and never share the token. This installation does not support a shared multi-user Gateway.
 
 | Relative path or hook | Behavior |
 | --- | --- |
-| `native/context` | Reports features, including `bighelp-openclaw-cards-v1` and `bighelp-openclaw-notifications-v1`. Native POSTs retain the ETag and request ID checks. |
+| `native/context` | Reports features, including `bighelp-openclaw-cards-v1`, `bighelp-openclaw-notifications-v1` and, when the Gateway's tool lists allow the tools, `bighelp-openclaw-tools-v1`. Native POSTs retain the ETag and request ID checks. |
 | `native/board/*`, `native/people/speaking` | Feed, Ideas, Goals, categories, feedback, attachments, agent identity, activity and speaker context. Board images accept HTTPS URLs. |
-| `native/cards/templates/*`, `native/my-templates/*`, `native/app-state/*`, `native/html-apps/*` | Card templates, personal templates, app state and HTML app retrieval. The model can create cards and apps. |
+| `native/cards/templates/*`, `native/my-templates/*`, `native/app-state/*`, `native/html-apps/*` | Card templates, personal templates, app state and HTML app retrieval. The model can create cards and apps. With `native-html-products-v1`, `bighelp_show_app` takes up to five products to compare and puts them on the app's card for an app that says it draws them. |
 | `generative-ui/v2/forms/{request_id}/submit` and `status` | Session-owned forms, idempotent submissions and one-time consumption. Bighelp can also send the user's answer as the next chat message. |
 | `native/device-tools/*`, `native/image-actions/*`, `native/image-drafts/*` | Device connection, polling, permission requests, results, close and reviewable drafts for phone photos. The manifest lists all 13 iPhone tools. |
 | `native/workspace-files/*`, `native/attachments/*` | Configured workspace browsing, file reads, recent files and chunked attachment delivery. Chat files must match a full-line `MEDIA:/absolute/path` in the agent's recent replies or an explicit phone save grant. |
@@ -130,16 +135,56 @@ The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. 
 | `native/openclaw/git` | Admin-only checkout status, branch, diff, revision-checked edits and separately authorized GitHub pushes. |
 | `native/uploads/*` | Set `allowWorkspaceWrites` to true to enable chunked workspace uploads. Agent instruction files use the OpenClaw Gateway. |
 | `notifications/*`, `native/alerts/*`, `native/notifications/quiet-hours` | Managed notification capabilities, enrollment, preferences, per-chat subscriptions, live activities, instant alerts and quiet hours. Delivery needs a valid Bighelp enrollment. |
-| `native/voice/*` | Bighelp uses native Gateway-controlled Talk when supported. For Gemini and older Gateways, set `liveVoice` to true and supply `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the Gateway environment for the corresponding live provider. Calls can send recent conversation context to that provider. |
+| `native/voice/*` | Bighelp uses native Gateway-controlled Talk when supported. For Gemini and older Gateways, set `liveVoice` to true and supply `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the Gateway environment for the corresponding live provider. A call is told who is talking and where (`native-voice-context-v1`) and, with conversation access, the chat's recent messages and the request a turn still works on. `voice/transcript` (`native-voice-history-v1`) writes each finished line of such a call into its chat: see [Live voice lines](#live-voice-lines). |
 | `before_prompt_build`, `before_tool_call`, `after_tool_call`, `agent_end`, `run_stopped` | Speaker and draft context, tool activity and how each turn ended: completed, failed with the Gateway's reason, or stopped. A turn's request is its own message. |
+| `model_call_ended`, `subagent_spawned`, `subagent_progress`, `subagent_ended`, `cron_changed`, and the run's lifecycle and approval decisions | What the alerts and the Live Activity need beyond a reply: see [What the phone is told](#what-the-phone-is-told). |
 
-The [manifest](openclaw.plugin.json) lists the 40 optional tools. The Node service exchanges bounded JSON lines over private pipes with one Python process. The service keeps that process running: one that exited or stopped answering is replaced at the next request. The process exposes a small host interface for the pinned library and dispatches HTTP in memory. It never receives the Gateway bearer header. It stores data under the Gateway state directory at `bighelp/<primary-agent-id>`. Changing the default agent selects a separate data directory. Restart after changing the roster or workspace roots. Keep workspaces dedicated to agent files, separate from private data and credentials.
+The [manifest](openclaw.plugin.json) lists the 43 optional tools. The Node service exchanges bounded JSON lines over private pipes with one Python process. The service keeps that process running: one that exited or stopped answering is replaced at the next request. The process exposes a small host interface for the pinned library and dispatches HTTP in memory. It never receives the Gateway bearer header. It stores data under the Gateway state directory at `bighelp/<primary-agent-id>`. Changing the default agent selects a separate data directory. Restart after changing the roster or workspace roots. Keep workspaces dedicated to agent files, separate from private data and credentials.
 
 Conversation access allows the Gateway hooks and recent-history lookup. The worker tracks up to 256 chats with up to 50 recent messages each. Attachment IDs and phone connections expire when the worker or the Gateway restarts, and the context's ETag changes with the worker. The recent media view covers chats loaded by the current worker. OpenClaw chat image inputs are outside the phone photo draft store.
 
+### What the phone is told
+
+With `hooks.allowConversationAccess` on, the plugin tells the companion's notifier what the Hermes plugin's hooks tell it, so alerts, the Live Activity and the Dynamic Island work as they do for a Hermes computer. Delivery still needs a phone enrolled for that bot.
+
+| The bot | Where the plugin learns it | What the phone gets |
+| --- | --- | --- |
+| Finishes, fails or is stopped | `agent_end`, the run's lifecycle, `run_stopped` | The reply's alert, or "could not finish"; a stopped turn alerts nothing |
+| Waits for a yes to run a command | The run's lifecycle: `waiting-approval`, then `approval-resolved` | An approval alert; the Live Activity says it waits, with Approve and Deny for a short command shown whole. The bot page's Approvals list keeps the answer |
+| Asks a question (`ask_user`) | `before_tool_call`, with the question's words only | A question alert; the Live Activity shows the question |
+| Starts a helper, and the helper ends | `subagent_spawned`, then `subagent_progress` or `subagent_ended` | The Live Activity says it delegates, with the helper's label or task; a quiet alert when the helper ends |
+| Uses a model | `model_call_ended`, and the last reply's usage at `agent_end` | The model and context use on the card (Advanced options) |
+| Finishes a scheduled task | `cron_changed` | One alert with the run's reply, or why it failed |
+
+OpenClaw 2026.12.22 gives a plugin no event when another plugin's tool asks for approval (`plugin.approval.requested` goes to Gateway clients only), so only approvals for commands are told. The app still shows both kinds in the chat. The context a turn used is known when the turn ends, not after each model request. With conversation access off the Gateway calls none of these: the Gateway log says so at start, and `notifications/capabilities` reports no session alerts. `bighelp_send_notification` still works.
+
+### Live voice lines
+
+On Hermes, what the person and the voice model say in a call goes back into the chat the call opened in. Here the worker decides which lines are new and the Gateway side writes them, as ordinary messages with the time they were said:
+
+- Each line is written once, however often the app sends it. A reply the person cut off ends with "…".
+- Nothing is written while a turn runs in the chat: the route answers `voice_chat_busy` and the app sends again.
+- Only a call this plugin offered is taken. For any other call the route answers `voice_call_unknown`: the Gateway's own Talk saves its words itself, and they must not be doubled.
+
+`native-voice-history-v1` is listed only with `liveVoice`, a provider key and `hooks.allowConversationAccess`.
+
 ## Scope and checks
 
-The Python worker omits general host administration, Hermes sign-in and subscription credentials, voice transcript writes, secure-input and reaction callbacks, Hermes approval history, Spaces routines and the workflow coordinator. Native Talk owns its own transcript. Native management uses the authenticated Gateway directly. It does not publish or update plugins, restart the host, run arbitrary scripts from a dashboard route or proxy a computer screen. A feature outside this table needs a native OpenClaw equivalent or remains unavailable.
+The Python worker omits general host administration, Hermes sign-in and subscription credentials, secure-input and reaction callbacks, Spaces routines and the workflow coordinator. Native management uses the authenticated Gateway directly. It does not publish or update plugins, restart the host, run arbitrary scripts from a dashboard route or proxy a computer screen. A feature outside this table needs a native OpenClaw equivalent or remains unavailable.
+
+Of the Hermes plugin's 53 tools, 43 are here. The ten left out, and why:
+
+| Tool | Why it isn't offered on OpenClaw |
+| --- | --- |
+| `bighelp_show_browser_result`, and the feature `native-browser-previews-v1` | The Hermes plugin takes a page's picture over Hermes' own connection to the browser tab a chat's tool drove. This worker is a separate process with no view of OpenClaw's browser, and OpenClaw's plugin SDK names no tab as a chat's. The app asks for no preview while the feature is unlisted. |
+| `bighelp_templates_create_agent` | It creates a Hermes profile behind Hermes' approval prompt. The person makes the agent in the app (New Bot, Templates). |
+| `bighelp_draft_space`, `bighelp_update_space`, `bighelp_space_settings` | A space is kept current by a routine in Hermes' scheduler. Nothing here writes OpenClaw automations for it yet. |
+| `bighelp_workflows` | Workflows run in the Hermes plugin's own coordinator. |
+| `bighelp_react_to_message` | A reaction reaches the app as a Hermes chat event the Gateway has no counterpart for. |
+| `bighelp_request_secure_input` | OpenClaw's own `secrets` tool asks for a value with a masked prompt. |
+| `bighelp_catalog_login`, `bighelp_submit_catalog_template` | Publishing to the Template Catalog signs in to GitHub on the host and relies on Hermes' approval prompt. |
+
+`bighelp_templates_search`, `bighelp_templates_get` and `bighelp_templates_fill` read Bighelp's public Template Catalog (`catalog.bighelp.app`), with a saved copy per agent. The 3.59.0 release also adds product rows to a reply that lists priced product links by itself. That rewrite of a finished reply is not wired here: only the rows a bot passes to `bighelp_show_app` are shown.
 
 Run the integration suite from this directory after the installation commands.
 
@@ -148,6 +193,6 @@ BIGHELP_PLUGIN_PATH="$extras/companion" PYTHON="$extras/venv/bin/python" npm tes
 PYTHONPATH="$extras/companion:$PWD/companion" "$extras/venv/bin/python" -B -m unittest discover -s test -p '*_test.py'
 ```
 
-The suite starts real workers with temporary state and a simulated SDK. It checks route authentication, stale ETags, replaced chats, wrong owners, profile and Gateway state separation, board operations, attachment provenance, upload hashes, speaker context, notification capabilities, form ownership, provider status and phone callback replay. It also checks what a bot reads when a card is refused or too large, where the tools are listed, the tool-list feature, the prompt guidance and the skill's examples, a worker that dies or stops answering, and how a stopped or failed turn is reported. Without the checkout variable, only the registration and authorization test runs. No live provider, notification enrollment or actual phone is required.
+The suite starts real workers with temporary state and a simulated SDK. It checks route authentication, stale ETags, replaced chats, wrong owners, profile and Gateway state separation, board operations, attachment provenance, upload hashes, speaker context, notification capabilities, form ownership, provider status and phone callback replay. It also checks what a bot reads when a card is refused or too large, where the tools are listed, the tool-list feature, the prompt guidance and the skill's examples, a worker that dies or stops answering, and how a stopped or failed turn is reported. It checks what the worker is told for an approval wait, a question, a helper, a model request and a scheduled task, with events shaped as OpenClaw 2026.12.22 sent them, and that an enrolled phone is queued the matching alerts (the notification service is a stand-in). It checks a scheduled task's tools, product rows on an app's card, and a call's spoken lines: written once, never during a turn, never for a call the plugin did not offer. Without the checkout variable, only the tests that need no worker run. No live provider, notification enrollment or actual phone is required.
 
 The adapter follows OpenClaw's official [plugin registration](https://docs.openclaw.ai/plugins/building-plugins), [Gateway route authority](https://docs.openclaw.ai/plugins/architecture-internals/gateway-routes), [hook reference](https://docs.openclaw.ai/plugins/hooks/reference), [agent runtime](https://docs.openclaw.ai/plugins/sdk-runtime/agent) and [tool search](https://docs.openclaw.ai/tools/tool-search) documentation.

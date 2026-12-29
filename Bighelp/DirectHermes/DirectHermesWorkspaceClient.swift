@@ -59,6 +59,12 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
         return (nativeContext?.features ?? []).union(["native-voice-v1"])
     }
+    /// Whether `agents.activity` answers here: the plugin's route on Hermes, the Gateway's own
+    /// lists on OpenClaw.
+    var readsBotChatActivity: Bool {
+        (rpc as? DirectHermesClient)?.openClaw != nil
+            || nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
+    }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
     var owner: WorkspaceOwner? { currentOwner() == capturedOwner ? capturedOwner : nil }
@@ -159,6 +165,11 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 let result: [String: BighelpJSONValue]
                 if operation == .usageList { result = try await gateway.providerUsage(payload) }
                 else { result = try await gateway.usageActivity(payload) }
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .agentsActivity:
+                let result = try await gateway.botActivity(payload)
                 try check(expectedOwner)
                 guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                 return result

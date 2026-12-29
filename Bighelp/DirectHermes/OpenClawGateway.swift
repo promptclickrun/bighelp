@@ -24,6 +24,8 @@ final class OpenClawGateway {
     let call: OpenClawWorkspace.Call
     var sessions: [String: OpenClawSession] = [:]
     var helpers: [String: OpenClawSubagent] = [:]
+    /// The tool each running chat is in, by session key.
+    var working: [String: String] = [:]
     var selectedProjects: [String: String] = [:]
     var coreReads: [String: (workspace: String, version: JSON)] = [:]
     var publish: (([Wire]) -> Void)?
@@ -101,7 +103,9 @@ final class OpenClawGateway {
         }
         roomActivity.observe(name, payload)
         if name == "agent" { noteApprovalElsewhere(payload) }
-        if name == "chat" || name == "agent" { return try activity(name, payload) }
+        if name == "chat" || name == "agent" { return try activity(name, payload) + noteWork(name, payload) }
+        if name == "cron" || name == "cron.inventory.changed" { return [Self.changed("cron.changed")] }
+        if name == "sessions.processes.changed" { return [Self.changed("sessions.changed")] }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,

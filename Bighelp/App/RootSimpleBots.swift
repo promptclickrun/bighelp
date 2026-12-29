@@ -150,7 +150,7 @@ extension RootShellView {
                 guard let connections, let owner = connections.owner, let workspace = connections.workspace else {
                     return nil
                 }
-                let routed = workspace.nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
+                let routed = workspace.readsBotChatActivity
                 return .init(scope: owner.cacheScopeID, signIn: owner.signIn, agentIDs: ids,
                              reader: routed ? DirectHermesBotChatActivityClient(
                                  currentWorkspace: { [weak connections] in connections?.workspace }) : nil,

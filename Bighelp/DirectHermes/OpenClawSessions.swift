@@ -370,8 +370,9 @@ extension OpenClawGateway {
             for chat in targets { _ = try await edit(chat, fields: [:], delete: true) }
             return .integer(targets.count)
         }
+        // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty".
         let blank = chats.filter {
-            $0.row["hasMessages"] != .boolean(true) && $0.row["archived"] != .boolean(true) && !$0.canonical && idle($0)
+            $0.row["hasMessages"] == .boolean(false) && $0.row["archived"] != .boolean(true) && !$0.canonical && idle($0)
         }
         switch (request.method, route) {
         case (.get, "stats"):

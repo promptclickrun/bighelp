@@ -144,7 +144,7 @@ struct OpenClawComputerOperationsTests {
     /// The bot's chats as the Gateway kept them. `sessions.describe` answered the list's row without
     /// its last message and with `activitySummary`; a delete took the row away. Times are moved to
     /// end today, the pear order 100 days ago and the archived apple order 200 days ago.
-    private func chats(scopes: [String] = admin) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
+    private func chats(scopes: [String] = admin, unsaid: String? = nil) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
         let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "sessions.delete"], scopes: scopes)
         scripted.agents = [.object(["id": .string("main")]), .object(["id": .string("clerk")])]
         let recorded = try #require(try OpenClawScriptedGateway.json(Self.clerkChats).array).compactMap(\.object)
@@ -155,6 +155,8 @@ struct OpenClawComputerOperationsTests {
             for field in ["createdAt", "updatedAt", "lastActivityAt", "lastInteractionAt", "startedAt"] {
                 if let time = row[field]?.number { row[field] = .number((time + shift - age * 86_400_000).rounded()) }
             }
+            // `unsaid`: a row from a Gateway that doesn't say whether the chat has messages.
+            if row["sessionId"]?.string == unsaid { row["hasMessages"] = nil }
             return row
         }
         scripted.answer = { [unowned scripted] method, params in
@@ -222,6 +224,14 @@ struct OpenClawComputerOperationsTests {
         #expect(review.count == 1)
         _ = try await client.deleteEmpty(reviewed: review)
         #expect(deletions(scripted) == [Self.blankOne])
+    }
+
+    @Test func aChatWhoseRowDoesNotSayIsNeverCountedAsEmpty() async throws {
+        let (scripted, client) = try chats(unsaid: Self.pearOrder)
+        let review = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(review.count == 2)
+        _ = try await client.deleteEmpty(reviewed: review)
+        #expect(Set(deletions(scripted)) == [Self.blankOne, Self.blankTwo])
     }
 
     @Test func selectedChatsAreDeletedAndReadBackAsGone() async throws {

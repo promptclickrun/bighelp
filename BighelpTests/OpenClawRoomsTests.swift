@@ -72,6 +72,7 @@ struct OpenClawRoomsTests {
         #expect(retry.object?["events"]?.array?.count == 2)
         let tool = try #require(retry.object?["events"]?.array?.last?.object)
         #expect(tool["kind"] == .string("tool.started"))
+        #expect(tool["tool"]?.object?["name"] == .string("read_file"))
         #expect(tool["arguments"]?.object?["state"] == .string("omitted_sensitive"))
         let bytes = try JSONEncoder().encode(retry)
         #expect(!String(decoding: bytes, as: UTF8.self).contains("private details"))

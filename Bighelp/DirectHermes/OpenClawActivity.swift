@@ -82,7 +82,7 @@ extension OpenClawGateway {
             guard let data = payload["data"]?.object else { return [] }
             if payload["stream"] == .string("item"), data["kind"] == .string("tool") {
                 if data["phase"] == .string("start"), working.count < 256 || working[key] != nil {
-                    working[key] = data["name"]?.string
+                    working[key] = data["name"]?.string.map { OpenClawTool($0).name }
                 } else if data["phase"] == .string("end") {
                     working[key] = nil
                 }

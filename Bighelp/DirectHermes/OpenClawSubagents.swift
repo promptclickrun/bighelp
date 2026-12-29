@@ -282,7 +282,7 @@ extension OpenClawGateway {
                   data["phase"] == .string("start"), let tool = data["name"]?.string, !tool.isEmpty,
                   tool.utf8.count <= 128, child.tools.count < 4_096,
                   child.tools.insert(data["toolCallId"]?.string ?? "#\(child.tools.count)").inserted else { return [] }
-            fields["tool_name"] = .string(tool)
+            fields["tool_name"] = .string(OpenClawTool(tool).name)
             fields["tool_count"] = .integer(child.tools.count)
             return send("subagent.tool", fields)
         }

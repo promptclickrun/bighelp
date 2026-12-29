@@ -175,22 +175,34 @@ extension OpenClawGateway {
                   let toolID = tool["toolCallId"]?.string, let phase = tool["phase"]?.string else { return [] }
             // Tool Search runs a tool the model was not handed through `dispatch_action` and reports the
             // call and the tool inside it. That is one step, the tool's own, as it is on Hermes.
-            if let outer = tool["parentToolCallId"]?.string, session.dispatched[outer] != nil { return [] }
+            if let outer = tool["parentToolCallId"]?.string, session.calls[outer]?.isDispatched == true { return [] }
             var p: Object = ["tool_id": .string(toolID)]
-            p["name"] = tool["name"]
-            p["args"] = tool["args"]
-            if tool["name"] == .string("dispatch_action") {
-                if phase == "start", session.dispatched.count < 64, let inner = tool["args"]?.object?["id"]?.string,
+            if phase != "start", let known = session.calls[toolID] {
+                p["name"] = .string(known.name)
+            } else if var name = tool["name"]?.string {
+                var arguments = tool["args"]
+                var isDispatched = false
+                if name == "dispatch_action", phase == "start", let inner = arguments?.object?["id"]?.string,
                    !inner.isEmpty, inner.utf8.count <= 128 {
-                    session.dispatched[toolID] = inner
+                    name = inner
+                    arguments = arguments?.object?["args"] ?? .object([:])
+                    isDispatched = true
                 }
-                if let inner = session.dispatched[toolID] {
-                    p["name"] = .string(inner)
-                    if phase == "start" { p["args"] = tool["args"]?.object?["args"] ?? .object([:]) }
-                    if phase == "result" { session.dispatched[toolID] = nil }
+                let call = OpenClawTool(name, arguments, details: tool["result"]?.object?["details"]?.object)
+                p["name"] = .string(call.name)
+                p["args"] = call.arguments
+                if phase == "start" {
+                    // A stopped call can have no result to end it.
+                    if session.calls.count >= 1_024 { session.calls = [:] }
+                    session.calls[toolID] = (call.name, isDispatched)
                 }
             }
+            if phase == "result" { session.calls[toolID] = nil }
             p["result"] = tool["result"] ?? tool["partialResult"]
+            if p["name"] == .string("terminal"), let result = p["result"]?.object {
+                p["result"] = OpenClawTool.commandResult(Self.text(result["content"]), details: result["details"]?.object,
+                                                         failed: tool["isError"]?.boolean == true)
+            }
             if tool["isError"]?.boolean == true {
                 // A steer ends the wait for a running tool so the bot can read it. The tool did not fail.
                 let steered = tool["result"]?.object?["details"]?.object?["reason"] == .string("user_steer")
@@ -256,7 +268,6 @@ extension OpenClawGateway {
                 for aside in asides { events += try activity("chat", aside) }
             }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
-            if session.runs.isEmpty { session.dispatched = [:] }
             if !session.running { meter(session) }
         }
         return events
@@ -386,7 +397,7 @@ extension OpenClawGateway {
         var ids = Set<Int>()
         var bytes = 0
         var fetched = 0
-        var dispatched: [String: String] = [:]
+        var called: [String: (name: String, isDispatched: Bool)] = [:]
         var cursors = Set<String>()
         repeat {
             let page: Object?
@@ -431,19 +442,32 @@ extension OpenClawGateway {
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
                 if let entry = meta["id"]?.string { session.entries[seq] = (entry, role) }
-                row["tool_call_id"] = message["toolCallId"]
-                row["tool_name"] = message["toolName"]
+                // A tool that another tool's program ran (Code Mode) is saved as one row, its call and its result.
+                let result = role == "toolResult" ? message : message["customType"] == .string("openclaw.nested-tool.v1")
+                    ? message["content"]?.array?.compactMap(\.object).first { $0["type"] == .string("toolResult") } : nil
+                if let result {
+                    row["role"] = .string("tool")
+                    row["content"] = .string(Self.text(result["content"]))
+                    row["tool_call_id"] = result["toolCallId"]
+                    row["tool_name"] = result["toolName"]
+                    row["details"] = result["details"]
+                    row["failed"] = result["isError"]
+                }
                 let calls = (message["content"]?.array ?? []).compactMap { part -> JSON? in
                     guard let block = part.object, block["type"]?.string == "toolCall",
                           var name = block["name"]?.string, let id = block["id"]?.string else { return nil }
                     var arguments = block["arguments"] ?? .object([:])
                     // Tool Search's call for a tool is that tool's step, as it is live.
+                    var isDispatched = false
                     if name == "dispatch_action", let inner = arguments.object?["id"]?.string, !inner.isEmpty {
-                        dispatched[id] = inner
                         name = inner
                         arguments = arguments.object?["args"] ?? .object([:])
+                        isDispatched = true
                     }
-                    var call: Object = ["id": .string(id), "function": .object(["name": .string(name), "arguments": arguments])]
+                    let tool = OpenClawTool(name, arguments)
+                    called[id] = (tool.name, isDispatched)
+                    var call: Object = ["id": .string(id), "function": .object(["name": .string(tool.name),
+                                                                                "arguments": tool.arguments ?? .object([:])])]
                     call["parent"] = block["parentToolCallId"]
                     return .object(call)
                 }
@@ -463,14 +487,29 @@ extension OpenClawGateway {
         // a later page than its call: one step, under the tool's name, as it is live.
         let rows: [JSON] = pages.reversed().flatMap { $0 }.map { value in
             guard var row = value.object else { return value }
-            if let inner = row["tool_call_id"]?.string.flatMap({ dispatched[$0] }) { row["tool_name"] = .string(inner) }
             if let calls = row["tool_calls"]?.array {
                 let own: [JSON] = calls.compactMap { call in
                     guard var call = call.object else { return nil }
-                    if let outer = call.removeValue(forKey: "parent")?.string, dispatched[outer] != nil { return nil }
+                    if let outer = call.removeValue(forKey: "parent")?.string, called[outer]?.isDispatched == true { return nil }
                     return .object(call)
                 }
                 row["tool_calls"] = own.isEmpty ? nil : .array(own)
+                if own.isEmpty, row["role"] == .string("tool") {
+                    // Its result is the outer call's too.
+                    for key in ["tool_call_id", "tool_name", "details", "failed"] { row[key] = nil }
+                    row["role"] = .string("custom")
+                    row["content"] = .string("")
+                }
+            }
+            let details = row.removeValue(forKey: "details")?.object
+            let failed = row.removeValue(forKey: "failed")?.boolean == true
+            if let tool = row["tool_name"]?.string {
+                let name = row["tool_call_id"]?.string.flatMap { called[$0]?.name } ?? OpenClawTool(tool).name
+                row["tool_name"] = .string(name)
+                if name == "terminal", let text = row["content"]?.string, let result = DirectHermesProjection.jsonText(
+                    OpenClawTool.commandResult(text, details: details, failed: failed)) {
+                    row["content"] = .string(result)
+                }
             }
             return .object(row)
         }

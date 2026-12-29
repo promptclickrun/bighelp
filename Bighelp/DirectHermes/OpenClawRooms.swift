@@ -98,7 +98,7 @@ final class OpenClawRoomActivity {
               !(id + title).unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return }
         var row = binding.coordinates
         row["kind"] = .string(phase == "start" ? "tool.started" : "tool.completed")
-        row["tool"] = .object(["id": .string(id), "name": .string(title), "durationMs": .null])
+        row["tool"] = .object(["id": .string(id), "name": .string(OpenClawTool(title).name), "durationMs": .null])
         // Arguments and results may contain private data outside the shared chat.
         row["arguments"] = .object(["state": .string("omitted_sensitive"), "text": .null])
         row["result"] = row["arguments"]

@@ -489,8 +489,9 @@ extension OpenClawGateway {
             var row: Object = ["tool_id": .string(tool),
                                "context": .string("Waiting for approval on the device that sent this message")]
             if let command = data["command"] {
-                row["name"] = .string("exec")
-                row["args"] = .object(["command": command])
+                let call = OpenClawTool("exec", .object(["command": command]))
+                row["name"] = .string(call.name)
+                row["args"] = call.arguments
             }
             self.publish?([session.event("tool.progress", row)])
         }

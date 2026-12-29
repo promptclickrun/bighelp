@@ -244,6 +244,26 @@ struct OpenClawBotChatTests {
             + "the branch openclaw/pear-work, with any work that was never pushed. This can't be undone.")
     }
 
+    /// On Hermes these leave the chat as it is. OpenClaw takes them, from a pairing that manages it, for "empty
+    /// this chat": what was said is gone from it, and no screen of the app shows it again.
+    @Test func aCommandThatEmptiesTheChatIsNeverSent() async throws {
+        let chats = try Chats()
+        let gateway = try #require(chats.scripted.gateway)
+        _ = try await gateway.rpc("session.create", ["profile": .string("default")])
+        func send(_ method: String, _ fields: Object) async throws -> JSON {
+            try await gateway.rpc(method, fields.merging(["session_id": .string("chat-1")]) { $1 })
+        }
+        for (method, fields) in [("slash.exec", ["command": JSON.string("/new")]), ("prompt.submit", ["text": .string(" /Reset now")]),
+                                 ("command.dispatch", ["name": .string("new"), "arg": .string("gpt")])] as [(String, Object)] {
+            let refused = await #expect(throws: DirectHermesError.self) { _ = try await send(method, fields) }
+            guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); continue }
+            #expect(message.text?.hasSuffix("empties this chat on OpenClaw, and nothing here brings it back. Start another one with New chat") == true)
+        }
+        #expect(!chats.scripted.methods.contains("chat.send"))
+        _ = try await send("prompt.submit", ["text": .string("/newsletter draft")])
+        #expect(chats.scripted.methods.last == "chat.send")
+    }
+
     @Test func noOtherChatTakesTheBotChatsName() async throws {
         let chats = try Chats()
         let (catalog, record) = try await botChat(chats)

@@ -222,6 +222,7 @@ final class OpenClawGateway {
                 for alias in aliases.prefix(32) where items.count < 2048 {
                     guard alias.hasPrefix("/"), (2...128).contains(alias.utf8.count),
                           !alias.contains(where: { $0.isWhitespace || $0.isNewline }),
+                          !Self.emptiesChat.contains(alias.lowercased()),
                           seen.insert(alias.lowercased()).inserted else { continue }
                     let detail = command["description"]?.string ?? ""
                     items.append(.array([.string(alias), .string(String(detail.prefix(512)))]))

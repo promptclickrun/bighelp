@@ -16,6 +16,7 @@ final class OpenClawPrompts {
         let expiresAtMs: Int
         let request: DirectHermesServerRequest
         let questions: [Question]
+        var locked = false
 
         var cancellation: Message {
             .event(.init(type: "request.cancel", sessionID: request.sessionID, payload: [
@@ -65,7 +66,10 @@ final class OpenClawPrompts {
     /// Both snapshots are operator-wide. Only retain requests for the exact
     /// resumed session. A resolution received while the RPC was in flight
     /// invalidates that snapshot. Retry once and prefer live events on churn.
-    func pending(_ sessionKey: String, sessionID: String, call: OpenClawWorkspace.Call) async {
+    @discardableResult
+    func pending(_ sessionKey: String, sessionID: String, presenting: (String) -> String? = { $0 },
+                 call: OpenClawWorkspace.Call) async -> [DirectHermesServerRequest] {
+        var admitted: [DirectHermesServerRequest] = []
         for (rpc, method) in [("exec.approval.list", "approval"), ("plugin.approval.list", "approval"),
                               ("question.list", "clarify")] {
             for _ in 0..<2 {
@@ -79,13 +83,15 @@ final class OpenClawPrompts {
                     else { continue }
                     let evidence = needsEvidence(payload) ? await review(payload, call: call) : nil
                     guard revision == resolutionRevision else { break }
-                    _ = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list", evidence: evidence) { key in
+                    if let request = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list",
+                                           evidence: evidence, presenting: presenting, sessionID: { key in
                         key.utf8.elementsEqual(sessionKey.utf8) ? sessionID : nil
-                    }
+                    }) { admitted.append(request) }
                 }
                 break
             }
         }
+        return admitted
     }
 
     func openRequests(_ sessionID: String) -> [JSON] {
@@ -148,6 +154,7 @@ final class OpenClawPrompts {
         let localID = UUID().uuidString
         var params: Object
         var questions: [Question] = []
+        var locked = false
         if method == "approval" {
             guard payload["approvalKind"] == .string(plugin ? "plugin" : "exec") || (!plugin && payload["approvalKind"] == nil),
                   payload["canDecide"] == nil || payload["canDecide"] == .boolean(true),
@@ -190,7 +197,20 @@ final class OpenClawPrompts {
                       !questions.contains(where: { $0.id == question.id }) else { return nil }
                 questions.append(question)
             }
-            if questions.count == 1 {
+            if questions.contains(where: \.locked) {
+                // A secret never travels over unencrypted HTTP. Dropping the request left the bot
+                // waiting it out (15 minutes) with nothing on screen, so show a card that can only
+                // skip: no field, and a skip is all it ever sends.
+                let asked = questions.compactMap { $0.params["question"]?.string } + [
+                    "This connection uses unencrypted HTTP, so Bighelp won't send a secret over it. "
+                        + "Answer in OpenClaw on the computer, or connect over HTTPS. "
+                        + "Skip tells the bot that no answer came."]
+                let text = asked.joined(separator: "\n\n")
+                guard text.utf8.count <= 65_536 else { return nil }
+                params = ["question": .string(text), "choices": .array([.string("Skip")]),
+                          "multi_select": .boolean(false), "allows_custom_response": .boolean(false)]
+                locked = true
+            } else if questions.count == 1 {
                 params = questions[0].params
             } else {
                 params = ["questions": .array(questions.map { .object($0.params) })]
@@ -203,8 +223,17 @@ final class OpenClawPrompts {
         params["session_id"] = .string(runtime)
         let request = DirectHermesServerRequest(id: localID, method: method, params: params)
         entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
-                                      request: request, questions: questions)
+                                      request: request, questions: questions, locked: locked)
         return request
+    }
+
+    func offers(approval id: String) -> Bool {
+        existing(id: id, method: "approval") != nil
+    }
+
+    func origin(of request: DirectHermesServerRequest) -> String? {
+        guard let entry = entries[request.id], entry.request == request else { return nil }
+        return entry.physicalID
     }
 
     func resolve(_ request: DirectHermesServerRequest,
@@ -225,7 +254,9 @@ final class OpenClawPrompts {
             return (entry.plugin ? "plugin.approval.resolve" : "exec.approval.resolve",
                     ["id": id, "decision": .string(decision)], entry.physicalID)
         }
-        if fields.isEmpty { return ("question.resolve", ["id": id, "cancel": .boolean(true)], entry.physicalID) }
+        if fields.isEmpty || entry.locked {
+            return ("question.resolve", ["id": id, "cancel": .boolean(true)], entry.physicalID)
+        }
         guard fields.count == 1 else { throw DirectHermesError.invalidResponse }
         var answers: Object = [:]
         if entry.questions.count == 1 {
@@ -318,6 +349,8 @@ final class OpenClawPrompts {
         let allowedHosts: JSON?
         let allowEmpty: Bool
         let secret: Bool
+        /// A secret this connection may not carry.
+        let locked: Bool
         private var options: [Data: String] = [:]
 
         @MainActor
@@ -329,8 +362,9 @@ final class OpenClawPrompts {
                   row["isSecret"] == nil || row["isSecret"]?.boolean != nil,
                   row["answerFormat"] == nil || row["answerFormat"] == .string("lines") else { return nil }
             secret = row["isSecret"] == .boolean(true) || row["secretStore"] != nil
-            guard !secret || (secure && rows.isEmpty && row["desktop"] == nil && row["resource"] == nil),
+            guard !secret || (rows.isEmpty && row["desktop"] == nil && row["resource"] == nil),
                   row["secretStoreExisting"] == nil || row["secretStore"]?.object != nil else { return nil }
+            locked = secret && !secure
             if let binding = row["secretStore"] {
                 guard let store = binding.object, let name = text(store["name"], limit: 128),
                       name.range(of: "^[A-Z][A-Z0-9_]*$", options: .regularExpression) != nil,
@@ -367,7 +401,7 @@ final class OpenClawPrompts {
                 if let hosts = allowedHosts?.array {
                     lines.append("Allowed hosts  " + hosts.compactMap(\.string).joined(separator: ", "))
                 }
-            } else if secret { lines.append("This value will be sent to OpenClaw.") }
+            } else if secret, !locked { lines.append("This value will be sent to OpenClaw.") }
             if let message, message != question { lines.insert(message, at: 0) }
             var choices: [JSON] = []
             for choice in rows {
@@ -420,5 +454,83 @@ final class OpenClawPrompts {
                 return .string(label)
             })
         }
+    }
+}
+
+extension OpenClawGateway {
+    /// The three lists are operator-wide. Read only what this pairing may read.
+    var promptLists: OpenClawWorkspace.Call {
+        { [self] name, input in
+            guard methods.contains(name), scopes.contains("operator.admin") ||
+                    scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
+                throw DirectHermesError.unsupportedAuthentication
+            }
+            return try await call(name, input)
+        }
+    }
+
+    /// The Gateway asks for a yes only on the device that sent the message and on devices paired
+    /// to manage it, but it tells every device that the run waits. On a device that was not asked
+    /// the chat only looked busy, for up to half an hour. Say why on the command's own row.
+    func noteApprovalElsewhere(_ payload: Object) {
+        guard payload["stream"]?.string == "lifecycle", let data = payload["data"]?.object,
+              data["phase"]?.string == "waiting-approval", let approval = data["approvalId"]?.string,
+              let tool = data["toolCallId"]?.string, let key = payload["sessionKey"]?.string,
+              let run = payload["runId"]?.string, let id = keyIndex[key], let session = sessions[id],
+              session.attached, !prompts.offers(approval: approval) else { return }
+        let list = approval.hasPrefix("plugin:") ? "plugin.approval.list" : "exec.approval.list"
+        Task { @MainActor [weak self] in
+            // The request can come after this event. The list holds what this device may answer.
+            // A run that ended meanwhile gets no line: nothing would ever finish that row.
+            guard let self, let rows = try? await self.promptLists(list, [:]).array,
+                  !rows.contains(where: { $0.object?["id"]?.string == approval }),
+                  !self.prompts.offers(approval: approval), self.sessions[id] === session, session.attached,
+                  session.runs.contains(run) else { return }
+            var row: Object = ["tool_id": .string(tool),
+                               "context": .string("Waiting for approval on the device that sent this message")]
+            if let command = data["command"] {
+                row["name"] = .string("exec")
+                row["args"] = .object(["command": command])
+            }
+            self.publish?([session.event("tool.progress", row)])
+        }
+    }
+
+    /// Gives the Gateway the person's answer. False when only a new socket can tell
+    /// whether the Gateway took it.
+    func answer(_ request: DirectHermesServerRequest, response: DirectHermesServerResponse) async -> Bool {
+        guard let physical = prompts.origin(of: request), let parent = promptParent(physical),
+              parent.id == request.sessionID, let origin = sessions[physical] else {
+            _ = try? prompts.resolve(request, response: response)
+            return true
+        }
+        let resolution: (method: String, params: Object, physicalID: String)
+        do {
+            guard let value = try prompts.resolve(request, response: response) else { return true }
+            resolution = value
+        } catch {
+            await offerAgain(origin)
+            return true
+        }
+        do {
+            try await refresh(origin)
+            guard promptParent(physical) === parent else { return true }
+            _ = try await call(resolution.method, resolution.params)
+        } catch DirectHermesError.rpcRejected(let code, _) {
+            // 4001: the chat is no longer the one that asked. Its next opening reads what waits.
+            if code != 4001 { await offerAgain(origin) }
+        } catch {
+            return false
+        }
+        return true
+    }
+
+    /// The Gateway took nothing: it had settled the request (another device, Stop, the time ran
+    /// out), or it turned the answer down. Hermes ignores a late answer the same way. The card is
+    /// gone by now, so whatever the Gateway still waits for in this chat gets a new one.
+    private func offerAgain(_ origin: OpenClawSession) async {
+        let waiting = await prompts.pending(origin.key, sessionID: origin.id,
+                                            presenting: { self.promptParent($0)?.id }, call: promptLists)
+        publish?(waiting.map(Wire.request))
     }
 }

@@ -47,7 +47,7 @@ enum WorkspaceUnavailableReason: String, Equatable, Sendable {
     var message: String {
         switch self {
         case .notConnected: "Connect to this computer before continuing."
-        case .authenticationRequired: "Sign in to this Hermes computer again."
+        case .authenticationRequired: "Sign in to this computer again."
         case .unsupportedHost: "This computer does not support this feature."
         case .unsupportedOperation: "This operation is unavailable on this computer."
         case .pluginRequired: "This feature requires a compatible Bighelp plugin on the computer."
@@ -56,7 +56,7 @@ enum WorkspaceUnavailableReason: String, Equatable, Sendable {
         case .policyRestricted: "The computer's policy does not permit this operation."
         case .hostRestartRequired: "The computer must activate its updated configuration before continuing."
         case .identityContextUnavailable: "This computer cannot verify the identity context required for this action."
-        case .conversationDeletionUnsupported: "Hermes can remove individual chat records, but cannot confirm erasing every related conversation record."
+        case .conversationDeletionUnsupported: "This computer can remove individual chat records, but cannot confirm erasing every related conversation record."
         }
     }
 }

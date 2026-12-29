@@ -125,13 +125,13 @@ enum HermesProfileLifecycleError: Error, Equatable, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .ownerChanged: "The selected Hermes computer changed. Reopen Profile Lifecycle."
+        case .ownerChanged: "The selected computer changed. Reopen this page."
         case .invalidRequest: "This profile lifecycle request is invalid."
-        case .invalidResponse: "Hermes returned an unsupported profile lifecycle response."
+        case .invalidResponse: "The computer returned an unsupported response about its bots."
         case .currentProfileProtected: "The profile serving this connection cannot be renamed or deleted here. Switch to another serving profile first."
         case .activeDefaultProtected: "Choose another sticky default before deleting this profile."
         case .reviewChanged: "The reviewed profile changed. Refresh the review before continuing."
-        case .outcomeUnknown: "Hermes did not confirm the profile operation. Refresh before trying it again."
+        case .outcomeUnknown: "The computer did not confirm the change. Refresh before trying it again."
         case .rejected(let reason): reason
         }
     }

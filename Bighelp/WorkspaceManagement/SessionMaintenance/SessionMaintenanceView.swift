@@ -31,16 +31,21 @@ struct SessionMaintenanceView: View {
     @State private var callbackError: String?
 
     let onAdoptSession: @MainActor (SessionMaintenanceAdoptionRequest) async throws -> Void
+    /// Legacy ownership, chat packages, other apps' history, lineage and closing a live runtime are
+    /// tools of Hermes' own chat store. An OpenClaw Gateway has none of them, so they stay out there.
+    private let hasHermesStoreTools: Bool
 
     init(
         hostName: String,
         profileID: String,
         client: any HermesSessionMaintenanceManaging,
+        hasHermesStoreTools: Bool = true,
         onAdoptSession: @escaping @MainActor (SessionMaintenanceAdoptionRequest) async throws -> Void
     ) {
         _store = State(initialValue: SessionMaintenanceStore(
             hostName: hostName, profileID: profileID, client: client
         ))
+        self.hasHermesStoreTools = hasHermesStoreTools
         self.onAdoptSession = onAdoptSession
     }
 
@@ -53,11 +58,15 @@ struct SessionMaintenanceView: View {
                     statisticsSection
                     lifecycleSection
                     cleanupSection
-                    ownerBackfillSection
+                    if hasHermesStoreTools {
+                        ownerBackfillSection
+                    }
                     selectedSessionsSection
-                    portabilitySection
-                    foreignSessionsSection
-                    lineageSection
+                    if hasHermesStoreTools {
+                        portabilitySection
+                        foreignSessionsSection
+                        lineageSection
+                    }
                     adoptionSection
                 }
                 .listStyle(.insetGrouped)
@@ -272,7 +281,7 @@ struct SessionMaintenanceView: View {
             .disabled(store.isBusy)
         } header: { Text("Cleanup") }
           footer: {
-              Text("Preview is a stock Hermes dry run. Before pruning, Bighelp repeats the identical dry run and requires the complete target snapshot to match.")
+              Text("Preview deletes nothing. Before pruning, Bighelp repeats the preview and requires the complete list of chats to match.")
           }
     }
 
@@ -314,7 +323,7 @@ struct SessionMaintenanceView: View {
                                 .disabled(session.archived && !session.hidden)
                                 .accessibilityIdentifier("session-maintenance.hidden.\(session.id)")
 
-                                if session.active {
+                                if session.active, hasHermesStoreTools {
                                     Button("Close Live Runtime", systemImage: "xmark.circle", role: .destructive) {
                                         closeCandidate = session
                                     }
@@ -526,7 +535,7 @@ struct SessionMaintenanceView: View {
                     }
                     .disabled(review.count == 0 || store.isBusy)
                 } footer: {
-                    Text("Hermes defines this target set as ended, non-archived chats with no message rows. Bighelp requires the count to remain exact before deletion and zero afterward.")
+                    Text("These are ended chats with no messages that are not archived. Bighelp requires the count to remain exact before deletion and zero afterward.")
                 }
             }
             .navigationTitle("Review Empty Chats")
@@ -557,7 +566,7 @@ struct SessionMaintenanceView: View {
                         }
                         .disabled(store.isBusy)
                     } footer: {
-                        Text("The complete stock dry-run response must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                        Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
                     }
                 }
             }

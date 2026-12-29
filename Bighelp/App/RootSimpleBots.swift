@@ -150,7 +150,7 @@ extension RootShellView {
                 guard let connections, let owner = connections.owner, let workspace = connections.workspace else {
                     return nil
                 }
-                let routed = workspace.nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
+                let routed = workspace.readsBotChatActivity
                 return .init(scope: owner.cacheScopeID, signIn: owner.signIn, agentIDs: ids,
                              reader: routed ? DirectHermesBotChatActivityClient(
                                  currentWorkspace: { [weak connections] in connections?.workspace }) : nil,
@@ -344,7 +344,11 @@ extension RootShellView {
                 return AgentDuplicateModel(source: profile, owner: owner, client: client,
                                            isCurrent: { currentWorkspaceOwner == owner })
             } : nil,
-            onManageBots: { id in _ = openLifecycleDestination(.profileLifecycle, reattaching: false, profileID: id) },
+            // Manage bots is Hermes' profile page (sticky default, archives, the setup command).
+            // OpenClaw has none of those: a bot is renamed in its editor and deleted from ⋯.
+            onManageBots: workspaceConnections?.hosts.selectedHost?.isOpenClaw != true ? { id in
+                _ = openLifecycleDestination(.profileLifecycle, reattaching: false, profileID: id)
+            } : nil,
             deletion: agentDeletionAction
         )
     }

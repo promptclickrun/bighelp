@@ -29,6 +29,8 @@ final class OpenClawGateway {
     let call: OpenClawWorkspace.Call
     var sessions: [String: OpenClawSession] = [:]
     var helpers: [String: OpenClawSubagent] = [:]
+    /// The tool each running chat is in, by session key.
+    var working: [String: String] = [:]
     var selectedProjects: [String: String] = [:]
     var coreReads: [String: (workspace: String, version: JSON)] = [:]
     var publish: (([Wire]) -> Void)?
@@ -70,6 +72,7 @@ final class OpenClawGateway {
                 }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
+                workspace.canDeleteAgents = scopes.contains("operator.admin") && methods.contains("agents.delete")
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
                       methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
                     throw DirectHermesError.unsupportedAuthentication
@@ -112,7 +115,11 @@ final class OpenClawGateway {
         }
         if name == "chat" { for voice in talks.values { voice.observe(payload) } }
         roomActivity.observe(name, payload)
-        if name == "chat" || name == "agent" { return try activity(name, payload) }
+        if name == "agent" { noteApprovalElsewhere(payload) }
+        if name == "chat" || name == "agent" { return try activity(name, payload) + noteWork(name, payload) }
+        if name == "cron" || name == "cron.inventory.changed" { return [Self.changed("cron.changed")] }
+        if name == "sessions.processes.changed" { return listsChanged(payload["sessionKey"]?.string ?? "") }
+        if name == "session.reaction" { return reacted(payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,
@@ -209,6 +216,8 @@ final class OpenClawGateway {
             switch method {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)
+            case "process.list", "process.kill": return try await commands(session, method, params)
+            case "message.react": return try await react(session, params)
             case "session.status":
                 try await refresh(session)
                 let state = session.running ? "Working" : "Idle"
@@ -218,13 +227,7 @@ final class OpenClawGateway {
                 try await refresh(session)
                 session.attached = true
                 if method == "session.resume" {
-                    await prompts.pending(session.key, sessionID: id) { [self] name, input in
-                        guard methods.contains(name), scopes.contains("operator.admin") ||
-                                scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
-                            throw DirectHermesError.unsupportedAuthentication
-                        }
-                        return try await call(name, input)
-                    }
+                    await prompts.pending(session.key, sessionID: id, call: promptLists)
                 }
                 let omit = params["omit_messages"]?.boolean == true || params["defer_history"]?.boolean == true
                 if !omit {
@@ -256,6 +259,7 @@ final class OpenClawGateway {
                 if let result = try await workspace.rpc(method, p) { return result }
             case "config.set", "config.get", "session.usage", "session.compress", "session.branch":
                 return try await control(session, method, params)
+            case "session.context_breakdown", "toolsets.list", "session.undo": return try await inspect(session, method)
             default: break
             }
         }
@@ -275,6 +279,7 @@ final class OpenClawGateway {
         if request.path == "/api/webhooks", request.method == .get, methods.contains("config.get") {
             return try await workspace.inboundHooks()
         }
+        if request.path == "/api/config", let policy = try await approvalPolicy(request) { return policy }
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
@@ -293,6 +298,7 @@ final class OpenClawGateway {
         if request.path == "/api/sessions" || request.path.hasPrefix("/api/sessions/") {
             return try await catalog(request)
         }
+        if request.path.hasPrefix("/api/fs/"), let files = try await chatFiles(request) { return files }
         if let result = try await workspace.http(request) { return result }
         throw DirectHermesError.rpcRejected(code: -32601)
     }

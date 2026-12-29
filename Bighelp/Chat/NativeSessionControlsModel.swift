@@ -100,6 +100,10 @@ final class NativeSessionControlsModel {
     private(set) var toolsetReadbackRequired = false
     enum ToolsetLoadState: Equatable { case notLoaded, loading, loaded, failed }
     private(set) var toolsetLoadState = ToolsetLoadState.notLoaded
+    /// An OpenClaw Gateway has no call behind skill reloads, tool switches, chat control, rollback,
+    /// delegation, spawn trees, verification, Save chat or the working directory. The page leaves
+    /// those parts out there instead of showing a refusal for each.
+    let hasHermesChatTools: Bool
 
     @ObservationIgnored private weak var originalClient: DirectHermesConversationClient?
     @ObservationIgnored private var actions: DirectHermesSessionActions
@@ -118,6 +122,7 @@ final class NativeSessionControlsModel {
             connectionGeneration: connectionGeneration
         )
         self.reconcileHistory = reconcileHistory
+        hasHermesChatTools = !client.usesOpenClaw
     }
 
     var canRunHistoryMutation: Bool {
@@ -169,6 +174,10 @@ final class NativeSessionControlsModel {
         guard ownsOriginalClient else { return }
         toolsetLoadState = .loading
         await refreshOverview()
+        guard hasHermesChatTools else {
+            await refreshToolsets()
+            return
+        }
         await refreshControl()
         await refreshToolsets()
         await refreshRollbacks()
@@ -193,13 +202,19 @@ final class NativeSessionControlsModel {
             guard accepts(request) else { return }
             usage = nextUsage
 
-            let nextContext = try await request.actions.contextBreakdown()
-            guard accepts(request) else { return }
-            contextBreakdown = nextContext
+            do {
+                let nextContext = try await request.actions.contextBreakdown()
+                guard accepts(request) else { return }
+                contextBreakdown = nextContext
+            } catch DirectHermesError.rpcRejected(let code, _) where code == -32601 {
+                // The computer has no context reading for this chat: the Context row stays out.
+                guard accepts(request) else { return }
+                contextBreakdown = nil
+            }
             finish(request)
         } catch {
             fail(request, error: error,
-                 fallback: "Hermes could not load the current chat status, usage, and context.")
+                 fallback: "The computer could not load the current chat status, usage, and context.")
         }
     }
 
@@ -236,7 +251,7 @@ final class NativeSessionControlsModel {
         } catch {
             if accepts(request) { toolsetLoadState = .failed }
             fail(request, error: error,
-                 fallback: "Hermes could not read the current live-chat tool configuration.")
+                 fallback: "The computer could not read the tools this chat has.")
         }
     }
 
@@ -286,7 +301,7 @@ final class NativeSessionControlsModel {
             return true
         } catch {
             fail(request, error: error,
-                 fallback: "Hermes could not confirm the background task. Check this chat before submitting it again.")
+                 fallback: "The computer could not confirm the background task. Check this chat before submitting it again.")
             return false
         }
     }
@@ -301,7 +316,7 @@ final class NativeSessionControlsModel {
             return true
         } catch {
             fail(request, error: error,
-                 fallback: "Hermes could not confirm the BTW question. Check this chat before submitting it again.")
+                 fallback: "The computer could not confirm the BTW question. Check this chat before submitting it again.")
             return false
         }
     }
@@ -320,7 +335,7 @@ final class NativeSessionControlsModel {
             if isOutcomeUnknown(error) {
                 await reconcileUnknown(kind: kind, error: error)
             } else {
-                publish(error, fallback: "Hermes could not compress this chat.")
+                publish(error, fallback: "The computer could not compress this chat.")
             }
         }
     }
@@ -339,7 +354,7 @@ final class NativeSessionControlsModel {
             if isOutcomeUnknown(error) {
                 await reconcileUnknown(kind: kind, error: error)
             } else {
-                publish(error, fallback: "Hermes could not undo the latest chat message.")
+                publish(error, fallback: "The computer could not undo the latest chat message.")
             }
         }
     }
@@ -412,13 +427,13 @@ final class NativeSessionControlsModel {
             switch result.status {
             case .queued: noticeMessage = "Redirect queued for the active turn."
             case .redirected: noticeMessage = "The active turn was redirected."
-            case .rejected: errorMessage = "Hermes rejected this redirect. The text remains available to edit."
+            case .rejected: errorMessage = "The computer rejected this redirect. The text remains available to edit."
             }
             finish(request)
             return result.status != .rejected
         } catch {
             fail(request, error: error,
-                 fallback: "Hermes could not confirm the redirect. Check the active turn before submitting it again.")
+                 fallback: "The computer could not confirm the redirect. Check the active turn before submitting it again.")
             return false
         }
     }

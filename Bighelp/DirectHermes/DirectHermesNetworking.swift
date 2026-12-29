@@ -901,21 +901,11 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         guard generation == epoch, !terminallyClosed else { return }
         if let openClaw {
             serverRequestState.retire(id: request.id, method: request.method)
-            guard let resolution = try? openClaw.prompts.resolve(request, response: response) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.generation == epoch, self.openClaw === openClaw,
-                      let parent = openClaw.promptParent(resolution.physicalID), parent.id == request.sessionID,
-                      let origin = openClaw.sessions[resolution.physicalID] else { return }
-                do {
-                    try await openClaw.refresh(origin)
-                    guard self.generation == epoch, self.openClaw === openClaw,
-                          openClaw.promptParent(resolution.physicalID) === parent else { return }
-                    _ = try await openClaw.call(resolution.method, resolution.params)
-                }
-                catch {
-                    guard self.generation == epoch else { return }
-                    self.closeConnection(.disconnected(outcomeUnknown: true), notify: true)
-                }
+                guard let self, self.generation == epoch, self.openClaw === openClaw else { return }
+                let settled = await openClaw.answer(request, response: response)
+                guard !settled, self.generation == epoch else { return }
+                self.closeConnection(.disconnected(outcomeUnknown: true), notify: true)
             }
             return
         }

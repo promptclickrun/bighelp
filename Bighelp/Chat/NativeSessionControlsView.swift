@@ -130,15 +130,21 @@ struct NativeSessionControlsView: View {
             sideTasksSection
             advancedControlsSection
             if showsAdvancedControls {
-                skillsSection
-                toolsSection
+                if model.hasHermesChatTools {
+                    skillsSection
+                    toolsSection
+                }
                 maintenanceSection
-                controlSection
+                if model.hasHermesChatTools {
+                    controlSection
+                }
                 redirectSection
-                rollbackSection
-                delegationSection
-                spawnTreesSection
-                verificationSection
+                if model.hasHermesChatTools {
+                    rollbackSection
+                    delegationSection
+                    spawnTreesSection
+                    verificationSection
+                }
             }
         }
         .formStyle(.grouped)
@@ -193,10 +199,10 @@ struct NativeSessionControlsView: View {
         if client.model != nil {
             Section {
                 Toggle("Show thinking", isOn: reasoningVisibility)
-                    .accessibilityHint("Shows or hides reasoning Hermes provided for this chat.")
+                    .accessibilityHint("Shows or hides the reasoning in this chat.")
                     .accessibilityIdentifier("chat.native-session-controls.show-thinking")
                 Toggle("Show tool calls", isOn: toolVisibility)
-                    .accessibilityHint("Shows or hides tool activity Hermes provided for this chat.")
+                    .accessibilityHint("Shows or hides the tool activity in this chat.")
                     .accessibilityIdentifier("chat.native-session-controls.show-tools")
             } header: {
                 Text("Conversation")
@@ -339,7 +345,9 @@ struct NativeSessionControlsView: View {
     private var advancedControlsSection: some View {
         Section {
             DisclosureGroup(isExpanded: $showsAdvancedControls) {
-                Text("Skills, tools, maintenance, goal control, redirect, rollback, delegation, spawn trees, and verification.")
+                Text(model.hasHermesChatTools
+                     ? "Skills, tools, maintenance, goal control, redirect, rollback, delegation, spawn trees, and verification."
+                     : "Compress, undo and redirect.")
                     .font(.bighelp(.footnote))
                     .foregroundStyle(.secondary)
                     .padding(.top, BighelpTokens.space4)
@@ -453,24 +461,26 @@ struct NativeSessionControlsView: View {
             }
             .disabled(idleHistoryActionDisabled || model.isBusy(.undo))
 
-            Button("Save chat", systemImage: "square.and.arrow.down") {
-                Task { await model.save() }
-            }
-            .disabled(idleActionDisabled || model.isBusy(.save))
+            if model.hasHermesChatTools {
+                Button("Save chat", systemImage: "square.and.arrow.down") {
+                    Task { await model.save() }
+                }
+                .disabled(idleActionDisabled || model.isBusy(.save))
 
-            VStack(alignment: .leading, spacing: BighelpTokens.space8) {
-                TextField("Working directory path", text: $workingDirectory)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Set working directory", systemImage: "folder") {
-                    let submitted = workingDirectory
-                    Task {
-                        if await model.setWorkingDirectory(submitted), workingDirectory == submitted {
-                            workingDirectory = ""
+                VStack(alignment: .leading, spacing: BighelpTokens.space8) {
+                    TextField("Working directory path", text: $workingDirectory)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Set working directory", systemImage: "folder") {
+                        let submitted = workingDirectory
+                        Task {
+                            if await model.setWorkingDirectory(submitted), workingDirectory == submitted {
+                                workingDirectory = ""
+                            }
                         }
                     }
+                    .disabled(!hasText(workingDirectory) || idleActionDisabled || model.isBusy(.workingDirectory))
                 }
-                .disabled(!hasText(workingDirectory) || idleActionDisabled || model.isBusy(.workingDirectory))
             }
 
             if let result = model.lastCompression {

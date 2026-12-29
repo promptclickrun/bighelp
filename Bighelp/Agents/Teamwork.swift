@@ -164,7 +164,7 @@ final class DemoTeamworkClient: TeamworkClient {
 @MainActor
 @Observable
 final class TeamworkModel {
-    enum Load: Equatable { case idle, loading, loaded, needsPluginUpdate, unavailable }
+    enum Load: Equatable { case idle, loading, loaded, needsPluginUpdate, needsPermission, unavailable }
 
     private(set) var load: Load = .idle
     private(set) var status: TeamworkStatus?
@@ -205,6 +205,9 @@ final class TeamworkModel {
         } catch WorkspaceClientError.unavailable(.unsupportedOperation),
                 WorkspaceClientError.unavailable(.pluginRequired) {
             load = .needsPluginUpdate
+        } catch WorkspaceClientError.unavailable(.permissionRequired) {
+            // An OpenClaw Gateway shows and saves this setting only for a pairing with Manage this Gateway.
+            load = .needsPermission
         } catch {
             if status == nil { load = .unavailable }
             errorMessage = enabled == nil ? nil
@@ -222,6 +225,7 @@ final class TeamworkModel {
     var detail: String {
         switch load {
         case .needsPluginUpdate: return String(localized: "Update the plugin first.")
+        case .needsPermission: return String(localized: "Needs Manage this Gateway")
         case .unavailable: return String(localized: "Connect your computer first.")
         case .idle, .loading, .loaded: return errorMessage ?? String(localized: "Bots ask each other for help")
         }

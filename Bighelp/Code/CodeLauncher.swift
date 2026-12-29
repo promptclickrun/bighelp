@@ -246,6 +246,10 @@ struct CodeChatSessionStarter: CodeSessionStarting {
             try await features.setSessionYOLO(true, sessionID: sessionID, agentID: agentID)
         } catch {
             NSLog("Bighelp: YOLO for a new IDE session failed: %@", String(describing: error))
+            // OpenClaw gives a chat full access only on a pairing with Manage this Gateway, and says so.
+            if let refusal = HermesRefusalMessage.refusal(in: error), refusal.fromOpenClaw, let words = refusal.sentence {
+                throw CodeStartError.yoloRefusedSaying(words)
+            }
             throw CodeStartError.yoloRefused
         }
     }
@@ -302,10 +306,13 @@ struct CodeChatSessionStarter: CodeSessionStarting {
 
 enum CodeStartError: LocalizedError, Equatable {
     case yoloRefused
+    /// The computer's own words for why.
+    case yoloRefusedSaying(String)
 
     var errorDescription: String? {
         switch self {
-        case .yoloRefused: "Hermes didn't turn on YOLO for this session, so nothing was sent. Open it to try again."
+        case .yoloRefused: "YOLO didn't turn on for this session, so nothing was sent. Open it to try again."
+        case .yoloRefusedSaying(let words): "YOLO isn't on for this session, so nothing was sent. \(words)"
         }
     }
 }

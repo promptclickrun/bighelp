@@ -114,12 +114,17 @@ extension OpenClawGateway {
     func subagent(_ parent: OpenClawSession, _ method: String, _ params: Object) async throws -> JSON {
         guard parent.attached, sessions[parent.id] === parent else { throw DirectHermesError.identityChanged }
         if method == "subagent.list" { return try await roster(parent) }
-        guard let id = params["subagent_id"]?.string,
-              let prior = helpers.values.first(where: { $0.parent === parent && $0.id == id }) else {
-            throw DirectHermesError.rpcRejected(code: 4001)
-        }
+        guard let id = params["subagent_id"]?.string else { throw DirectHermesError.rpcRejected(code: 4001) }
         if method == "subagent.tail" {
-            return try await subagentPage(prior.child.id, profile: parent.profile, limit: 100, offset: 0)
+            // Saved steps belong to the child, whichever run the ID was made for, and they
+            // still open once the helper ended and the list no longer has it.
+            let child = String(id.prefix { $0 != ":" })
+            if helpers[child] == nil { _ = await endedHelper(child, profile: parent.profile) }
+            guard helpers[child]?.parent === parent else { throw DirectHermesError.rpcRejected(code: 4001) }
+            return try await subagentPage(child, profile: parent.profile, limit: 100, offset: 0)
+        }
+        guard let prior = helpers.values.first(where: { $0.parent === parent && $0.id == id }) else {
+            throw DirectHermesError.rpcRejected(code: 4001)
         }
         let current = try await currentHelper(prior)
         let rejected: JSON = .object(["status": .string("rejected")])
@@ -175,6 +180,23 @@ extension OpenClawGateway {
         case "rejected": return .object(["status": .string("rejected")])
         default: throw DirectHermesError.disconnected(outcomeUnknown: true)
         }
+    }
+
+    /// A helper that ended is in no working list, and a new connection has seen none of its
+    /// frames. Its saved steps still open: it is found among the helpers of this bot's open chats.
+    func endedHelper(_ id: String, profile: String) async -> Bool {
+        guard helpers[id] == nil, sessions[id] == nil, helpers.count < 1_024, !id.isEmpty, id.utf8.count <= 255 else {
+            return helpers[id] != nil
+        }
+        for parent in sessions.values.filter({ $0.attached && $0.profile == profile }).prefix(8) {
+            guard let page = try? await call("sessions.list", ["spawnedBy": .string(parent.key), "limit": .integer(100)]),
+                  let row = page.object?["sessions"]?.array?.compactMap(\.object).first(where: { $0["sessionId"]?.string == id }),
+                  let helper = OpenClawSubagent(row, parent: parent),
+                  sessions[parent.id] === parent, parent.attached, sessions[id] == nil else { continue }
+            helpers[id] = helpers[id] ?? helper
+            return true
+        }
+        return false
     }
 
     func subagentPage(_ id: String, profile: String, limit: Int, offset: Int) async throws -> JSON {

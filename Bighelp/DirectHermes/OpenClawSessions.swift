@@ -380,8 +380,12 @@ extension OpenClawGateway {
                             "offset": .integer(offset), "limit": .integer(limit)])
         }
         guard parts.count == 3 || parts.count == 4 else { throw DirectHermesError.rpcRejected(code: -32601) }
-        if parts.count == 4, parts[3] == "messages", request.method == .get, helpers[parts[2]] != nil {
-            return try await subagentPage(parts[2], profile: profile, limit: limit, offset: offset)
+        if parts.count == 4, parts[3] == "messages", request.method == .get, sessions[parts[2]] == nil,
+           workspace.scheduledRun(sessionID: parts[2], profile: profile) == nil {
+            if helpers[parts[2]] == nil { _ = await endedHelper(parts[2], profile: profile) }
+            if helpers[parts[2]] != nil {
+                return try await subagentPage(parts[2], profile: profile, limit: limit, offset: offset)
+            }
         }
         let session: OpenClawSession
         if request.method == .get, let run = workspace.scheduledRun(sessionID: parts[2], profile: profile) {

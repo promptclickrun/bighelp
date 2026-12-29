@@ -309,3 +309,65 @@ extension OpenClawSubagentTests {
         #expect(try fixture.events(Self.finished).isEmpty)
     }
 }
+
+/// Reopening a helper that ended. After a return to the app the chat reads its helpers again, and
+/// the Gateway's working view no longer has this one: its saved steps must still open. The lists and
+/// the history were recorded after a helper of the chat below answered and ended.
+extension OpenClawSubagentTests {
+    static let endedParentKey = "agent:main:bighelp:c550908f-3df4-43e4-b07c-9500127aabb3"
+    static let endedParentID = "537cdde9-2ede-44ca-a090-16f88016b54d"
+    static let endedChildID = "759b7347-0eec-4371-adab-118181c04667"
+    /// `sessions.list {spawnedBy}` with no view: the ended helper is still listed.
+    static let everyHelper = #"""
+    {"ts":1798513655265,"path":"(multiple)","count":1,"totalCount":1,"limitApplied":100,"nextOffset":null,"hasMore":false,"sessions":[{"key":"agent:main:subagent:3caf70c0-3e2a-4e7a-a213-b4fc2d718b9b","sessionModelRevision":"E4QAekyT7S2gLN6En7LRL9-5FGwvgZEpBIfZe3qK35w","visibility":"shared","spawnedWorkspaceDir":"/home/sample/workspace","workspaceDir":"/home/sample/workspace","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":1,"subagentRole":"orchestrator","subagentControlScope":"children","createdVia":"spawn","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798511705463"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798511705463"}},"createdAt":1798513652178,"kind":"direct","label":"count the stock","classification":"subagent","agentId":"main","isMain":false,"isDock":false,"isBackground":true,"displayName":"count the stock","hasMessages":true,"updatedAt":1798513652794,"archived":false,"pinned":false,"sidebarRoot":false,"unread":true,"lastInteractionAt":1798513652730,"lastActivityAt":1798513652694,"sessionId":"759b7347-0eec-4371-adab-118181c04667","lifecycleRevision":"b147f8f2-fa7b-4ec4-bd68-ee5c29b4f7c2","abortedLastRun":false,"thinkingLevels":[{"id":"off","label":"off"},{"id":"ultra","label":"ultra"}],"thinkingOptions":["off","ultra"],"thinkingDefault":"off","fastMode":false,"effectiveFastMode":false,"effectiveFastModeSource":"session","fastAutoOnSeconds":60,"inputTokens":10,"outputTokens":1,"usageReport":{"state":"available"},"lastRunId":"847a5b65-859d-489f-ab5e-52070391aaf3","parentSessionKey":"agent:main:bighelp:c550908f-3df4-43e4-b07c-9500127aabb3","effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":"auto","runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"contextBudgetStatus":{"schemaVersion":1,"source":"pre-prompt-estimate","updatedAt":1798513652633,"provider":"fake","model":"fake-model","route":"fits","shouldCompact":false,"estimatedPromptTokens":9924,"contextTokenBudget":120000,"promptBudgetBeforeReserve":100000,"reserveTokens":20000,"effectiveReserveTokens":20000,"remainingPromptBudgetTokens":90076,"overflowTokens":0,"toolResultReducibleChars":0,"messageCount":0,"unwindowedMessageCount":0,"sessionId":"759b7347-0eec-4371-adab-118181c04667"},"snapshotAt":1798513655265,"status":"done","suppressErrorNotice":false,"subagentRunState":"historical","hasActiveSubagentRun":false,"startedAt":1798513652640,"endedAt":1798513652755,"runtimeMs":115,"totalTokens":11,"totalTokensFresh":true,"spawnedBy":"agent:main:bighelp:c550908f-3df4-43e4-b07c-9500127aabb3","estimatedCostUsd":0,"placement":{"state":"local","generation":0,"createdAtMs":1798513652480,"updatedAtMs":1798513652728,"stateChangedAtMs":1798513652480},"hasBoard":false,"titlePending":false,"childOwnerSessionKeys":["agent:main:bighelp:c550908f-3df4-43e4-b07c-9500127aabb3"],"hasActiveRun":false,"activeRunIds":[],"hiddenFromInvolvingMe":false,"sharingRole":"owner","sendDisabledReason":null,"workspaceReadDisabledReason":null}]}
+    """#
+    /// The same with `subagentView: working`.
+    static let noWorkingHelper = #"""
+    {"ts":1798513655271,"path":"(multiple)","count":0,"totalCount":0,"limitApplied":100,"nextOffset":null,"hasMore":false,"sessions":[]}
+    """#
+    static let endedHistory = #"""
+    {"sessionKey":"agent:main:subagent:3caf70c0-3e2a-4e7a-a213-b4fc2d718b9b","sessionId":"759b7347-0eec-4371-adab-118181c04667","messages":[{"role":"user","content":"Reply with exactly COUNTED.","timestamp":1798513652225,"idempotencyKey":"847a5b65-859d-489f-ab5e-52070391aaf3:user","__openclaw":{"senderIsOwner":false,"id":"5d5fb194-c26a-4874-bf2d-2119ba239021","idempotencyKey":"847a5b65-859d-489f-ab5e-52070391aaf3:user","recordTimestampMs":1798513652643,"transcriptPosition":{"source":"DM2rUKZlKoE2MnuRSDz1t4pmC1s-m_p38deStMqVCRQ","rawSeq":5},"seq":1}},{"role":"assistant","content":[{"type":"text","text":"COUNTED"}],"api":"openai-completions","provider":"fake","model":"fake-model","usage":{"input":10,"output":1,"totalTokens":11,"cacheRead":0,"cacheWrite":0,"usageReport":{"state":"available"},"cacheTelemetry":{"state":"unavailable"},"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"contextUsage":{"state":"available","promptTokens":10,"totalTokens":11}},"stopReason":"stop","timestamp":1798513652694,"responseId":"chatcmpl-fake-115","__openclaw":{"runId":"847a5b65-859d-489f-ab5e-52070391aaf3","id":"e621f73a-6730-4345-a887-365ca2f6eceb","recordTimestampMs":1798513652706,"transcriptPosition":{"source":"DM2rUKZlKoE2MnuRSDz1t4pmC1s-m_p38deStMqVCRQ","rawSeq":8},"seq":2}}],"hasMore":false,"totalMessages":2,"pendingInputs":{"items":[],"total":0,"hasQueuedInput":false,"queuedCount":0}}
+    """#
+
+    @Test func aHelperThatEndedStillOpensAfterTheListDroppedIt() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "chat.send", "chat.abort"])
+        let chat = try scripted.gateway.remember(["key": .string(Self.endedParentKey), "sessionId": .string(Self.endedParentID),
+                                                  "agentId": .string("main")], profile: "default")
+        chat.attached = true
+        scripted.answer = { method, params in
+            switch method {
+            case "sessions.list":
+                // The chat list's own read names no parent. An empty page stands for it here.
+                let helpers = params["spawnedBy"] == .string(Self.endedParentKey) && params["subagentView"] == nil
+                return try OpenClawScriptedGateway.json(helpers ? Self.everyHelper : Self.noWorkingHelper)
+            case "sessions.describe":
+                let listed = try OpenClawScriptedGateway.json(Self.everyHelper).object?["sessions"]?.array?.first
+                return .object(["session": try #require(listed)])
+            case "chat.history": return try OpenClawScriptedGateway.json(Self.endedHistory)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let roster = try await scripted.gateway.subagent(chat, "subagent.list", [:])
+        #expect(roster.object?["subagents"]?.array?.isEmpty == true && scripted.gateway.helpers.isEmpty)
+        // What the chat's helper page asks for, as it does on Hermes: the child's saved rows.
+        var request = DirectHermesHTTPRequest(path: "/api/sessions/\(Self.endedChildID)/messages", method: .get)
+        request.query = [.init(name: "profile", value: "default"), .init(name: "limit", value: "100"),
+                         .init(name: "order", value: "latest")]
+        let page = try await scripted.gateway.http(request)
+        let rows = try #require(page.object?["messages"]?.array)
+        #expect(rows.compactMap { $0.object?["role"]?.string } == ["user", "assistant"])
+        #expect(rows.last?.object?["content"] == .string("COUNTED"))
+        #expect(rows.allSatisfy { $0.object?["session_id"] == .string(Self.endedChildID) })
+        #expect(page.object?["profile"] == .string("default"))
+        // It was found under the chat that is open, and is no chat of its own.
+        #expect(scripted.gateway.sessions[Self.endedChildID] == nil)
+        // The ID the chat kept from the helper's events names the run that has ended since.
+        let tail = try await scripted.gateway.subagent(chat, "subagent.tail",
+            ["subagent_id": .string(Self.endedChildID + ":847a5b65-859d-489f-ab5e-52070391aaf3")])
+        #expect(tail.object?["messages"]?.array?.count == 2)
+        // A session that is no helper of an open chat stays unknown.
+        request = DirectHermesHTTPRequest(path: "/api/sessions/someone-elses-helper/messages", method: .get)
+        request.query = [.init(name: "profile", value: "default")]
+        await #expect(throws: DirectHermesError.self) { _ = try await scripted.gateway.http(request) }
+    }
+}

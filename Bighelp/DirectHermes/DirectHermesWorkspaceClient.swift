@@ -176,6 +176,11 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 try check(expectedOwner)
                 guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                 return result
+            case .teamSettings:
+                let result = try await gateway.team(payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
             case .agentsToday, .agentsTodayDetail:
                 let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)
                 try check(expectedOwner)

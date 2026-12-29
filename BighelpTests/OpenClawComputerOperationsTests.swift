@@ -602,4 +602,127 @@ struct OpenClawComputerOperationsTests {
         await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) { try await actions.save() }
         #expect(scripted.methods.isEmpty)
     }
+
+    // MARK: Teamwork
+
+    /// `config.patch` after turning agent-to-agent messages off. The config path is made up.
+    static let teamworkSaved = #"{"ok":true,"path":"/home/sample/openclaw.json","hash":"hmac-sha256:v1:DOZxPr-LAyNWq8vqz1e2CK9FKJliX8soIEF5XdqRWh4","changedPaths":["tools.agentToAgent.enabled"],"sentinel":{"persisted":true,"payload":{"kind":"config-patch","status":"ok","ts":1798514799753,"message":null,"doctorHint":"Recommended follow-up: run openclaw doctor --non-interactive in a terminal or approvals-capable OpenClaw surface.","stats":{"mode":"config.patch","root":"/home/sample/openclaw.json","requiresRestart":false}}}}"#
+
+    /// A Gateway whose config holds what `tools` says. `config.get` is cut to the fields the adapter
+    /// reads: an admin pairing sees `tools.agentToAgent`, any other pairing gets a view without it.
+    private func team(tools: String = #"{"web":{"search":{}}}"#, scopes: [String] = admin) throws -> OpenClawScriptedGateway {
+        let scripted = try OpenClawScriptedGateway(methods: ["config.get", "config.patch"], scopes: scopes)
+        scripted.agents = try #require(try OpenClawScriptedGateway.json(Self.roster).array)
+        var policy = try #require(try OpenClawScriptedGateway.json(tools).object)
+        var revision = 1
+        scripted.answer = { [unowned scripted] method, params in
+            switch method {
+            case "config.get":
+                var shown = policy
+                if !scopes.contains("operator.admin") { shown["agentToAgent"] = nil }
+                let hash = JSON.string("hmac-sha256:v1:revision-\(revision)")
+                return .object(["exists": .boolean(true), "valid": .boolean(true), "hash": hash, "configRevisionHash": hash,
+                                "appliedConfigHash": hash, "config": .object(["tools": .object(shown)])])
+            case "config.patch":
+                if !scopes.contains("operator.admin") { throw try scripted.refusal(Self.needsAdmin) }
+                #expect(params["baseHash"] == .string("hmac-sha256:v1:revision-\(revision)") && params["response"] == .string("summary"))
+                let raw = try #require(params["raw"]?.string)
+                let change = try #require(try OpenClawScriptedGateway.json(raw).object)
+                #expect(Array(change.keys) == ["tools"] && change["tools"]?.object?.keys.map { $0 } == ["agentToAgent"])
+                var current = policy["agentToAgent"]?.object ?? [:]
+                for (key, value) in change["tools"]?.object?["agentToAgent"]?.object ?? [:] { current[key] = value }
+                policy["agentToAgent"] = .object(current)
+                revision += 1
+                return try OpenClawScriptedGateway.json(Self.teamworkSaved)
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        return scripted
+    }
+
+    @Test func teamworkIsTheGatewaysAgentToAgentSetting() async throws {
+        let scripted = try team()
+        // The Gateway lets bots message each other unless that is turned off.
+        var status = try TeamworkStatus(json: try await scripted.gateway.team(["agentId": .string("default")]))
+        #expect(status.enabled && status.agents.map(\.id) == ["default", "spare", "tidy"])
+        #expect(status.agents.map(\.name) == ["Main", "spare", "tidy"])
+        #expect(status.reached == ["default", "spare", "tidy"] && status.failed.isEmpty && status.peers.isEmpty)
+        #expect(!scripted.methods.contains("config.patch"))
+        status = try TeamworkStatus(json: try await scripted.gateway.team(["agentId": .string("default"), "enabled": .boolean(false)]))
+        #expect(!status.enabled && status.reached.isEmpty)
+        status = try TeamworkStatus(json: try await scripted.gateway.team(["agentId": .string("default"), "enabled": .boolean(true)]))
+        #expect(status.enabled && status.reached.count == 3)
+        let saves = scripted.calls.filter { $0.method == "config.patch" }.compactMap { $0.params["raw"]?.string }
+        #expect(saves == [#"{"tools":{"agentToAgent":{"enabled":false}}}"#, #"{"tools":{"agentToAgent":{"enabled":true}}}"#])
+    }
+
+    @Test func teamworkReachesOnlyTheBotsTheGatewayAllows() async throws {
+        let scripted = try team(tools: #"{"agentToAgent":{"enabled":true,"allow":["main","ti*"]}}"#)
+        let status = try TeamworkStatus(json: try await scripted.gateway.team(["agentId": .string("default")]))
+        #expect(status.enabled && status.reached == ["default", "tidy"] && status.agents.count == 3)
+    }
+
+    @Test func aPairingWithoutManageCannotReadOrChangeTeamwork() async throws {
+        // Its view of the config leaves the setting out, so "on" would be a guess.
+        let scripted = try team(tools: #"{"web":{"search":{}},"agentToAgent":{"enabled":false}}"#, scopes: Array(Self.admin.dropLast()))
+        await #expect(throws: WorkspaceClientError.unavailable(.permissionRequired)) {
+            try await scripted.gateway.team(["agentId": .string("default")])
+        }
+        await #expect(throws: WorkspaceClientError.unavailable(.permissionRequired)) {
+            try await scripted.gateway.team(["agentId": .string("default"), "enabled": .boolean(true)])
+        }
+        #expect(scripted.methods.isEmpty)
+    }
+
+    // MARK: One bot asking another
+
+    /// The `sessions_send` call a bot made, as its tool frames and the reread chat carried it.
+    static let askedHelper = #"{"agentId":"helper","message":"Reply with exactly PEER_OK.","timeoutSeconds":30}"#
+    static let helperAnsweredLive = #"{"content":[{"type":"text","text":"{\"runId\":\"d5651337-57a9-4831-ad1d-168cba89e3ec\",\"sessionKey\":\"agent:helper:main\",\"status\":\"ok\",\"delivery\":{\"status\":\"skipped\"},\"reply\":\"PEER_OK\"}"}],"details":{"runId":"d5651337-57a9-4831-ad1d-168cba89e3ec","sessionKey":"agent:helper:main","status":"ok","delivery":{"status":"skipped"},"reply":"PEER_OK"}}"#
+    static let helperAnsweredSaved = #"{"runId":"d5651337-57a9-4831-ad1d-168cba89e3ec","sessionKey":"agent:helper:main","status":"ok","delivery":{"status":"skipped"},"reply":"PEER_OK"}"#
+    /// The same call with Teamwork off.
+    static let helperRefused = #"{"runId":"2f4e0249-df80-450b-bf4e-0f76fc64e393","status":"forbidden","error":"Agent-to-agent messaging is disabled. Set tools.agentToAgent.enabled=true to allow cross-agent sends.","sessionKey":"agent:helper:main"}"#
+
+    static let sentWithoutWaiting = #"{"runId":"86e512d7-affd-4cef-84b4-3f76b570785e","status":"accepted","sessionKey":"agent:main:main","targetDisposition":"queued","delivery":{"status":"skipped"}}"#
+    /// The two `agent` tool frames of that call, as the asking chat's devices got them.
+    static let sendFrames = #"""
+    [{"type":"event","event":"agent","payload":{"runId":"7b8fb39a-1456-4ad1-a1c6-980e2804a7e6","stream":"tool","data":{"phase":"start","name":"sessions_send","toolCallId":"call_fake_7","args":{"agentId":"helper","message":"Reply with exactly PEER_OK.","timeoutSeconds":30}},"sessionKey":"agent:main:bighelp:120dd2ca-ce83-437d-8768-44de7a073c8e","agentId":"main","seq":9,"ts":1798514796298,"session":{"key":"agent:main:bighelp:120dd2ca-ce83-437d-8768-44de7a073c8e","sessionModelRevision":"-erBNhWMACD7RAHo_8X3xzXsWIxN4GoegMSSud9kwIo","visibility":"shared","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"createdAt":1798514795571,"kind":"direct","classification":"direct","agentId":"main","isMain":false,"isDock":false,"isBackground":false,"displayName":"team chat","hasMessages":true,"chatType":"direct","updatedAt":1798514795672,"archived":false,"sidebarRoot":false,"unread":true,"lastInteractionAt":1798514795650,"lastActivityAt":1798514795650,"sessionId":"d2c3f633-2aa1-4f22-ada4-403cec15bb45","lifecycleRevision":"fcd902c6-9a7d-4d6f-90db-b45b3eef8454","systemSent":true,"abortedLastRun":false,"effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":null,"runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"snapshotAt":1798514796300,"lastRunError":null,"suppressErrorNotice":false,"startedAt":1798514795650,"endedAt":null,"runtimeMs":null,"totalTokens":14428,"totalTokensFresh":true,"agentStatus":null,"controlOwnerSessionKey":null,"goal":null,"activeModelProvider":"fake","activeModel":"fake-model","placement":{"state":"local","generation":0,"createdAtMs":1798514795974,"updatedAtMs":1798514795974,"stateChangedAtMs":1798514795974},"activitySummary":{"state":"unavailable"},"hasBoard":false,"titlePending":false,"lastAssistantMessage":null,"participants":[],"participantCount":0,"archivedAt":null,"archivedBy":null,"archiveReason":null,"sidebarParentKey":null,"snoozedUntil":null,"snoozedAt":null,"markedUnreadAt":null,"observerDigest":null,"deviceFolder":null,"permissionMode":null,"communication":null,"label":null,"autoLabel":null,"icon":null,"color":null,"channelAvatarUrl":null,"category":null,"boardPresentation":null,"thinkingLevel":null,"cyberAccessProgram":null,"toolOverrides":null,"contextBudgetStatus":null,"promptCacheExpiresAt":null,"providerReview":null,"lastRunId":null,"hasAutomation":false,"backgroundProcessCount":null,"waitingForBackgroundProcess":null,"yieldWaitReasons":null},"updatedAt":1798514795672,"sessionId":"d2c3f633-2aa1-4f22-ada4-403cec15bb45","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"participants":[],"participantCount":0,"kind":"direct","visibility":"shared","chatType":"direct","archived":false,"archivedAt":null,"archivedBy":null,"archiveReason":null,"sidebarRoot":false,"sidebarParentKey":null,"snoozedUntil":null,"snoozedAt":null,"unread":true,"markedUnreadAt":null,"agentStatus":null,"observerDigest":null,"activitySummary":{"state":"unavailable"},"lastActivityAt":1798514795650,"controlOwnerSessionKey":null,"deviceFolder":null,"permissionMode":null,"communication":null,"effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdAt":1798514795571,"label":null,"autoLabel":null,"icon":null,"color":null,"channelAvatarUrl":null,"category":null,"boardPresentation":null,"displayName":"team chat","titlePending":false,"lastAssistantMessage":null,"thinkingLevel":null,"cyberAccessProgram":null,"effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"toolOverrides":null,"systemSent":true,"abortedLastRun":false,"totalTokens":14428,"totalTokensFresh":true,"goal":null,"contextTokens":120000,"contextBudgetStatus":null,"promptCacheExpiresAt":null,"effectiveResponseUsage":"off","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","activeModelProvider":"fake","activeModel":"fake-model","modelOverrideSource":null,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"runtimeSelectionLocked":false,"lastRunError":null,"suppressErrorNotice":false,"providerReview":null,"lastRunId":null,"hasAutomation":false,"backgroundProcessCount":null,"waitingForBackgroundProcess":null,"yieldWaitReasons":null,"startedAt":1798514795650,"endedAt":null,"runtimeMs":null}},{"type":"event","event":"agent","payload":{"runId":"7b8fb39a-1456-4ad1-a1c6-980e2804a7e6","stream":"tool","data":{"phase":"result","name":"sessions_send","toolCallId":"call_fake_7","meta":"agent helper, timeout 30","isError":false,"commandBearing":false,"result":{"content":[{"type":"text","text":"{\"runId\":\"d5651337-57a9-4831-ad1d-168cba89e3ec\",\"sessionKey\":\"agent:helper:main\",\"status\":\"ok\",\"delivery\":{\"status\":\"skipped\"},\"reply\":\"PEER_OK\"}"}],"details":{"runId":"d5651337-57a9-4831-ad1d-168cba89e3ec","sessionKey":"agent:helper:main","status":"ok","delivery":{"status":"skipped"},"reply":"PEER_OK"}}},"sessionKey":"agent:main:bighelp:120dd2ca-ce83-437d-8768-44de7a073c8e","agentId":"main","seq":10,"ts":1798514797514,"session":{"key":"agent:main:bighelp:120dd2ca-ce83-437d-8768-44de7a073c8e","sessionModelRevision":"-erBNhWMACD7RAHo_8X3xzXsWIxN4GoegMSSud9kwIo","visibility":"shared","effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"createdAt":1798514795571,"kind":"direct","classification":"direct","agentId":"main","isMain":false,"isDock":false,"isBackground":false,"displayName":"team chat","hasMessages":true,"chatType":"direct","updatedAt":1798514795672,"archived":false,"sidebarRoot":false,"unread":true,"lastInteractionAt":1798514795650,"lastActivityAt":1798514795650,"sessionId":"d2c3f633-2aa1-4f22-ada4-403cec15bb45","lifecycleRevision":"fcd902c6-9a7d-4d6f-90db-b45b3eef8454","systemSent":true,"abortedLastRun":false,"effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"effectiveResponseUsage":"off","effectiveQueueMode":"steer","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","modelOverrideSource":null,"runtimeSelectionLocked":false,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"contextTokens":120000,"snapshotAt":1798514797515,"lastRunError":null,"suppressErrorNotice":false,"startedAt":1798514795650,"endedAt":null,"runtimeMs":null,"totalTokens":14428,"totalTokensFresh":true,"agentStatus":null,"controlOwnerSessionKey":null,"goal":null,"activeModelProvider":"fake","activeModel":"fake-model","placement":{"state":"local","generation":0,"createdAtMs":1798514795974,"updatedAtMs":1798514795974,"stateChangedAtMs":1798514795974},"activitySummary":{"state":"unavailable"},"hasBoard":false,"titlePending":false,"lastAssistantMessage":null,"participants":[],"participantCount":0,"archivedAt":null,"archivedBy":null,"archiveReason":null,"sidebarParentKey":null,"snoozedUntil":null,"snoozedAt":null,"markedUnreadAt":null,"observerDigest":null,"deviceFolder":null,"permissionMode":null,"communication":null,"label":null,"autoLabel":null,"icon":null,"color":null,"channelAvatarUrl":null,"category":null,"boardPresentation":null,"thinkingLevel":null,"cyberAccessProgram":null,"toolOverrides":null,"contextBudgetStatus":null,"promptCacheExpiresAt":null,"providerReview":null,"lastRunId":null,"hasAutomation":false,"backgroundProcessCount":null,"waitingForBackgroundProcess":null,"yieldWaitReasons":null},"updatedAt":1798514795672,"sessionId":"d2c3f633-2aa1-4f22-ada4-403cec15bb45","createdActor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"},"owner":{"actor":{"type":"human","id":"gateway-owner","identity":{"type":"profile","id":"gateway-owner"},"avatarUrl":"/api/users/gateway-owner/avatar?v=1798514198543"}},"participants":[],"participantCount":0,"kind":"direct","visibility":"shared","chatType":"direct","archived":false,"archivedAt":null,"archivedBy":null,"archiveReason":null,"sidebarRoot":false,"sidebarParentKey":null,"snoozedUntil":null,"snoozedAt":null,"unread":true,"markedUnreadAt":null,"agentStatus":null,"observerDigest":null,"activitySummary":{"state":"unavailable"},"lastActivityAt":1798514795650,"controlOwnerSessionKey":null,"deviceFolder":null,"permissionMode":null,"communication":null,"effectiveCommunication":{"send":"always","receive":"always"},"permissionModePending":false,"spawnDepth":0,"createdVia":"operator","createdAt":1798514795571,"label":null,"autoLabel":null,"icon":null,"color":null,"channelAvatarUrl":null,"category":null,"boardPresentation":null,"displayName":"team chat","titlePending":false,"lastAssistantMessage":null,"thinkingLevel":null,"cyberAccessProgram":null,"effectiveFastMode":false,"effectiveFastModeSource":"default","fastAutoOnSeconds":60,"toolOverrides":null,"systemSent":true,"abortedLastRun":false,"totalTokens":14428,"totalTokensFresh":true,"goal":null,"contextTokens":120000,"contextBudgetStatus":null,"promptCacheExpiresAt":null,"effectiveResponseUsage":"off","modelProvider":"fake","model":"fake-model","modelDisplayName":"Fake Model","activeModelProvider":"fake","activeModel":"fake-model","modelOverrideSource":null,"agentRuntime":{"id":"openclaw","cloudPlacementSupported":true,"cloudPlacementExecutionMode":"remote-exec","devicePlacement":{"requiredNodeCommands":[],"consumesWorkerSlot":false},"devicePlacementSupported":true,"source":"implicit"},"runtimeSelectionLocked":false,"lastRunError":null,"suppressErrorNotice":false,"providerReview":null,"lastRunId":null,"hasAutomation":false,"backgroundProcessCount":null,"waitingForBackgroundProcess":null,"yieldWaitReasons":null,"startedAt":1798514795650,"endedAt":null,"runtimeMs":null}}]
+    """#
+
+    @Test func theSendToolsLiveFramesCarryTheQuestionAndTheAnswer() throws {
+        let scripted = try OpenClawScriptedGateway(methods: [])
+        let frames = try #require(try OpenClawScriptedGateway.json(Self.sendFrames).array)
+        let row = try #require(frames.first?.object?["payload"]?.object?["session"]?.object)
+        try scripted.gateway.remember(row, profile: "default").attached = true
+        let events = try frames.flatMap { try scripted.events($0) }
+        let start = try #require(events.first { $0.type == "tool.start" })
+        let done = try #require(events.first { $0.type == "tool.complete" })
+        #expect(start.payload["tool_id"] == done.payload["tool_id"])
+        // The chat keeps a tool's arguments and result as text (`DirectHermesProjection.jsonText`).
+        let call = try #require(AgentTalkCall.parse(toolName: start.payload["name"]?.string,
+                                                    arguments: DirectHermesProjection.jsonText(start.payload["args"])))
+        #expect(call.targetID == "helper" && call.message == "Reply with exactly PEER_OK.")
+        let reply = AgentTalkReply.parse(call, result: DirectHermesProjection.jsonText(done.payload["result"]), lifecycle: .succeeded)
+        #expect(reply?.outcome == .answered && reply?.text == "PEER_OK")
+    }
+
+    @Test func aBotAskingAnotherBotReadsAsAgentTalk() throws {
+        let call = try #require(AgentTalkCall.parse(toolName: "sessions_send", arguments: Self.askedHelper))
+        #expect(call.targetID == "helper" && call.message == "Reply with exactly PEER_OK." && call.route == .chat)
+        for answer in [Self.helperAnsweredLive, Self.helperAnsweredSaved] {
+            let reply = try #require(AgentTalkReply.parse(call, result: answer, lifecycle: .succeeded))
+            #expect(reply.outcome == .answered && reply.text == "PEER_OK")
+        }
+        #expect(AgentTalkReply.parse(call, result: Self.helperRefused, lifecycle: .succeeded)?.outcome == .failed)
+        #expect(AgentTalkReply.parse(call, result: nil, lifecycle: .running) == nil)
+        // Sent without waiting (`timeoutSeconds: 0`): there is no answer to show yet.
+        #expect(AgentTalkReply.parse(call, result: Self.sentWithoutWaiting, lifecycle: .succeeded) == nil)
+        // A send to one of the bot's own chats names no other bot.
+        #expect(AgentTalkCall.parse(toolName: "sessions_send", arguments: #"{"label":"notes","message":"hello"}"#) == nil)
+        // Hermes' own shapes read as before.
+        let hermes = try #require(AgentTalkCall.parse(toolName: "terminal", arguments: #"{"command":"hermes -p finance chat -q 'What is due?'"}"#))
+        #expect(hermes.targetID == "finance" && hermes.route == .chat)
+        #expect(AgentTalkReply.parse(hermes, result: #"{"output":"Rent, on the first.","exit_code":0}"#, lifecycle: .succeeded)?.text == "Rent, on the first.")
+        #expect(AgentTalkReply.parse(hermes, result: #"{"output":"","exit_code":1}"#, lifecycle: .succeeded)?.outcome == .failed)
+    }
 }

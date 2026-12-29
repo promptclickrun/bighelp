@@ -465,4 +465,151 @@ struct OpenClawSpeechTests {
         #expect(released?["ok"] == .boolean(true) && released?["active"] == .boolean(false))
         #expect(calls == ["tts.status", "tts.status"])
     }
+
+    // MARK: Listens with: Computer
+
+    /// What the app records for a spoken turn: 16 kHz mono 16-bit, with the filler chunk
+    /// AVAudioFile writes before the samples.
+    private func recording(seconds: Double) -> Data {
+        func le(_ value: Int, _ count: Int) -> [UInt8] { (0..<count).map { UInt8(value >> (8 * $0) & 0xff) } }
+        let count = Int(seconds * 16_000)
+        var samples = Data(capacity: count * 2)
+        for index in 0..<count {
+            let value = Int16(12_000 * sin(Double(index) * 2 * .pi * 440 / 16_000))
+            samples += le(Int(UInt16(bitPattern: value)), 2)
+        }
+        var data = Data("RIFF".utf8) + le(4_088 + samples.count, 4) + Data("WAVEfmt ".utf8)
+        data += le(16, 4) + le(1, 2) + le(1, 2) + le(16_000, 4) + le(32_000, 4) + le(2, 2) + le(16, 2)
+        data += Data("FLLR".utf8) + le(4_044, 4) + Data(repeating: 0, count: 4_044)
+        return data + Data("data".utf8) + le(samples.count, 4) + samples
+    }
+
+    private func transcribe(_ audio: Data) -> DirectHermesHTTPRequest {
+        .init(path: "/api/audio/transcribe", method: .post, query: [.init(name: "profile", value: "default")],
+              body: ["data_url": .string("data:audio/wav;base64," + audio.base64EncodedString()),
+                     "mime_type": .string("audio/wav")],
+              maximumResponseBytes: 1 * 1_024 * 1_024)
+    }
+
+    @Test func aRecordingIsTranscribedThroughTheGatewaysRelay() async throws {
+        let id = "39602a66-51f6-4479-8b5d-97148523e04e"
+        var heard = Data()
+        var calls = [String]()
+        var deliver: ((JSON) throws -> Void)?
+        // The frames a real Gateway sent for a file transcription: committed, done, ended, closed, then the answer.
+        func event(_ seq: Int, _ type: String, _ talk: String, _ extra: String = "", payload: String = "{}") throws -> JSON {
+            try decoded(#"{"type":"event","event":"talk.event","payload":{"transcriptionSessionId":"\#(id)","type":"\#(type)"\#(extra),"talkEvent":{"sessionId":"\#(id)","mode":"transcription","transport":"gateway-relay","brain":"none","id":"\#(id):\#(seq)","type":"\#(talk)","turnId":"turn-1","seq":\#(seq),"timestamp":"2026-12-29T01:59:42.942Z","final":true,"payload":\#(payload)}},"seq":\#(seq),"recipientProfileId":"gateway-owner"}"#)
+        }
+        let gateway = try gateway { method, params in
+            if method == "agents.list" { return directory }
+            calls.append(method)
+            switch method {
+            case "talk.session.create":
+                #expect(params == ["mode": .string("transcription"), "transport": .string("gateway-relay"),
+                                   "brain": .string("none")])
+                return try decoded(#"{"mode":"transcription","transport":"gateway-relay","transcriptionSessionId":"\#(id)","audio":{"inputEncoding":"g711_ulaw","inputSampleRateHz":8000},"expiresAt":1798511382,"sessionId":"\#(id)","brain":"none"}"#)
+            case "talk.session.appendAudio":
+                #expect(params["sessionId"] == .string(id))
+                let frame = try #require(params["audioBase64"]?.string)
+                // The relay refuses a frame over 524,288 base64 characters.
+                #expect(frame.utf8.count <= 524_288)
+                heard += try #require(Data(base64Encoded: frame))
+                return .object(["ok": .boolean(true)])
+            case "talk.session.close":
+                #expect(params == ["sessionId": .string(id)])
+                try deliver?(try event(6, "transcript", "input.audio.committed", #","text":"","final":true"#))
+                try deliver?(try event(7, "transcript", "transcript.done",
+                    #","text":"heard pcm_s16le 8000 hertz 1 channel 2.5 seconds","final":true"#,
+                    payload: #"{"text":"heard pcm_s16le 8000 hertz 1 channel 2.5 seconds"}"#))
+                try deliver?(try event(8, "transcript", "turn.ended", #","text":"","final":true"#))
+                try deliver?(try event(9, "close", "session.closed", #","reason":"completed""#,
+                                       payload: #"{"reason":"completed"}"#))
+                return .object(["ok": .boolean(true)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        deliver = { [gateway] frame in
+            let published = try gateway.receive(frame)
+            #expect(published.isEmpty)
+        }
+        let answer = try await gateway.http(transcribe(recording(seconds: 2.5)))
+        #expect(answer == .object(["ok": .boolean(true),
+                                   "transcript": .string("heard pcm_s16le 8000 hertz 1 channel 2.5 seconds")]))
+        #expect(calls == ["talk.session.create", "talk.session.appendAudio", "talk.session.close"])
+        // 2.5 seconds at 8 kHz, one µ-law byte a sample; a 440 Hz tone is not silence (0xff).
+        #expect(heard.count == 20_000)
+        #expect(Set(heard).count > 16)
+        #expect(gateway.dictations.isEmpty)
+        // It parses as Hermes' own answer does.
+        #expect(try DirectHermesVoiceConfigurationClient.transcription(answer, clientDirect: false).text
+            == "heard pcm_s16le 8000 hertz 1 channel 2.5 seconds")
+    }
+
+    @Test func aLongRecordingGoesInFramesTheRelayTakes() async throws {
+        let id = "07356d58-36a1-4786-a996-ddb979b1459d"
+        var frames = [Int]()
+        var deliver: ((JSON) throws -> Void)?
+        let gateway = try gateway { method, params in
+            if method == "agents.list" { return directory }
+            if method == "talk.session.create" {
+                return .object(["mode": .string("transcription"), "transport": .string("gateway-relay"),
+                    "transcriptionSessionId": .string(id), "sessionId": .string(id), "brain": .string("none"),
+                    "provider": .string("deepgram"),
+                    "audio": .object(["inputEncoding": .string("g711_ulaw"), "inputSampleRateHz": .integer(8_000)])])
+            }
+            if method == "talk.session.appendAudio" { frames.append(params["audioBase64"]?.string?.utf8.count ?? 0) }
+            if method == "talk.session.close" {
+                // A streaming provider answers the close at once and sends its last words after it.
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    for (seq, type, text) in [(4, "transcript.done", "first words"), (5, "transcript.done", "then more"),
+                                              (6, "session.closed", "")] {
+                        try? deliver?(.object(["type": .string("event"), "event": .string("talk.event"), "seq": .integer(seq),
+                            "payload": .object(["transcriptionSessionId": .string(id), "talkEvent": .object([
+                                "type": .string(type), "payload": .object(["text": .string(text)])])])]))
+                    }
+                }
+            }
+            return .object(["ok": .boolean(true)])
+        }
+        deliver = { [gateway] frame in _ = try gateway.receive(frame) }
+        let answer = try await gateway.http(transcribe(recording(seconds: 70))).object
+        #expect(answer?["transcript"] == .string("first words then more"))
+        #expect(answer?["provider"] == .string("deepgram"))
+        #expect(frames.count == 3)
+        #expect(frames.allSatisfy { $0 <= 524_288 })
+    }
+
+    @Test func aGatewayWithoutTranscriptionSaysSoAndNothingIsSent() async throws {
+        // A Gateway with no transcription provider key and no audio model.
+        let none = try refusal(#"{"code":"UNAVAILABLE","message":"Error: No realtime transcription provider registered","details":{"talkIssue":{"code":"realtime_unavailable","message":"Error: No realtime transcription provider registered","phase":"request"}}}"#)
+        var calls = [String]()
+        let gateway = try gateway { method, _ in
+            if method == "agents.list" { return directory }
+            calls.append(method)
+            throw none
+        }
+        await #expect(throws: WorkspaceClientError.rejected(code: "transcription_unavailable")) {
+            try await gateway.http(transcribe(recording(seconds: 1)))
+        }
+        #expect(calls == ["talk.session.create"])
+        // An older Gateway has no relay at all: the route stays unknown, as for any unmapped route.
+        let older = OpenClawGateway(scope: "older") { _, _ in throw DirectHermesError.invalidResponse }
+        _ = try older.receive(.object(["type": .string("res"), "id": .string(older.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(["agents.list", "sessions.list", "chat.history", "chat.send"].map(JSON.string))])])]))
+        await #expect(throws: DirectHermesError.rpcRejected(code: -32601)) {
+            try await older.http(transcribe(recording(seconds: 1)))
+        }
+    }
+
+    @Test func muLawMatchesG711() {
+        #expect(OpenClawGateway.muLaw(0) == 0xff)
+        #expect(OpenClawGateway.muLaw(32_767) == 0x80)
+        #expect(OpenClawGateway.muLaw(-32_768) == 0x00)
+        #expect(OpenClawGateway.muLaw(-1) == 0x7f)
+        #expect(OpenClawGateway.muLaw(1_000) == 0xce)
+        #expect(OpenClawGateway.muLaw(-1_000) == 0x4e)
+    }
 }

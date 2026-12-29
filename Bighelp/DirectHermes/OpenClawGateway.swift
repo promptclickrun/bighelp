@@ -19,6 +19,7 @@ final class OpenClawGateway {
     var downloadArtifact: ((String, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
+    var dictations: [String: OpenClawDictation] = [:]
     /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
     private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes
     let prompts = OpenClawPrompts()
@@ -104,6 +105,7 @@ final class OpenClawGateway {
         let payload = row["payload"]?.object ?? [:]
         if name == "talk.event" {
             for voice in talks.values { voice.receive(payload) }
+            for dictation in dictations.values { dictation.receive(payload) }
             return []
         }
         roomActivity.observe(name, payload)
@@ -276,6 +278,10 @@ final class OpenClawGateway {
         }
         if request.path == "/api/audio/tts-lease", request.method == .post, methods.contains("tts.status") {
             return try await workspace.speechLease(request)
+        }
+        if request.path == "/api/audio/transcribe", request.method == .post, canSend,
+           methods.isSuperset(of: ["talk.session.create", "talk.session.appendAudio", "talk.session.close"]) {
+            return try await transcribe(request)
         }
         if request.path == "/api/health", request.method == .get {
             _ = try await call("health", [:])

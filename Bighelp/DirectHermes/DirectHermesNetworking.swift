@@ -211,6 +211,23 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         owner: WorkspaceOwner,
         currentOwner: @escaping @MainActor () -> WorkspaceOwner?
     ) -> @MainActor (Data) async throws -> String {
+        if savedConnection.isOpenClaw {
+            // A Gateway has no audio route of its own. The adapter answers
+            // Hermes' one through a Talk transcription session on this socket.
+            return { [weak self] audio in
+                guard let self, currentOwner() == owner else { throw WorkspaceClientError.ownerChanged }
+                let recording = try DirectHermesVoiceRecording(bytes: audio, mimeType: "audio/wav")
+                let dataURL = "data:\(recording.mimeType);base64,\(recording.bytes.base64EncodedString())"
+                let response = try await self.request(.init(
+                    path: "/api/audio/transcribe", method: .post,
+                    query: [.init(name: "profile", value: profileID)],
+                    body: ["data_url": .string(dataURL), "mime_type": .string(recording.mimeType)],
+                    maximumResponseBytes: 1 * 1_024 * 1_024
+                ))
+                guard currentOwner() == owner else { throw WorkspaceClientError.ownerChanged }
+                return try DirectHermesVoiceConfigurationClient.transcription(response, clientDirect: false).text
+            }
+        }
         let mediaGeneration = generation
         let media = DirectHermesVoiceMediaTransport(
             authenticator: authenticator,

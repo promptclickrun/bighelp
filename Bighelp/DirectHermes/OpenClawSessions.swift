@@ -22,6 +22,8 @@ final class OpenClawSession {
     /// The app was told the next waiting message's turn began, before that run sent a frame.
     var announced = false
     var announcedCheck: Task<Void, Never>?
+    /// Answers that came under a run of their own while another run worked, kept for when it ends.
+    var asides: [Object] = []
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []

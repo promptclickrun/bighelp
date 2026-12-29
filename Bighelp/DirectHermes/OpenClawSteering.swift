@@ -148,8 +148,17 @@ extension OpenClawGateway {
     /// and with a bare `aborted` when it is withdrawn. Neither is a turn: Hermes sends nothing when it
     /// takes a steer. A run that sent frames, or the one the app is waiting on, is never read this way.
     func taken(_ session: OpenClawSession, run: String, _ payload: Object) -> [Wire]? {
-        guard !session.runs.contains(run), session.acceptedRun != run, payload["message"] == nil,
-              session.waiting.contains(run) || !session.runs.isEmpty || session.acceptedRun != nil else { return nil }
+        guard !session.runs.contains(run), session.acceptedRun != run else { return nil }
+        let working = !session.runs.isEmpty || session.acceptedRun != nil
+        if payload["message"] != nil {
+            // A command sent while the bot works is answered at once, under a run of its own. The app
+            // follows one turn at a time, so the answer is shown when the reply ends.
+            guard working else { return nil }
+            session.waiting.removeAll { $0 == run }
+            if session.asides.count < 8 { session.asides.append(payload) }
+            return []
+        }
+        guard working || session.waiting.contains(run) else { return nil }
         session.waiting.removeAll { $0 == run }
         return session.settleAnnounced(interrupted: payload["state"] == .string("aborted"))
     }

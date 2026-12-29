@@ -193,6 +193,11 @@ extension OpenClawGateway {
             events.append(session.event("session.info", [
                 "running": .boolean(session.running), "stored_session_id": .string(id), "profile_name": .string(session.profile)
             ]))
+            if !session.running {
+                let asides = session.asides
+                session.asides = []
+                for aside in asides { events += try activity("chat", aside) }
+            }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
         }
         return events
@@ -284,7 +289,9 @@ extension OpenClawGateway {
         // requireIdle requires an anchored leaf and forbids queueMode. Explicit
         // followup also protects an idle send against a concurrent interrupt.
         request["queueMode"] = .string(method == "session.redirect" ? "interrupt" : "followup")
-        let receipt = try await send(request, waitingIn: busy && !side ? session : nil)
+        // A command is run by the Gateway at once. It is no message waiting for the bot.
+        let command = text.drop(while: \.isWhitespace).first.map { "/!".contains($0) } ?? false
+        let receipt = try await send(request, waitingIn: busy && !side && !command ? session : nil)
         guard let run = receipt.object?["runId"]?.string,
               ["started", "in_flight", "ok"].contains(receipt.object?["status"]?.string ?? "") else {
             throw DirectHermesError.invalidResponse

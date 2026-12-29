@@ -545,6 +545,21 @@ struct OpenClawBusySendTests {
         #expect(recording.replies == ["First I look. [Received]", "Now I write. [Received, answer]"])
     }
 
+    /// The Gateway runs a command at once, also one queued while the bot works: its answer comes under
+    /// a run of its own in the middle of the reply. The app follows one turn at a time.
+    @Test func aCommandsAnswerWaitsForTheReplyToEnd() async throws {
+        let recording = try OpenClawRecording("command-while-busy")
+        await recording.play()
+        #expect(recording.answers == ["streaming", "queued"])
+        #expect(recording.turnsStarted == 2)
+        #expect(recording.turnsEnded == 2)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies.count == 2)
+        #expect(recording.replies.first == "\(slow(12)) [Received, answer]")
+        #expect(recording.replies.last?.hasSuffix("Queue: steer [Received, answer]") == true)
+        #expect(recording.gateway.sessions.values.allSatisfy { !$0.running && $0.waiting.isEmpty && $0.asides.isEmpty })
+    }
+
     @Test func stopAfterASteerLandedKeepsBothParts() async throws {
         let recording = try OpenClawRecording("stop-after-steer-landed")
         await recording.play()

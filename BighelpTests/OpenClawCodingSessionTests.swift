@@ -304,7 +304,7 @@ struct OpenClawCodingSessionTests {
         let scripted = try gateway()
         scripted.gateway.branchesWait = .milliseconds(1)
         let git = try await scripted.gateway.projectGit(profile: "default", id: "orchard", root: Self.folder, branch: false) { _ in nil }
-        #expect(git.canCreate && git.removable.isEmpty && git.takenNames == ["add-plums", "fix-pears"])
+        #expect(git.removable.isEmpty && git.takenNames == ["add-plums", "fix-pears"])
         #expect(git.worktrees.object?["worktrees"]?.array?.count == 2)
         #expect(git.status.object?["branch"] == .string("main"))
         #expect(scripted.methods.filter { $0 == "worktrees.branches" }.count == 2)
@@ -312,6 +312,28 @@ struct OpenClawCodingSessionTests {
             try await scripted.gateway.changeWorktree(.removeWorktree(path: Self.trees + "fix-pears", force: false), git: git)
         }
         #expect(!scripted.methods.contains("worktrees.remove"))
+    }
+
+    /// Made by itself, a worktree belongs to nobody: on an ordinary pairing no chat can start in it and
+    /// nothing in Bighelp can remove it. Only its chat makes one there (`aNewWorktreeIsMadeWithItsChatInOneRequest`).
+    @Test func onlyAManagementPairingAddsAWorktreeByItself() async throws {
+        let none = #"{"worktrees":[]}"#
+        let add = StockGitAction.addWorktree(name: "by-hand", branch: "openclaw/by-hand", base: nil)
+        let scripted = try gateway(trees: none)
+        scripted.gateway.branchesWait = .milliseconds(1)
+        // The project still reads with no worktree and no review: a coding session starts from this.
+        let git = try await scripted.gateway.projectGit(profile: "default", id: "orchard", root: Self.folder, branch: false) { _ in nil }
+        #expect(!git.canCreate && !git.hasReview && git.status.object?["branch"] == .string("main"))
+        await #expect(throws: WorkspaceClientError.self) { try await scripted.gateway.changeWorktree(add, git: git) }
+        #expect(!scripted.methods.contains("worktrees.create"))
+        let managed = try gateway(scopes: Self.ordinary + ["operator.admin"], trees: none)
+        managed.gateway.branchesWait = .milliseconds(1)
+        #expect(try await managed.gateway.projectGit(profile: "default", id: "orchard", root: Self.folder,
+                                                     branch: false) { _ in nil }.canCreate)
+        let reader = try gateway(scopes: ["operator.read"], trees: none)
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            _ = try await reader.gateway.projectGit(profile: "default", id: "orchard", root: Self.folder, branch: false) { _ in nil }
+        }
     }
 }
 

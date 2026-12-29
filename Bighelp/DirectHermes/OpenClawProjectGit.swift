@@ -55,8 +55,7 @@ extension OpenClawGateway {
         let physicalID = links[primary] ?? id
         var trees: [Object] = []
         var takenNames = Set<String>()
-        // Reading worktrees and branches, and making a worktree of a registered project, needs write
-        // access only. Removing one needs an admin pairing.
+        // Reading worktrees and branches needs write access only.
         if methods.contains("worktrees.list"), canWrite {
             let response = try await call("worktrees.list", [:])
             let known = try OpenClawWorkspace.rows(response.object?["worktrees"]).filter { $0["repoRoot"] == .string(primary) }
@@ -84,7 +83,12 @@ extension OpenClawGateway {
         var status = snapshot ?? [:]
         var review = status
         var patches: [String: String] = [:]
-        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"]) && canWrite && primary == root
+        // The Gateway makes a worktree by itself for any pairing with write access. No chat can start in it
+        // there, and only an admin pairing removes it, so only that one is offered it.
+        let canCreate = methods.isSuperset(of: ["worktrees.create", "worktrees.list"])
+            && scopes.contains("operator.admin") && primary == root
+        // A chat makes its own worktree (`place`), and reads this project first.
+        let startsChats = methods.isSuperset(of: ["sessions.create", "worktrees.list"]) && canWrite && primary == root
         let canPublish = methods.isSuperset(of: ["sessions.github.options", "sessions.github.publish",
                                                    "sessions.github.status", "sessions.describe"])
         let needSession = canPublish || snapshot == nil || branch
@@ -132,7 +136,7 @@ extension OpenClawGateway {
             }
         }
         if !hasReview {
-            guard !branch, canCreate || !trees.isEmpty else {
+            guard !branch, canCreate || startsChats || !trees.isEmpty else {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
             // A Gateway with no session baseline cannot establish clean state.

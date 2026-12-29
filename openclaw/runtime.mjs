@@ -412,7 +412,7 @@ export function register(api, sdk) {
   });
   // Two registrations, so a scheduled task is told only about the tools it has.
   const unattended = new Set(unattendedTools);
-  const register = (names, guidance, anywhere) => api.registerTool(ctx => {
+  const offer = (names, guidance, anywhere) => api.registerTool(ctx => {
     const runtime = current();
     const run = anywhere ? scheduled(ctx, runtime) : undefined;
     const binding = run ?? scope(ctx, runtime);
@@ -438,8 +438,8 @@ export function register(api, sdk) {
       },
     }));
   }, { names, optional: true, promptGuidance: guidance });
-  register(manifest.contracts.tools.filter(name => unattended.has(name)), brief, true);
-  register(manifest.contracts.tools.filter(name => !unattended.has(name)), chatBrief, false);
+  offer(manifest.contracts.tools.filter(name => unattended.has(name)), brief, true);
+  offer(manifest.contracts.tools.filter(name => !unattended.has(name)), chatBrief, false);
 
   // These observations must not fail a chat or an unrelated tool when the optional
   // companion is offline. Never pass arbitrary tool arguments or results to observers.
@@ -589,13 +589,13 @@ export function register(api, sdk) {
     if (phase === "waiting-approval" || phase === "approval-resolved") {
       if (typeof toolCallId !== "string") return;
       const waiting = phase === "waiting-approval";
-      const asked = waiting ? { command: typeof command === "string" ? command.slice(0, 2000) : "" } :
+      const wait = waiting ? { command: typeof command === "string" ? command.slice(0, 2000) : "" } :
         runtime.approvals.get(approvalId) ?? {};
-      if (waiting) runtime.approvals.set(approvalId, asked);
+      if (waiting) runtime.approvals.set(approvalId, wait);
       else runtime.approvals.delete(approvalId);
       bounded(runtime.approvals);
       return tell(runtime, runtime.runs.get(event.runId), event.runId,
-        waiting ? "approval_request" : "approval_response", { toolCallId, ...asked });
+        waiting ? "approval_request" : "approval_response", { toolCallId, ...wait });
     }
     const error = event.data?.aborted !== true && event.data?.error;
     if (typeof error !== "string" || !error) return;
@@ -605,8 +605,8 @@ export function register(api, sdk) {
   if (unsubscribe) api.lifecycle?.onDispose?.(unsubscribe);
   // The person's answer comes before the wait's end. It goes to the worker with that end.
   const undecide = api.runtime.events?.onApprovalDecision?.(event => {
-    const asked = current()?.approvals.get(event?.data?.approvalId);
-    if (asked && typeof event.data.decision === "string") asked.decision = event.data.decision.slice(0, 40);
+    const wait = current()?.approvals.get(event?.data?.approvalId);
+    if (wait && typeof event.data.decision === "string") wait.decision = event.data.decision.slice(0, 40);
   });
   if (undecide) api.lifecycle?.onDispose?.(undecide);
   // OpenClaw calls this before the stopped runs end, with no session ID and without

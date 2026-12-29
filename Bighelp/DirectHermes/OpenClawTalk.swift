@@ -9,6 +9,9 @@ final class OpenClawTalk {
     let session: OpenClawSession
     let localID: String
     var remoteID: String?
+    /// The Gateway's ID of the call, kept once it closes: the lines it saved in the chat carry it.
+    var savedID: String?
+    var endedAt: Date?
     private var events: [JSON] = []
     private var sequence = 0
     private var closed = false
@@ -61,12 +64,21 @@ extension OpenClawGateway {
             methods.isSuperset(of: ["talk.catalog", "talk.client.create", "talk.client.close", "sessions.describe"])
     }
 
+    /// What the Gateway does for a call itself, in the names the Hermes plugin lists its own features by.
+    var voiceFeatures: Set<String> {
+        supportsTalk ? ["native-voice-v1", LiveVoiceSpokenTurns.feature] : []
+    }
+
     /// A live call stays on the transport where it started. A Gemini
     /// constrained websocket uses the companion's one-use token. OpenClaw's
     /// Google Duplex WebRTC ticket cannot authorize that websocket.
     func handlesTalk(_ operation: String, _ fields: Object, hasCompanion: Bool) async throws -> Bool {
         if operation == "native.voice.close" || operation == "native.voice.poll" {
             return talks[fields["voiceId"]?.string ?? ""] != nil
+        }
+        if operation == "native.voice.transcript" {
+            let id = fields["voiceId"]?.string ?? ""
+            return talks[id] != nil || pastTalks[id] != nil
         }
         guard supportsTalk, fields["provider"] != .string("gemini") else { return false }
         guard hasCompanion else { return true }
@@ -119,8 +131,40 @@ extension OpenClawGateway {
         }
     }
 
+    /// The Gateway saves a call's lines in its chat itself, as each one ends, and tells a client
+    /// that hasn't subscribed nothing. The app's journal of spoken lines (Hermes' voice/transcript)
+    /// is answered once the chat holds the newest line, so the chat on screen reads them then.
+    private func spokenLines(_ voice: OpenClawTalk, _ fields: Object) async throws -> Object {
+        guard let items = fields["items"]?.array, let newest = items.last?.object, items.count <= LiveVoiceSpokenTurns.maximumBatch,
+              let role = newest["role"]?.string, let text = newest["text"]?.string, let call = voice.savedID else {
+            throw WorkspaceClientError.invalidRequest
+        }
+        let history = try await self.call("chat.history", ["sessionKey": .string(voice.session.key), "limit": .integer(20)])
+        let held = (history.object?["messages"]?.array ?? []).contains { item in
+            guard let message = item.object, message["role"]?.string == role,
+                  message["__openclaw"]?.object?["id"]?.string?.hasPrefix("voice:\(call):") == true else { return false }
+            let line = Self.text(message["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // The journal keeps less of a very long line than the Gateway does.
+            return line == text || (text.unicodeScalars.count >= LiveVoiceSpokenTurns.maximumTextLength && line.hasPrefix(text))
+        }
+        // Not there yet: the journal asks again in a second, as while a Hermes chat is busy. A line
+        // still missing a while after the call is one the Gateway never saved; the chat reads what is.
+        guard held || voice.endedAt.map({ Date().timeIntervalSince($0) > 10 }) == true else {
+            throw WorkspaceClientError.rejected(code: "voice_chat_busy")
+        }
+        return ["voiceId": .string(voice.localID), "saved": .integer(0), "known": .integer(items.count)]
+    }
+
     func closeTalk(_ voice: OpenClawTalk) async {
-        if talks[voice.localID] === voice { talks[voice.localID] = nil }
+        if talks[voice.localID] === voice {
+            talks[voice.localID] = nil
+            // Its last lines can still be on their way into the chat.
+            voice.endedAt = Date()
+            pastTalks[voice.localID] = voice
+            if pastTalks.count > 4, let oldest = pastTalks.values.min(by: { ($0.endedAt ?? .distantPast) < ($1.endedAt ?? .distantPast) }) {
+                pastTalks[oldest.localID] = nil
+            }
+        }
         guard let id = voice.remoteID else { return }
         voice.remoteID = nil
         _ = try? await call("talk.client.close", ["voiceSessionId": .string(id), "sessionKey": .string(voice.session.key)])
@@ -131,6 +175,11 @@ extension OpenClawGateway {
         let stored = try OpenClawWorkspace.required(fields["sessionId"])
         let local = fields["voiceId"]?.string ?? ""
         guard supportsTalk else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+        if op == "native.voice.transcript" {
+            guard let voice = talks[local] ?? pastTalks[local], voice.session.profile == profile,
+                  voice.session.id == stored else { throw WorkspaceClientError.ownerChanged }
+            return try await spokenLines(voice, fields)
+        }
         if op == "native.voice.poll" || op == "native.voice.close" {
             guard let voice = talks[local] else {
                 if op == "native.voice.close" { return ["voiceId": .string(local)] }
@@ -174,6 +223,7 @@ extension OpenClawGateway {
             guard let remote = response?["voiceSessionId"]?.string, !remote.isEmpty, remote.utf8.count <= 256,
                   !talks.values.contains(where: { $0.remoteID == remote }) else { throw WorkspaceClientError.invalidResponse }
             current.remoteID = remote
+            current.savedID = remote
             guard response?["clientControl"]?.object?["owner"] == .string("gateway"),
                   response?["transport"] == .string("webrtc"), response?["provider"] == .string("openai"),
                   response?["model"] == .string(model),

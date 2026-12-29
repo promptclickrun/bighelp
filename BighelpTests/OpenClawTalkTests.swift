@@ -1,0 +1,178 @@
+import Foundation
+import Testing
+@testable import Bighelp
+
+/// A live call on an OpenClaw computer, as the call screen and the chat it opened in are told of it.
+/// The Gateway's answers are recorded from OpenClaw 2026.12.22. No voice provider was reachable there,
+/// so a call's own `talk.event` frames have the envelope recorded on the transcription relay, with
+/// the types and payloads the Gateway's source gives a Gateway-controlled call.
+@MainActor
+struct OpenClawTalkTests {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+
+    private static let key = "agent:main:bighelp:b7406894-e6d7-483b-9959-b343532695c0"
+    private static let stored = "9d603b3e-5e88-4f75-9418-886231939c62"
+    private static let remote = "44fb072c-0817-45d5-83f5-ceec71c42034"
+    /// talk.client.create's answer for gpt-live-1, with the single-use broker token replaced.
+    private static let created = #"{"provider":"openai","transport":"webrtc","clientSecret":"made-up-single-use-broker-token-0000000000","offerUrl":"/plugins/openai/realtime/calls","offerResponseMaxBytes":262144,"model":"gpt-live-1","voice":"marin","expiresAt":1798512708004,"voiceSessionId":"44fb072c-0817-45d5-83f5-ceec71c42034","clientControl":{"owner":"gateway"}}"#
+    /// chat.history after the Gateway saved two lines of that call.
+    private static let saved = #"{"sessionKey":"agent:main:bighelp:b7406894-e6d7-483b-9959-b343532695c0","sessionId":"9d603b3e-5e88-4f75-9418-886231939c62","messages":[{"role":"user","content":[{"type":"text","text":"What is on my list today?"}],"timestamp":1798512648050,"provenance":{"kind":"realtime_voice","sourceChannel":"talk"},"__openclaw":{"id":"voice:44fb072c-0817-45d5-83f5-ceec71c42034:line-1","recordTimestampMs":1798512648050,"transcriptPosition":{"source":"DVQqPkWOXMADaYeNpzm_Mo6khGNVEqLEOvxq5yzWOWs","rawSeq":1},"seq":1}},{"role":"assistant","content":[{"type":"text","text":"Two things: the report and the call at three."}],"api":"realtime","provider":"openai","model":"realtime-voice","stopReason":"stop","timestamp":1798512648149,"provenance":{"kind":"realtime_voice","sourceChannel":"talk"},"__openclaw":{"id":"voice:44fb072c-0817-45d5-83f5-ceec71c42034:line-2","recordTimestampMs":1798512648149,"transcriptPosition":{"source":"DVQqPkWOXMADaYeNpzm_Mo6khGNVEqLEOvxq5yzWOWs","rawSeq":2},"seq":2}}],"hasMore":false,"totalMessages":2}"#
+
+    private static func decoded(_ text: String) throws -> JSON {
+        try JSONDecoder().decode(JSON.self, from: Data(text.utf8))
+    }
+
+    /// One Gateway with one chat, and a call in it when `call()` has run.
+    @MainActor
+    private final class Computer {
+        var history = #"{"sessionKey":"agent:main:bighelp:b7406894-e6d7-483b-9959-b343532695c0","sessionId":"9d603b3e-5e88-4f75-9418-886231939c62","messages":[],"hasMore":false,"totalMessages":0}"#
+        var calls: [String] = []
+        private(set) var gateway: OpenClawGateway!
+        private var sequence = 0
+
+        init(scopes: [String] = ["operator.read", "operator.write"]) throws {
+            let row: Object = ["key": .string(OpenClawTalkTests.key), "sessionId": .string(OpenClawTalkTests.stored),
+                               "agentId": .string("main")]
+            let gateway = OpenClawGateway(scope: UUID().uuidString) { [unowned self] method, _ in
+                self.calls.append(method)
+                switch method {
+                case "sessions.describe": return .object(["session": .object(row)])
+                case "talk.client.create": return try OpenClawTalkTests.decoded(OpenClawTalkTests.created)
+                case "talk.client.close": return .object(["ok": .boolean(true)])
+                case "chat.history": return try OpenClawTalkTests.decoded(self.history)
+                default: throw DirectHermesError.invalidResponse
+                }
+            }
+            let methods = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+                           "talk.catalog", "talk.client.create", "talk.client.close"]
+            _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+                "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                    "auth": .object(["role": .string("operator"), "scopes": .array(scopes.map(JSON.string))]),
+                    "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+            gateway.exchangeTalkOffer = { _, _ in "answer" }
+            try gateway.remember(row, profile: "default").attached = true
+            self.gateway = gateway
+        }
+
+        func fields(_ more: Object = [:]) -> Object {
+            var fields: Object = ["agentId": .string("default"), "sessionId": .string(OpenClawTalkTests.stored),
+                                  "voiceId": .string("local")]
+            for (name, value) in more { fields[name] = value }
+            return fields
+        }
+
+        func call() async throws {
+            let answer = try await gateway.talk("native.voice.offer", fields([
+                "voice": .string("marin"), "provider": .string("api_key"), "sdp": .string("audio")]))
+            #expect(answer["sdp"] == .string("answer"))
+        }
+
+        /// A frame on the call's event channel, addressed as the Gateway addresses its owner.
+        func hear(_ type: String, turn: String? = "turn-1", final: Bool? = nil, payload: JSON = .object([:])) throws {
+            sequence += 1
+            var event: Object = ["sessionId": .string(OpenClawTalkTests.remote), "mode": .string("realtime"),
+                                 "transport": .string("webrtc"), "brain": .string("agent-consult"),
+                                 "id": .string("\(OpenClawTalkTests.remote):\(sequence)"), "type": .string(type),
+                                 "seq": .integer(sequence), "timestamp": .string("2026-12-29T01:59:42.807Z"), "payload": payload]
+            event["turnId"] = turn.map(JSON.string)
+            event["final"] = final.map(JSON.boolean)
+            _ = try gateway.receive(.object(["type": .string("event"), "event": .string("talk.event"),
+                "payload": .object(["voiceSessionId": .string(OpenClawTalkTests.remote), "talkEvent": .object(event)]),
+                "recipientProfileId": .string("gateway-owner")]))
+        }
+
+        /// What the call screen is handed next (`native.voice.poll`).
+        func events(after cursor: Int = 0) async throws -> [Object] {
+            let page = try await gateway.talk("native.voice.poll", fields(["after": .integer(cursor)]))
+            return (page["events"]?.array ?? []).compactMap { $0.object?["event"]?.object }
+        }
+
+        /// The journal's write for lines the call ended (`native.voice.transcript`).
+        func save(_ lines: [(role: String, text: String)], voice: String = "local") async throws -> Object {
+            try await gateway.talk("native.voice.transcript", fields([
+                "voiceId": .string(voice),
+                "items": .array(lines.enumerated().map { index, line in
+                    .object(["id": .string("\(line.role.prefix(1))\(index + 1)"), "role": .string(line.role),
+                             "text": .string(line.text), "interrupted": .boolean(false), "at": .number(1_798_512_648)])
+                })]))
+        }
+    }
+
+    // MARK: What was said shows in the chat
+
+    @Test func aGatewayThatTakesCallsSaysItKeepsTheirLinesInTheChat() throws {
+        #expect(try Computer().gateway.voiceFeatures == ["native-voice-v1", LiveVoiceSpokenTurns.feature])
+        // A pairing that can't send can't call, and offers neither.
+        #expect(try Computer(scopes: ["operator.read"]).gateway.voiceFeatures.isEmpty)
+    }
+
+    @Test func aCallsLinesAreAnsweredOnceTheGatewaysChatHoldsThem() async throws {
+        let computer = try Computer()
+        try await computer.call()
+        try computer.hear("transcript.done", final: true,
+                          payload: .object(["role": .string("user"), "text": .string("What is on my list today?")]))
+        #expect(try await computer.events().first?["kind"] == .string("transcript_done"))
+
+        // The Gateway saves each line itself. Until its chat has the line, the journal is told to ask again.
+        let question = [(role: "user", text: "What is on my list today?")]
+        await #expect(throws: WorkspaceClientError.rejected(code: "voice_chat_busy")) {
+            try await computer.save(question)
+        }
+        computer.history = Self.saved
+        let answer = try await computer.save(question)
+        #expect(answer["voiceId"] == .string("local"))
+        #expect(answer["known"] == .integer(1))
+        // Nothing is written twice: the app only asked what the chat holds.
+        #expect(Set(computer.calls) == ["sessions.describe", "talk.client.create", "chat.history"])
+
+        // A line of the same words from someone else's mouth is not this one.
+        await #expect(throws: WorkspaceClientError.rejected(code: "voice_chat_busy")) {
+            try await computer.save([(role: "assistant", text: "What is on my list today?")])
+        }
+        // Lines still on their way when the call ends are answered too.
+        _ = try await computer.gateway.talk("native.voice.close", computer.fields())
+        #expect(computer.gateway.talks.isEmpty)
+        let last = try await computer.save([(role: "assistant", text: "Two things: the report and the call at three.")])
+        #expect(last["known"] == .integer(1))
+    }
+
+    @Test func theJournalOfSpokenLinesRereadsTheChatWhenTheGatewayHasSavedThem() async throws {
+        let computer = try Computer()
+        try await computer.call()
+        // The app's own journal, sending as it sends to Hermes' voice/transcript.
+        let journal = LiveVoiceSpokenTurns(retryWaits: [.milliseconds(20)])
+        var rereads = 0
+        journal.onSaved = { rereads += 1 }
+        journal.send = { voice, lines in
+            do {
+                _ = try await computer.gateway.talk("native.voice.transcript", computer.fields([
+                    "voiceId": .string(voice), "items": .array(lines)]))
+                return .saved
+            } catch WorkspaceClientError.rejected(let code, _) {
+                return code == "voice_chat_busy" ? .wait : .refused
+            } catch { return .wait }
+        }
+        journal.add(voiceID: "local", role: "user", text: "What is on my list today?")
+        await journal.flush()
+        #expect(rereads == 0)
+        #expect(journal.pending.count == 1)
+
+        computer.history = Self.saved
+        for _ in 0..<200 where rereads == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(rereads == 1)
+        #expect(journal.pending.isEmpty)
+    }
+
+    @Test func aCallTheGatewayDoesNotOwnKeepsItsLinesForWhoeverRunsIt() async throws {
+        let computer = try Computer()
+        try await computer.call()
+        let mine = computer.fields(["items": .array([])])
+        #expect(try await computer.gateway.handlesTalk("native.voice.transcript", mine, hasCompanion: true))
+        // A Gemini call runs through Bighelp extras, which save its lines themselves or not at all.
+        var other = mine
+        other["voiceId"] = .string("gemini-call")
+        #expect(try await computer.gateway.handlesTalk("native.voice.transcript", other, hasCompanion: true) == false)
+        #expect(try await computer.gateway.handlesTalk("native.voice.transcript", other, hasCompanion: false) == false)
+    }
+}

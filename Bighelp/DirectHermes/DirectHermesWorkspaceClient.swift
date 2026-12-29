@@ -65,8 +65,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         }, sample: hermes)
     }
     var voiceFeatures: Set<String>? {
-        guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
-        return (nativeContext?.features ?? []).union(["native-voice-v1"])
+        guard let gateway = (rpc as? DirectHermesClient)?.openClaw, gateway.supportsTalk else { return nativeContext?.features }
+        return (nativeContext?.features ?? []).union(gateway.voiceFeatures)
     }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
@@ -118,12 +118,17 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         if let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw {
             guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
             switch operation {
-            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose:
+            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose, .nativeVoiceTranscript:
                 if try await gateway.handlesTalk(operation.rawValue, payload, hasCompanion: nativeContext?.features.contains("native-voice-v1") == true) {
                     let result = try await gateway.talk(operation.rawValue, payload)
                     try check(expectedOwner)
                     guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                     return result
+                }
+                // A call the Gateway doesn't own (Gemini through Bighelp extras) has its lines saved
+                // only by extras that can. Refused, the journal lets them go instead of asking for half an hour.
+                if operation == .nativeVoiceTranscript, nativeContext?.features.contains(LiveVoiceSpokenTurns.feature) != true {
+                    throw WorkspaceClientError.rejected(code: "voice_history_unavailable")
                 }
             case .botChatCreate:
                 // The catalog will use the idempotent native session key.

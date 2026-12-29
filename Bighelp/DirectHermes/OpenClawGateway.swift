@@ -19,6 +19,8 @@ final class OpenClawGateway {
     var downloadArtifact: ((String, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
+    /// Calls that closed a moment ago, for the lines they ended with.
+    var pastTalks: [String: OpenClawTalk] = [:]
     var dictations: [String: OpenClawDictation] = [:]
     /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
     private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes

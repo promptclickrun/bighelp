@@ -521,8 +521,10 @@ final class DirectHermesHTTP {
     /// Only called after validating an OpenClaw artifact ticket. Keep the
     /// original percent-encoded key and ticket, and inherit this connection's
     /// TLS, proxy headers and no-redirect policy. No Gateway bearer or cookies.
-    func openClawArtifact(_ address: String, size: Int) async throws -> Data {
-        guard (1...ChatAttachment.maximumAgentBytes).contains(size),
+    /// `part` reads only those bytes of a file of exactly `size`, which may then be of any size.
+    func openClawArtifact(_ address: String, size: Int, part: Range<Int>? = nil) async throws -> Data {
+        let limit = part?.count ?? size
+        guard (1...ChatAttachment.maximumAgentBytes).contains(limit),
               let ticket = URLComponents(string: address), ticket.scheme == nil, ticket.host == nil,
               ticket.fragment == nil, ticket.percentEncodedPath.hasPrefix("/api/"),
               var base = URLComponents(url: endpoint.baseURL, resolvingAgainstBaseURL: false) else {
@@ -535,14 +537,17 @@ final class DirectHermesHTTP {
         request.httpShouldHandleCookies = false
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         applyAccessHeaders(to: &request)
+        let span = part.map { "\($0.lowerBound)-\($0.upperBound - 1)" }
+        if let span { request.setValue("bytes=" + span, forHTTPHeaderField: "Range") }
         do {
             let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == 200,
-                  http.expectedContentLength <= Int64(size) else {
+            guard let http = response as? HTTPURLResponse, http.url == url, http.statusCode == (span == nil ? 200 : 206),
+                  span == nil || http.value(forHTTPHeaderField: "Content-Range") == "bytes \(span ?? "")/\(size)",
+                  http.expectedContentLength <= Int64(limit) else {
                 bytes.task.cancel()
                 throw DirectHermesError.invalidResponse
             }
-            return try await Self.collectBody(bytes, maximumBytes: size)
+            return try await Self.collectBody(bytes, maximumBytes: limit)
         } catch { throw Self.safeError(error) }
     }
 

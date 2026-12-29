@@ -376,6 +376,7 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
 
     private let consumer: DirectHermesManagedMediaConsumer
     private let resourceLoader: DirectHermesManagedMediaResourceLoader
+    private let isOpenClaw: Bool
     private var didStart = false
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
 
@@ -383,6 +384,7 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
          audio: VideoPlaybackAudio? = nil) {
         self.file = file
         self.audio = audio ?? VideoPlaybackAudio()
+        isOpenClaw = reader is OpenClawBotFiles
         let consumer = DirectHermesManagedMediaConsumer(file: file, reader: reader)
         self.consumer = consumer
         resourceLoader = DirectHermesManagedMediaResourceLoader(consumer: consumer)
@@ -474,11 +476,14 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
 
     private func fail(_ error: any Error) {
         guard !isRetired else { return }
-        errorMessage = Self.message(for: error)
+        errorMessage = Self.message(for: error, openClaw: isOpenClaw)
         retirePlayback(preservingError: true)
     }
 
-    private static func message(for error: any Error) -> String {
+    private static func message(for error: any Error, openClaw: Bool) -> String {
+        if let error = error as? OpenClawBotFiles.NeedsChat {
+            return error.localizedDescription
+        }
         if let error = error as? DirectHermesManagedFilesError {
             return error.localizedDescription
         }
@@ -488,6 +493,6 @@ final class DirectHermesManagedMediaPlayback: Identifiable {
         if let error = error as? WorkspaceClientError {
             return error.localizedDescription
         }
-        return "This audio or video could not be played from Hermes."
+        return openClaw ? "This audio or video could not be played." : "This audio or video could not be played from Hermes."
     }
 }

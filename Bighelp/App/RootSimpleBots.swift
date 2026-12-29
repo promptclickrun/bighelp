@@ -387,7 +387,7 @@ extension RootShellView {
         return SimpleBotHostFiles { [weak connections] in
             guard let connections, let owner = connections.owner,
                   let http = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
-            return .init(owner: owner, http: http)
+            return .init(owner: owner, client: http)
         }
     }
 

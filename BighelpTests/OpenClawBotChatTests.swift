@@ -26,8 +26,9 @@ struct OpenClawBotChatTests {
                 switch method {
                 case "sessions.create":
                     let id = "chat-\(rows.count + 1)"
+                    let made = 1_798_520_916_016 + rows.count * 60_000
                     var entry: Object = ["sessionId": .string(id), "createdVia": .string("operator"), "chatType": .string("direct"),
-                                         "createdAt": .integer(1_798_520_916_016), "updatedAt": .integer(1_798_520_916_016)]
+                                         "createdAt": .integer(made), "updatedAt": .integer(made)]
                     entry["displayName"] = params["displayName"]
                     rows[key] = entry.merging(["key": .string(key), "agentId": .string("main"), "kind": .string("direct"),
                                                "archived": .boolean(false), "pinned": .boolean(false),
@@ -51,6 +52,12 @@ struct OpenClawBotChatTests {
         }
 
         func row(_ id: String) -> Object { rows.values.first { $0["sessionId"] == .string(id) } ?? [:] }
+
+        /// What another client (OpenClaw's Control UI) changes: the row itself, with none of the app's groups.
+        func change(_ id: String, _ fields: Object) {
+            guard let key = rows.first(where: { $0.value["sessionId"] == .string(id) })?.key else { return }
+            rows[key]?.merge(fields) { _, new in new }
+        }
 
         func catalog() -> DirectHermesSessionCatalogClient {
             let owner = host.owner
@@ -133,5 +140,42 @@ struct OpenClawBotChatTests {
         #expect(try await catalog.list().map(\.remoteStoredID).compactMap { $0 }.sorted() == ["chat-1", "chat-2"])
         #expect(try await opens(chats) == "chat-2")
         #expect(try await catalog.archivedChats().isEmpty)
+        // A tap on the bot takes the saved chat by its title, the most recently used first. Someone wrote in
+        // the restored one, so its title must no longer be the bot's.
+        chats.change("chat-1", ["lastActivityAt": .integer(1_798_530_000_000), "updatedAt": .integer(1_798_530_000_000)])
+        let records = try await catalog.list()
+        #expect(records.filter(\.isBotChat).map(\.remoteStoredID) == ["chat-2"])
+        #expect(records.first { $0.remoteStoredID == "chat-1" }?.title
+            == SessionRecord.retiredBotChatTitle(at: Date(timeIntervalSince1970: 1_798_530_000)))
+    }
+
+    /// Archived and restored in OpenClaw's Control UI, a Bot Chat has nothing on it that says it was retired.
+    @Test func aBotChatRestoredElsewhereLeavesTheBotTheOneItHasNow() async throws {
+        let chats = try Chats()
+        _ = try await botChat(chats)
+        chats.change("chat-1", ["archived": .boolean(true)])
+        #expect(try await opens(chats) == nil)
+        let catalog = chats.catalog()
+        _ = try await catalog.list()
+        let next = try await catalog.createFirstCanonicalChat(profileID: "default").record
+        #expect(next.remoteStoredID == "chat-2")
+        chats.change("chat-1", ["archived": .boolean(false), "lastActivityAt": .integer(1_798_530_000_000)])
+        #expect(try await opens(chats) == "chat-2")
+        #expect(try await catalog.list().filter(\.isBotChat).map(\.remoteStoredID) == ["chat-2"])
+        // The bot's own one gone, the other is all it has.
+        chats.change("chat-2", ["archived": .boolean(true)])
+        #expect(try await opens(chats) == "chat-1")
+    }
+
+    @Test func noOtherChatTakesTheBotChatsName() async throws {
+        let chats = try Chats()
+        let (catalog, record) = try await botChat(chats)
+        try await catalog.rename(record, title: "Pear notes")
+        let refused = await #expect(throws: WorkspaceClientError.self) { try await catalog.rename(record, title: "Bot Chat") }
+        #expect(refused?.errorDescription?.contains("Bot Chat is the name of a bot's own chat") == true)
+        #expect(chats.row("chat-1")["label"] == .string("Pear notes"))
+        // One named so elsewhere still isn't the bot's.
+        chats.change("chat-1", ["label": .string("Bot Chat"), "displayName": .string("Bot Chat")])
+        #expect(try await catalog.list().filter(\.isBotChat).isEmpty)
     }
 }

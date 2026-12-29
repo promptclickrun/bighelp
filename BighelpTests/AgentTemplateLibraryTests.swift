@@ -51,5 +51,6 @@ struct AgentTemplateLibraryTests {
         #expect(!AgentDeletionPresentation.canDelete(.defaultFixture))
         #expect(AgentDeletionPresentation.canDelete(.financeFixture))
         #expect(AgentDeletionPresentation.title(.financeFixture) == "Delete Finley?")
+        #expect(AgentDeletionPresentation.message(.financeFixture).contains("including its instructions, memory, skills, settings and chats"))
     }
 }

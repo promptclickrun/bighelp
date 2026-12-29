@@ -320,7 +320,8 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     let text: String?
 
-    private let openClaw: Bool
+    /// The refusal came from an OpenClaw computer, or from the adapter in front of it.
+    let openClaw: Bool
 
     init(_ raw: String?, openClaw: Bool = false) {
         self.openClaw = openClaw

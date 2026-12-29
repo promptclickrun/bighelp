@@ -933,13 +933,14 @@ struct CredentialVaultSheet: ViewModifier {
 }
 
 extension RootShellView {
-    /// Any host can open it; one without a vault says to update Hermes.
+    /// Any Hermes host can open it; one without a vault says to update Hermes. OpenClaw has no vault.
     var canOpenCredentialVault: Bool {
-        hostRegistry?.selectedHost != nil || usesWorkspaceFixtures
+        hostRegistry?.selectedHost?.isOpenClaw != true && (hostRegistry?.selectedHost != nil || usesWorkspaceFixtures)
     }
 
     /// The selected computer's vault, or demo mode's; nil while the computer isn't connected.
     func makeCredentialVaultService() -> (any CredentialVaultService)? {
+        guard hostRegistry?.selectedHost?.isOpenClaw != true else { return nil }
         if let workspace = hostRegistry?.selectedWorkspace {
             guard workspace.isConnected else { return nil }
             return DirectHermesCredentialVaultService(workspace: workspace,

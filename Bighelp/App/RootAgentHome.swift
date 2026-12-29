@@ -424,7 +424,7 @@ extension RootShellView {
             return
         }
         switch AgentBoardConnectionStep.decide(isConnected: key.owner != nil, board: key.board,
-                                               reconnects: key.reconnects) {
+                                               reconnects: key.reconnects, openClaw: key.owner?.isOpenClaw == true) {
         case .wait:
             agentBoard.waitForConnection()
         case .connect:
@@ -444,6 +444,15 @@ extension RootShellView {
             await agentBoard.connect(client: client, scope: owner.cacheScopeID)
         case .pluginMissing:
             agentBoard.configure(client: nil)
+            BighelpWidgetBoardLoader.shared.configure(client: nil, scope: nil)
+        case .needsOpenClawPlugin:
+            guard let owner = key.owner, let workspace = workspaceConnections?.workspace else {
+                return agentBoard.waitForConnection()
+            }
+            agentBoard.configureWithoutBoards(.init(
+                client: DirectHermesAgentBoardClient(workspace: workspace, owner: owner, supportsFeedback: false,
+                                                     supportsToday: key.today, supportsTodayDetail: key.todayDetail),
+                scope: owner.cacheScopeID))
             BighelpWidgetBoardLoader.shared.configure(client: nil, scope: nil)
         case .disconnected:
             agentBoard.configure(client: nil, isDisconnected: true)

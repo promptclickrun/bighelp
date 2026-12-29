@@ -46,13 +46,19 @@ enum BighelpToolActivityCatalog {
         BighelpToolActivity(glyph: glyph, label: label, doneLabel: doneLabel)
     }
 
+    private static let runningCode = make(.glyph(.terminal), "Running code…", "Ran code")
     private static let runningCommand = make(.glyph(.terminal), "Running a command…", "Ran a command")
     private static let checkingCommand = make(.glyph(.terminal), "Checking a running command…", "Checked a running command")
     private static let scheduling = make(.glyph(.scheduled), "Scheduling a task…", "Scheduled a task")
     private static let todo = make(.glyph(.checklist), "Updating the to-do list…", "Updated the to-do list")
     private static let webSearch = make(.symbol("magnifyingglass"), "Searching the web…", "Searched the web")
+    private static let sendingMessage = make(.glyph(.plane), "Sending a message…", "Sent a message")
+    private static let usingComputer = make(.symbol("cursorarrow"), "Using the computer…", "Used the computer")
+    private static let browsing = make(.symbol("globe"), "Browsing the web…", "Browsed the web")
+    private static let waitingForHelpers = make(.glyph(.agents), "Waiting for helpers…", "Waited for helpers")
     private static let reacting = make(.symbol("face.smiling"), "Reacting…", "Reacted")
     private static let makingCard = make(.glyph(.docRich), "Making a card…", "Made a card")
+    private static let lookingUpTool = make(.glyph(.tools), "Looking up a tool…", "Looked up a tool")
 
     private static let exact: [String: BighelpToolActivity] = [
         // Files and code
@@ -65,7 +71,7 @@ enum BighelpToolActivityCatalog {
         "process_manage": checkingCommand,
         "read_terminal": make(.glyph(.terminal), "Reading the terminal…", "Read the terminal"),
         "close_terminal": make(.glyph(.terminal), "Closing the terminal…", "Closed the terminal"),
-        "execute_code": make(.glyph(.terminal), "Running code…", "Ran code"),
+        "execute_code": runningCode,
         // The web
         "web_search": webSearch,
         "web_extract": make(.symbol("globe"), "Reading a web page…", "Read a web page"),
@@ -90,9 +96,9 @@ enum BighelpToolActivityCatalog {
         "clarify": make(.glyph(.question), "Asking you a question…", "Asked you a question"),
         "delegate_task": make(.glyph(.agents), "Asking another bot…", "Asked another bot"),
         "mixture_of_agents": make(.glyph(.group), "Asking several models…", "Asked several models"),
-        "send_message": make(.glyph(.plane), "Sending a message…", "Sent a message"),
+        "send_message": sendingMessage,
         "react_to_message": reacting,
-        "computer_use": make(.symbol("cursorarrow"), "Using the computer…", "Used the computer"),
+        "computer_use": usingComputer,
         // The bighelp plugin
         "bighelp_board": make(.symbol("pin"), "Posting an update…", "Posted an update"),
         "bighelp_render_card": makingCard,
@@ -100,13 +106,34 @@ enum BighelpToolActivityCatalog {
         "bighelp_request_secure_input": make(.glyph(.lock), "Asking for secure input…", "Asked for secure input"),
         "iphone_location": make(.symbol("location"), "Checking where you are…", "Checked where you are"),
         "iphone_health": make(.symbol("heart"), "Reading Apple Health…", "Read Apple Health"),
+        // OpenClaw's Tool Search, on the way to a tool the model was not handed. The adapter gives it these
+        // names: Hermes' own search is `tool_search` too, and keeps the words of any other tool.
+        "openclaw_tool_search": lookingUpTool,
+        "openclaw_tool_describe": lookingUpTool,
+        // OpenClaw's own tools that Hermes has no equal for. The adapter gives the others Hermes' names (`OpenClawTool`).
+        "exec": runningCode,
+        "wait": make(.glyph(.terminal), "Waiting for code to finish…", "Waited for code to finish"),
+        "code_execution": runningCode,
+        "browser": browsing,
+        "computer": usingComputer,
+        "memory_search": make(.glyph(.notebook), "Searching memory…", "Searched memory"),
+        "memory_get": make(.glyph(.notebook), "Reading memory…", "Read memory"),
+        "pdf": make(.glyph(.doc), "Reading a PDF…", "Read a PDF"),
+        "music_generate": make(.glyph(.wave), "Making music…", "Made music"),
+        "skills_search": make(.glyph(.book), "Looking through skills…", "Looked through skills"),
+        "skill_workshop": make(.glyph(.book), "Working on a skill…", "Worked on a skill"),
+        "sessions_send": sendingMessage,
+        "sessions_yield": waitingForHelpers,
+        "agents_wait": waitingForHelpers,
+        "subagents": make(.glyph(.agents), "Checking on helpers…", "Checked on helpers"),
+        "progress_card": make(.glyph(.checklist), "Updating the plan…", "Updated the plan"),
     ]
 
     private static let families: [(String, @Sendable (String) -> BighelpToolActivity)] = [
         // The plugin's older one-card-per-kind renderers (`loopdy_render_weather_forecast`).
         ("bighelp_render_", { _ in makingCard }),
         ("browser_vault_", { _ in make(.glyph(.key), "Using a saved login…", "Used a saved login") }),
-        ("browser_", { _ in make(.symbol("globe"), "Browsing the web…", "Browsed the web") }),
+        ("browser_", { _ in browsing }),
         ("kanban_", { name in
             name == "kanban_list" || name == "kanban_show"
                 ? make(.glyph(.kanban), "Checking the board…", "Checked the board")

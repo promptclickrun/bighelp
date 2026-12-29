@@ -1,6 +1,39 @@
 import Foundation
 import CryptoKit
 
+extension WorkspaceOwner {
+    /// The computer is an OpenClaw Gateway (`DirectHermesSavedConnection.isOpenClaw`).
+    var isOpenClaw: Bool { authority.providerID == "openclaw" }
+}
+
+/// What the app says where an OpenClaw computer needs Bighelp's optional plugin. That plugin is set up on
+/// the computer by hand, so Hermes' words there ("Update the plugin in Settings", "a newer Hermes") name
+/// steps nobody can take on OpenClaw.
+enum OpenClawPlugin {
+    enum Feature: CaseIterable, Sendable {
+        case boards, bigFiles, photoActions, geminiLive
+    }
+
+    static let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md")
+    static let guideTitle = String(localized: "Optional OpenClaw plugin setup")
+    /// Where the setup guide is from a place that shows words only.
+    static let whereToGetIt = String(localized: "This computer's page in Settings has the setup guide.")
+
+    static func needed(for feature: Feature) -> String {
+        switch feature {
+        case .boards: String(localized: "Feed, Ideas and Goals come with the optional Bighelp plugin for OpenClaw.")
+        case .bigFiles:
+            String(localized: "Files over 8 MB need the optional Bighelp plugin for OpenClaw on this computer, with allowWorkspaceWrites on.")
+        case .photoActions: String(localized: "Photo actions need the optional Bighelp plugin for OpenClaw on this computer.")
+        case .geminiLive:
+            String(localized: "Gemini Live needs the optional Bighelp plugin for OpenClaw on this computer, with liveVoice on.")
+        }
+    }
+
+    /// The same, with where to get it.
+    static func explanation(for feature: Feature) -> String { needed(for: feature) + " " + whereToGetIt }
+}
+
 extension OpenClawWorkspace {
     struct Bootstrap {
         let agent: String
@@ -166,6 +199,12 @@ extension OpenClawWorkspace {
         return folder.appendingPathComponent(Self.digest(scope + "/" + id) + ".json")
     }
 
+    func forgetPersonalities(of id: String) {
+        personalityLibrary[id] = nil
+        personalityReads[id] = nil
+        if let file = try? libraryURL(id) { try? FileManager.default.removeItem(at: file) }
+    }
+
     private func definitions(_ id: String) throws -> Object {
         guard let file = try libraryURL(id) else { return personalityLibrary[id] ?? [:] }
         guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
@@ -227,5 +266,58 @@ extension OpenClawWorkspace {
             #endif
         } else { personalityLibrary[id] = library }
         return ["ok": .boolean(true)]
+    }
+}
+
+// MARK: Teamwork
+
+/// Settings › Teamwork is the Gateway's own agent-to-agent setting: with it on, a bot may run
+/// another bot's chat and wait for its answer (`sessions_send`). The Gateway shows and saves that
+/// part of its config only for an admin pairing, so any other pairing gets no answer to guess from.
+extension OpenClawGateway {
+    func team(_ payload: Object) async throws -> Object {
+        guard scopes.contains("operator.admin"), methods.isSuperset(of: ["config.get", "config.patch"]) else {
+            throw WorkspaceClientError.unavailable(.permissionRequired)
+        }
+        func config() async throws -> Object {
+            guard let current = try await call("config.get", [:]).object, current["valid"] == .boolean(true) else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            return current
+        }
+        if let enabled = payload["enabled"]?.boolean {
+            let current = try await config()
+            guard let hash = current["hash"]?.string, !hash.isEmpty, current["applyFailed"] != .boolean(true),
+                  current["appliedConfigHash"] == nil || current["configRevisionHash"] == current["appliedConfigHash"] else {
+                throw WorkspaceClientError.conflict
+            }
+            // Only the switch. Who may message whom (`allow`) stays as the Gateway's owner set it.
+            let result = try await call("config.patch", ["baseHash": .string(hash), "response": .string("summary"),
+                "raw": .string(#"{"tools":{"agentToAgent":{"enabled":\#(enabled)}}}"#)]).object
+            guard result?["ok"] == .boolean(true), result?["restartPending"] != .boolean(true) else {
+                throw WorkspaceClientError.outcomeUnknown
+            }
+        }
+        let policy = try await config()["config"]?.object?["tools"]?.object?["agentToAgent"]?.object
+        // On until someone turns it off. An empty `allow` is no list at all.
+        let enabled = policy?["enabled"]?.boolean ?? true
+        let allowed = (policy?["allow"]?.array?.compactMap(\.string) ?? []).map { $0.lowercased() }
+        func takesPart(_ id: String) -> Bool {
+            allowed.isEmpty || allowed.contains { pattern in
+                guard pattern.contains("*") else { return pattern == id.lowercased() }
+                let expression = NSRegularExpression.escapedPattern(for: pattern).replacingOccurrences(of: "\\*", with: ".*")
+                return id.lowercased().range(of: "^" + expression + "$", options: .regularExpression) != nil
+            }
+        }
+        let agents = try await workspace.roster(refresh: true)
+        return ["enabled": .boolean(enabled),
+                "agents": .array(agents.map { agent in
+                    let name = [agent.row["name"]?.string, agent.row["identity"]?.object?["name"]?.string]
+                        .compactMap { $0 }.first { !$0.isEmpty } ?? agent.id
+                    return .object(["id": .string(agent.profile), "name": .string(String(name.prefix(120))),
+                                    "role": .string(agent.row["description"]?.string ?? "")])
+                }),
+                "reached": .array(enabled ? agents.filter { takesPart($0.id) }.map { .string($0.profile) } : []),
+                "failed": .array([]), "peers": .array([])]
     }
 }

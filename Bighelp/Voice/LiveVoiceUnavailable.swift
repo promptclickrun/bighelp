@@ -17,6 +17,9 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
     case pluginUnreachable
     /// The plugin runs, but this Hermes or plugin doesn't offer live voice.
     case voiceNotOffered
+    /// An OpenClaw Gateway takes calls itself, and this one can't from this app: it has no Talk,
+    /// or the pairing can't send.
+    case talkNotSetUp
     /// Demo mode has no computer.
     case demo
 
@@ -24,20 +27,21 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
 
     /// Nil when live voice can start: the chat is one agent's, the computer is connected, its
     /// plugin offers live voice and the chat has a session there. `features` is nil until the
-    /// plugin's list was read on this connection; `plugin` then says why it wasn't.
+    /// plugin's list was read on this connection; `plugin` then says why it wasn't. On an OpenClaw
+    /// computer `features` also holds what the Gateway does itself, and the plugin is optional.
     static func reason(connected: Bool, features: Set<String>?, plugin: NativeWorkspaceRuntime.PluginState,
-                       isDirectChat: Bool, chatReady: Bool) -> Self? {
+                       isDirectChat: Bool, chatReady: Bool, openClaw: Bool = false) -> Self? {
         guard isDirectChat else { return .groupChat }
         guard connected else { return .connecting }
         guard let features else {
             return switch plugin {
             case .unknown: .connecting
-            case .notInstalled: .pluginNotInstalled
+            case .notInstalled: openClaw ? .talkNotSetUp : .pluginNotInstalled
             case .notLoaded: .pluginNotLoaded
             case .unreachable, .running: .pluginUnreachable
             }
         }
-        guard features.contains(feature) else { return .voiceNotOffered }
+        guard features.contains(feature) else { return openClaw ? .talkNotSetUp : .voiceNotOffered }
         return chatReady ? nil : .chatOpening
     }
 
@@ -47,7 +51,8 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
         case .chatOpening: String(localized: "This chat is still opening")
         case .pluginNotInstalled: String(localized: "The Bighelp plugin is missing")
         case .pluginNotLoaded: String(localized: "Restart Hermes to finish")
-        case .groupChat, .pluginUnreachable, .voiceNotOffered, .demo: String(localized: "Live voice isn't available")
+        case .groupChat, .pluginUnreachable, .voiceNotOffered, .talkNotSetUp, .demo:
+            String(localized: "Live voice isn't available")
         }
     }
 
@@ -67,8 +72,25 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
             String(localized: "Bighelp couldn't reach the Bighelp plugin on your computer just now. Try again in a moment.")
         case .voiceNotOffered:
             String(localized: "The Hermes on your computer doesn't offer live voice. Update Hermes and the Bighelp plugin in Settings, on your computer's page, then try again.")
+        case .talkNotSetUp:
+            String(localized: "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again.")
         case .demo:
             String(localized: "Demo mode has no computer for live voice.")
+        }
+    }
+
+    /// Why an OpenClaw Gateway can't start the call that was asked for, and the way out
+    /// (the adapter's `openclaw_…` reasons). Nil for any other reason: Hermes' have Hermes' words.
+    static func openClawMessage(_ reason: String) -> String? {
+        switch reason {
+        case "openclaw_use_api_key":
+            String(localized: "OpenClaw on your computer has no ChatGPT sign-in for GPT-Live. Sign in to ChatGPT there, or pick GPT-Live, API key in Settings › Voice.")
+        case "openclaw_use_subscription":
+            String(localized: "OpenClaw on your computer has no OpenAI API key for GPT-Live. Add one there, or pick GPT-Live, Codex subscription in Settings › Voice.")
+        case "openclaw_not_set_up":
+            String(localized: "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead.")
+        case "openclaw_needs_plugin": OpenClawPlugin.explanation(for: .geminiLive)
+        default: nil
         }
     }
 

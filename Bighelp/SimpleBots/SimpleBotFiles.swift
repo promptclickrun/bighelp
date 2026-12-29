@@ -16,6 +16,21 @@ protocol SimpleBotFilesSource: AnyObject {
     func playback(agentID: String, file: HermesManagedFile) -> DirectHermesManagedMediaPlayback?
 }
 
+/// One bot's folder as its computer serves it: Hermes through the bighelp plugin
+/// (`DirectHermesManagedFilesClient`), an OpenClaw Gateway by itself (`OpenClawBotFiles`).
+@MainActor
+protocol SimpleBotFolder: DirectHermesManagedMediaReading {
+    var streams: Bool { get }
+    func list(path: String?) async throws -> HermesManagedFileDirectory
+    func download(_ file: HermesManagedFile) async throws -> HermesManagedFileContents
+}
+
+extension DirectHermesManagedFilesClient: SimpleBotFolder {
+    var streams: Bool { supportsBinaryTransfers }
+}
+
+extension OpenClawBotFiles: SimpleBotFolder {}
+
 /// A bot's files on its computer: its own working folder, which the bighelp plugin finds the way
 /// Hermes does for that agent (`native-workspace-files-agents-v1`; an older plugin shows only the
 /// agent it runs as, and the tab says to update it). Each call uses the connection of the
@@ -26,18 +41,22 @@ final class SimpleBotHostFiles: SimpleBotFilesSource {
     struct Connection {
         let owner: WorkspaceOwner
         let http: any DirectHermesAuthenticatedHTTP
+        /// Set on an OpenClaw computer, whose Gateway serves its bots' folders without the plugin.
+        var gateway: OpenClawGateway?
     }
 
     private let connection: @MainActor () -> Connection?
     /// One client per bot, each holding its own folder.
-    private var clients: [String: DirectHermesManagedFilesClient] = [:]
+    private var clients: [String: any SimpleBotFolder] = [:]
 
     init(connection: @escaping @MainActor () -> Connection?) {
         self.connection = connection
     }
 
     var downloadLimit: Int {
-        connection()?.http is any DirectHermesManagedFileBinaryHTTP ? DirectHermesManagedFilesClient.maximumNativeTransferBytes
+        let current = connection()
+        if current?.gateway != nil { return OpenClawBotFiles.maximumBytes }
+        return current?.http is any DirectHermesManagedFileBinaryHTTP ? DirectHermesManagedFilesClient.maximumNativeTransferBytes
             : DirectHermesManagedFilesClient.maximumJSONDownloadBytes
     }
 
@@ -51,7 +70,7 @@ final class SimpleBotHostFiles: SimpleBotFilesSource {
 
     func canStream(agentID: String, file: HermesManagedFile) -> Bool {
         guard let client = client(for: agentID) else { return false }
-        return client.supportsBinaryTransfers && DirectHermesManagedMediaPlayback.supports(file)
+        return client.streams && DirectHermesManagedMediaPlayback.supports(file)
     }
 
     func playback(agentID: String, file: HermesManagedFile) -> DirectHermesManagedMediaPlayback? {
@@ -60,21 +79,36 @@ final class SimpleBotHostFiles: SimpleBotFilesSource {
     }
 
     /// Every reconnect is a new owner, which the old clients refuse, so they all start again.
-    private func client(for agentID: String) -> DirectHermesManagedFilesClient? {
+    private func client(for agentID: String) -> (any SimpleBotFolder)? {
         guard let current = connection() else { return nil }
         if let client = clients[agentID], client.ownsScope { return client }
         if clients.values.contains(where: { !$0.ownsScope }) { clients.removeAll() }
         let connection = connection
-        let made = DirectHermesManagedFilesClient(
-            http: current.http, binaryHTTP: current.http as? any DirectHermesManagedFileBinaryHTTP,
-            owner: current.owner, agentID: agentID, currentOwner: { connection()?.owner })
+        let made: any SimpleBotFolder
+        if let gateway = current.gateway {
+            made = OpenClawBotFiles(gateway: gateway, agentID: agentID, owner: current.owner,
+                                    currentOwner: { connection()?.owner })
+        } else {
+            made = DirectHermesManagedFilesClient(
+                http: current.http, binaryHTTP: current.http as? any DirectHermesManagedFileBinaryHTTP,
+                owner: current.owner, agentID: agentID, currentOwner: { connection()?.owner })
+        }
         clients[agentID] = made
         return made
     }
 
-    private func requireClient(for agentID: String) throws -> DirectHermesManagedFilesClient {
+    private func requireClient(for agentID: String) throws -> any SimpleBotFolder {
         guard let client = client(for: agentID) else { throw WorkspaceClientError.transportUnavailable }
         return client
+    }
+}
+
+extension SimpleBotHostFiles.Connection {
+    /// Nil between sockets on an OpenClaw computer: there is no Gateway to ask then, and Hermes' way
+    /// is never its fallback.
+    @MainActor init?(owner: WorkspaceOwner, client: DirectHermesClient) {
+        guard client.openClaw != nil || !client.savedConnection.isOpenClaw else { return nil }
+        self.init(owner: owner, http: client, gateway: client.openClaw)
     }
 }
 
@@ -248,7 +282,8 @@ final class SimpleBotFilesModel {
         } catch is CancellationError {
         } catch {
             guard request == generation, !Task.isCancelled else { return }
-            notice = String(localized: "\(file.name) didn't open. Try again.")
+            notice = (error as? OpenClawBotFiles.NeedsChat)?.errorDescription
+                ?? String(localized: "\(file.name) didn't open. Try again.")
         }
     }
 

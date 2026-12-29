@@ -150,7 +150,7 @@ extension RootShellView {
                 guard let connections, let owner = connections.owner, let workspace = connections.workspace else {
                     return nil
                 }
-                let routed = workspace.nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
+                let routed = workspace.readsBotChatActivity
                 return .init(scope: owner.cacheScopeID, signIn: owner.signIn, agentIDs: ids,
                              reader: routed ? DirectHermesBotChatActivityClient(
                                  currentWorkspace: { [weak connections] in connections?.workspace }) : nil,
@@ -344,7 +344,11 @@ extension RootShellView {
                 return AgentDuplicateModel(source: profile, owner: owner, client: client,
                                            isCurrent: { currentWorkspaceOwner == owner })
             } : nil,
-            onManageBots: { id in _ = openLifecycleDestination(.profileLifecycle, reattaching: false, profileID: id) },
+            // Manage bots is Hermes' profile page (sticky default, archives, the setup command).
+            // OpenClaw bots can be renamed in the editor. Deletion could trash the person's files.
+            onManageBots: workspaceConnections?.hosts.selectedHost?.isOpenClaw != true ? { id in
+                _ = openLifecycleDestination(.profileLifecycle, reattaching: false, profileID: id)
+            } : nil,
             deletion: agentDeletionAction
         )
     }
@@ -383,7 +387,7 @@ extension RootShellView {
         return SimpleBotHostFiles { [weak connections] in
             guard let connections, let owner = connections.owner,
                   let http = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
-            return .init(owner: owner, http: http)
+            return .init(owner: owner, client: http)
         }
     }
 
@@ -421,17 +425,6 @@ extension RootShellView {
         }
         #endif
         guard let connections else { return nil }
-        if connections.hosts.selectedHost?.isOpenClaw == true {
-            return SimpleBotVoiceSettings(settings: settings, computer: computer,
-                connection: { [weak connections] in connections?.owner?.cacheScopeID }, makeStore: { nil },
-                gateway: { [weak connections] in
-                    guard let connections, let owner = connections.owner, owner.cacheScopeID == computer,
-                          let direct = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
-                    return direct.gatewayAdministration(profile: agentID, current: { [weak connections] in
-                        connections?.owner == owner
-                    })
-                }, gatewayHost: workspaceHostName)
-        }
         return SimpleBotVoiceSettings(settings: settings, computer: computer,
             connection: { [weak connections] in
                 // The capabilities count too: a store can only be made once they say the computer speaks.
@@ -444,13 +437,15 @@ extension RootShellView {
                       connections.capabilities.supports(.voiceOutput, owner: owner, profileID: agentID),
                       let workspace = connections.workspace else { return nil }
                 let current: @MainActor () -> WorkspaceOwner? = { [weak connections] in connections?.owner }
-                let host = DirectHermesVoiceSettingsClient(workspace: workspace, owner: owner, currentOwner: current)
+                // An OpenClaw Gateway lists its own speech providers; Hermes' are in the bot's config.
+                let host = workspace.voiceSettings(hermes: DirectHermesVoiceSettingsClient(
+                    workspace: workspace, owner: owner, currentOwner: current))
                 // This iPhone's or iPad's own voices, as in Settings › Voice.
                 let client: any VoiceSettingsClient = OnDeviceSpeechEngine.isSupported
                     ? OnDeviceVoiceSettingsClient(host: host, computer: owner.cacheScopeID) : host
                 return VoiceSettingsStore(agentID: agentID, client: client,
                                           options: DirectHermesVoiceOptionsClient.connected(connections),
                                           isCurrent: { current() == owner })
-            })
+            }, usesOpenClawTalk: connections.hosts.selectedHost?.isOpenClaw == true)
     }
 }

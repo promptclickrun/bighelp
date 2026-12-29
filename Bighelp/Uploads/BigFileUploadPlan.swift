@@ -128,6 +128,8 @@ enum BigFileUploadFailure: Equatable, Sendable {
     case busy
     case damaged
     case pluginRequired
+    /// The same on an OpenClaw computer, where the plugin is optional and set up by hand.
+    case needsOpenClawPlugin
     case tooLarge
     case expired
     case connection
@@ -167,6 +169,7 @@ enum BigFileUploadFailure: Equatable, Sendable {
         case .busy: "Not sent. The computer is taking other files right now."
         case .damaged: "Not sent. The file arrived damaged."
         case .pluginRequired: BigFileUploads.updatePluginMessage
+        case .needsOpenClawPlugin: OpenClawPlugin.explanation(for: .bigFiles)
         case .tooLarge: BigFileUploads.tooLargeMessage
         case .expired: "Not sent. The computer let go of this file."
         case .connection: "Not sent. The connection to the computer dropped."
@@ -177,6 +180,9 @@ enum BigFileUploadFailure: Equatable, Sendable {
         case .other: "Not sent. The computer didn't take this file."
         }
     }
+
+    /// The failure as the chat's computer has it.
+    func on(openClaw: Bool) -> Self { openClaw && self == .pluginRequired ? .needsOpenClawPlugin : self }
 
     /// Worth trying again by itself, before telling the person.
     var retriesQuietly: Bool { self == .connection || self == .busy || self == .damaged || self == .expired }

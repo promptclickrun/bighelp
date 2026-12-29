@@ -466,7 +466,8 @@ final class NativeWorkspaceRuntime {
             LiveVoiceUnavailable.reason(
                 connected: ground.workspace != nil, features: ground.workspace?.voiceFeatures,
                 plugin: ground.owner.map { pluginStates.state(for: $0) } ?? .unknown,
-                isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil
+                isDirectChat: session.kind == .direct, chatReady: ground.coordinate?.storedSessionID != nil,
+                openClaw: ground.workspace?.usesOpenClaw == true
             )
         }
         features.configureLiveVoiceFactory(check: { voiceCheck($0, voiceGround($0)) }) { [weak connections] session, agent, chat in
@@ -481,7 +482,8 @@ final class NativeWorkspaceRuntime {
             let context = LiveVoiceCallContext.offerContext(
                 features: workspace.nativeContext?.features ?? [], agentName: agent?.name,
                 personName: { [weak userIdentity] in userIdentity?.identity.name }, place: .shared)
-            let spoken = Self.spokenTurns(for: voiceOwner, features: workspace.nativeContext?.features ?? [],
+            // `voiceFeatures`: an OpenClaw Gateway saves a call's lines itself and has no plugin to list that.
+            let spoken = Self.spokenTurns(for: voiceOwner, features: workspace.voiceFeatures ?? [],
                                           connections: connections, authority: authority, chat: chat)
             let voice = NativeLiveVoiceSession(owner: voiceOwner, operation: { operation, payload in
                 try await workspace.perform(operation, payload: payload, owner: owner)
@@ -1143,7 +1145,7 @@ extension NativeWorkspaceRuntime {
         journal.send = { [weak connections] voiceID, lines in
             guard let connections, let current = connections.owner, current.authority == authority,
                   let workspace = connections.workspace,
-                  workspace.nativeContext?.features.contains(LiveVoiceSpokenTurns.feature) == true else { return .wait }
+                  workspace.voiceFeatures?.contains(LiveVoiceSpokenTurns.feature) == true else { return .wait }
             do {
                 _ = try await workspace.perform(.nativeVoiceTranscript, payload: [
                     "agentId": .string(owner.agentID), "sessionId": .string(owner.sessionID),

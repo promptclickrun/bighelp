@@ -598,6 +598,16 @@ struct SessionStartRuntime: Equatable, Sendable {
     var model: String?
     var reasoningEffort: String?
     var fast: Bool?
+    /// OpenClaw only: the chat gets a new worktree of the project in the folder it was asked to start in.
+    var worktree: SessionStartWorktree?
+}
+
+/// A worktree an OpenClaw computer makes together with its chat, on the branch `openclaw/<name>`. Hermes
+/// is asked for the worktree first, then for a chat in its folder.
+struct SessionStartWorktree: Equatable, Sendable {
+    let name: String
+    /// The branch it starts from; nil is the repository's default.
+    var base: String?
 }
 
 /// A chat someone archived on the computer, for Archived Chats. Restoring it brings it back to the lists.
@@ -609,8 +619,19 @@ struct SessionArchivedChat: Identifiable, Equatable, Sendable {
     let source: String?
     let preview: String?
     let lastActive: Date?
+    /// The branch of the worktree that is archived with the chat. OpenClaw only: Hermes keeps worktrees.
+    var worktreeBranch: String? = nil
+    var isOpenClaw = false
 
     var id: String { profileID + "/" + storedID }
+
+    var deleteWarning: String? {
+        guard isOpenClaw else { return nil }
+        if let branch = worktreeBranch {
+            return String(localized: "This deletes the chat, its worktree and the branch \(branch), including any work that was never pushed. OpenClaw may keep a compressed copy of the chat history. Bighelp can’t restore it.")
+        }
+        return String(localized: "This deletes the chat. OpenClaw may keep a compressed copy of its history. Bighelp can’t restore it.")
+    }
 }
 
 @MainActor

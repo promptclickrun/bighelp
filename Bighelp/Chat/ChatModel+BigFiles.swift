@@ -30,7 +30,8 @@ extension ChatModel {
         let files = orderedAttachments.compactMap(\.bigFile)
         guard !files.isEmpty else { return }
         guard !isBotMode, let native = nativeConversationClient, native.bigFileHost != nil else {
-            failureMessage = BigFileUploads.updatePluginMessage
+            failureMessage = BigFileUploadFailure.pluginRequired
+                .on(openClaw: nativeConversationClient?.usesOpenClaw == true).message
             retryRequest = nil
             return
         }
@@ -126,7 +127,8 @@ extension ChatModel {
             }
             // Its message never went to Hermes: it waits for Try again.
             shareMessageWaits(row: human.id)
-            let reason = (error as? BigFileUploadError)?.failure.message ?? BigFileUploadFailure(error).message
+            let reason = ((error as? BigFileUploadError)?.failure ?? BigFileUploadFailure(error))
+                .on(openClaw: native.usesOpenClaw).message
             failBigFiles(files, rowID: human.id, message: message, ordinaryAttachments: ordinaryAttachments,
                          orderedAttachments: orderedAttachments, reason: reason)
         }

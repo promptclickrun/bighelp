@@ -290,7 +290,7 @@ final class ChatFolderBrowserModel {
         switch error {
         case WorkspaceClientError.rejected(code: "ENOENT", _): "There's no folder at that path."
         case WorkspaceClientError.rejected(code: "ENOTDIR", _): "That path is a file, not a folder."
-        case WorkspaceClientError.rejected(code: "EACCES", _): "Hermes isn't allowed to open that folder."
+        case WorkspaceClientError.rejected(code: "EACCES", _): "The computer isn't allowed to open that folder."
         case WorkspaceClientError.ownerChanged: "The connection changed. Close Files and open it again."
         default: "That folder couldn't open. Check the path and your connection, then try again."
         }

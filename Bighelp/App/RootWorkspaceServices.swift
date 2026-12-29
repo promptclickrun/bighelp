@@ -232,9 +232,11 @@ extension RootShellView {
     var voiceSettingsClient: (any VoiceSettingsClient)? {
         if let owner = currentWorkspaceOwner, owner.authority.kind == .direct,
            let workspace = workspaceConnections?.workspace {
-            return Self.withOnDeviceVoices(
-                DirectHermesVoiceSettingsClient(workspace: workspace, owner: owner, currentOwner: { currentWorkspaceOwner }),
-                computer: owner.authority.cacheScopeID)
+            let hermes = DirectHermesVoiceSettingsClient(workspace: workspace, owner: owner,
+                                                         currentOwner: { currentWorkspaceOwner })
+            // An OpenClaw Gateway lists its own speech providers; Hermes' are in the bot's config.
+            return Self.withOnDeviceVoices(workspace.voiceSettings(hermes: hermes),
+                                           computer: owner.authority.cacheScopeID)
         }
         #if DEBUG
         if usesDemoFixtures, ProcessInfo.processInfo.arguments.contains("-voice-settings-fixture") {

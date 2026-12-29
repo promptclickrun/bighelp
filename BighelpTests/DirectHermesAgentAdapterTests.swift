@@ -343,6 +343,25 @@ struct DirectHermesAgentAdapterTests {
         await #expect(throws: PetdexError.unsupported) { _ = try await client.petThumbnail(pets[0]) }
     }
 
+    /// An OpenClaw computer may still have the files, identity and sign-ins of
+    /// a bot that has left its roster. A reused display name must not select it.
+    @Test func aNewOpenClawBotGetsAFreshIDEvenOnAnotherDevice() async throws {
+        var ids = Set<String>()
+        for _ in 0..<2 {
+            let workspace = try AgentNativeWorkspace(openClaw: true)
+            let profile = try await directory(workspace).create(AgentDraft(
+                name: "Garden Guide", role: "Garden planning", summary: "Practical ideas",
+                instructions: "Grow herbs.", isDefault: false
+            ))
+            #expect(profile.name == "Garden Guide")
+            #expect(profile.id.hasPrefix("garden-guide-"))
+            #expect(profile.id.utf8.count <= 64)
+            #expect(ids.insert(profile.id).inserted)
+            let create = try #require(workspace.calls.first { $0.operation == .profilesCreate })
+            #expect(create.payload["name"] == .string(profile.id))
+        }
+    }
+
     @Test func freshCreateDoesNotMirrorCredentialsOrInstallAnAlias() async throws {
         let workspace = try AgentNativeWorkspace()
         let client = directory(workspace)
@@ -989,8 +1008,11 @@ private final class AgentNativeWorkspace: WorkspaceOperationPerforming {
         ))
     }
 
-    init() throws {
-        initialOwner = WorkspaceOwner(authority: try .fixture(id: "native-agent-adapters"),
+    init(openClaw: Bool = false) throws {
+        let authority: WorkspaceAuthority = openClaw
+            ? try .direct(endpointIdentity: "https://gateway.example", providerID: "openclaw", userID: "device")
+            : try .fixture(id: "native-agent-adapters")
+        initialOwner = WorkspaceOwner(authority: authority,
                                       authenticationGeneration: UUID(), connectionGeneration: UUID())
         owner = initialOwner
         rows = ["studio": [

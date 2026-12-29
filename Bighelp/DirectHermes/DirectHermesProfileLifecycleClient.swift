@@ -125,13 +125,13 @@ enum HermesProfileLifecycleError: Error, Equatable, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .ownerChanged: "The selected Hermes computer changed. Reopen Profile Lifecycle."
+        case .ownerChanged: "The selected computer changed. Reopen this page."
         case .invalidRequest: "This profile lifecycle request is invalid."
-        case .invalidResponse: "Hermes returned an unsupported profile lifecycle response."
+        case .invalidResponse: "The computer returned an unsupported response about its bots."
         case .currentProfileProtected: "The profile serving this connection cannot be renamed or deleted here. Switch to another serving profile first."
         case .activeDefaultProtected: "Choose another sticky default before deleting this profile."
         case .reviewChanged: "The reviewed profile changed. Refresh the review before continuing."
-        case .outcomeUnknown: "Hermes did not confirm the profile operation. Refresh before trying it again."
+        case .outcomeUnknown: "The computer did not confirm the change. Refresh before trying it again."
         case .rejected(let reason): reason
         }
     }
@@ -296,6 +296,9 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         reviewed: HermesProfileDeleteReview,
         retireProfileOwnership: @MainActor (HermesProfileLifecycleChange) async throws -> Void
     ) async throws -> HermesProfileLifecycleResult {
+        try requireOwner()
+        // Reject stale actions before retiring the bot's chats or its local state.
+        guard !owner.isOpenClaw else { throw HermesProfileLifecycleError.rejected(OpenClawWorkspace.deletionUnavailable) }
         let current = try await catalog(selectedProfileID: reviewed.profile.id)
         let target = try Self.exactProfile(reviewed.profile.id, in: current)
         guard try Self.reviewToken(target, active: current.active) == reviewed.reviewToken else {
@@ -516,7 +519,11 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
 
     private func mutateHTTP(_ request: DirectHermesHTTPRequest) async throws -> BighelpJSONValue {
         do { return try await requestHTTP(request) }
-        catch {
+        catch DirectHermesError.rpcRejected(code: 4030, let refusal) where refusal.openClaw && refusal.text != nil {
+            // OpenClaw's adapter says why nothing was done. Hermes' refusals never carry the mark.
+            try requireOwner()
+            throw HermesProfileLifecycleError.rejected(refusal.text ?? "")
+        } catch {
             try requireOwner()
             throw HermesProfileLifecycleError.outcomeUnknown
         }

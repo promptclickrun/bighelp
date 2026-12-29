@@ -31,6 +31,10 @@ struct TodaySpacesComputerStatus: Identifiable, Equatable, Sendable {
     let phase: SpacesPhase
     let isConnected: Bool
     let lastLoaded: Date?
+    let isOpenClaw: Bool
+
+    /// Its plugin can be updated to one with spaces.
+    var needsPluginUpdate: Bool { phase == .needsPluginUpdate && !isOpenClaw }
 }
 
 /// Today's spaces from every computer, in one order: by position, then computer, then title.
@@ -52,6 +56,7 @@ final class TodaySpacesModel {
         let name: String
         let bots: [SpacesBot]
         let isConnected: Bool
+        let isOpenClaw: Bool
     }
 
     @ObservationIgnored private let source: @MainActor () -> [SpacesComputer]
@@ -115,7 +120,7 @@ final class TodaySpacesModel {
             guard let store = stores[computer.scope] else { return nil }
             return TodaySpacesComputerStatus(scope: computer.scope, hostKey: computer.hostKey, name: computer.name,
                                              phase: store.phase, isConnected: computer.isConnected,
-                                             lastLoaded: store.lastLoaded)
+                                             lastLoaded: store.lastLoaded, isOpenClaw: computer.isOpenClaw)
         }
     }
 
@@ -173,7 +178,8 @@ final class TodaySpacesModel {
             stores[scope] = nil
         }
         let info = list.map {
-            ComputerInfo(hostKey: $0.hostKey, scope: $0.scope, name: $0.name, bots: $0.bots, isConnected: $0.api != nil)
+            ComputerInfo(hostKey: $0.hostKey, scope: $0.scope, name: $0.name, bots: $0.bots, isConnected: $0.api != nil,
+                         isOpenClaw: $0.isOpenClaw)
         }
         if info != computers { computers = info }
         return list

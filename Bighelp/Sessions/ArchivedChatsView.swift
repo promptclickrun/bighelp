@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Chats someone archived on this computer, every agent's, newest first, each with the app or channel it
 /// came from (iMessage, Telegram…). Restore brings one back to the lists; opening one restores it first.
-/// Delete removes one for good, from the row's ••• or its long-press menu: the lists have no Delete of their own.
+/// Delete removes one from the list via the row's ••• or its long-press menu: the lists have no Delete of their own.
 @MainActor
 struct ArchivedChatsView: View {
     let catalog: SessionCatalogStore
@@ -34,6 +34,14 @@ struct ArchivedChatsView: View {
                         .listRowBackground(Color.clear)
                 }
                 ForEach(chats) { chat in row(chat) }
+                // OpenClaw archives a chat's worktree with it and keeps the copy for a month.
+                if chats.contains(where: { $0.worktreeBranch != nil }) {
+                    Text("A chat's worktree is archived with it. OpenClaw keeps it for 30 days: restore the chat before then to keep work that was never pushed.")
+                        .font(.bighelp(.footnote))
+                        .foregroundStyle(theme.secondaryText)
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("archived-chats.worktrees")
+                }
             } else if errorMessage == nil {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -50,8 +58,12 @@ struct ArchivedChatsView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { Task { await delete(chat) } }
                 .accessibilityIdentifier("archived-chats.delete-confirm")
-        } message: { _ in
-            Text("It and its history are removed from this computer. This can't be undone.")
+        } message: { chat in
+            if let warning = chat.deleteWarning {
+                Text(warning)
+            } else {
+                Text("It and its history are removed from this computer. This can't be undone.")
+            }
         }
         .accessibilityIdentifier("archived-chats")
     }

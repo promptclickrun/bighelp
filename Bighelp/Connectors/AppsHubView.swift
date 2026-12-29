@@ -10,6 +10,8 @@ import SwiftUI
 struct AppsHubView<DeviceAccess: View>: View {
     let native: ConnectorAppsModel?
     let composio: ComposioAppsModel?
+    /// Off on an OpenClaw computer, whose bots can use neither kind of app.
+    var offersApps = true
     /// Opens the vault over this page; nil hides it (no computer chosen).
     var onOpenVault: (() -> Void)?
     /// The last Open found the computer away.
@@ -20,11 +22,13 @@ struct AppsHubView<DeviceAccess: View>: View {
     /// Made once, when the page first shows: its plugin model lives as long as the page.
     @State private var context: MarketplaceContext?
 
-    init(native: ConnectorAppsModel?, composio: ComposioAppsModel?, onOpenVault: (() -> Void)? = nil,
+    init(native: ConnectorAppsModel?, composio: ComposioAppsModel?, offersApps: Bool = true,
+         onOpenVault: (() -> Void)? = nil,
          vaultNeedsComputer: Bool = false, marketplace: (@MainActor () -> MarketplaceContext)? = nil,
          @ViewBuilder deviceAccess: () -> DeviceAccess) {
         self.native = native
         self.composio = composio
+        self.offersApps = offersApps
         self.onOpenVault = onOpenVault
         self.vaultNeedsComputer = vaultNeedsComputer
         self.marketplace = marketplace
@@ -40,7 +44,7 @@ struct AppsHubView<DeviceAccess: View>: View {
             }
             .listRowBackground(theme.surface)
 
-            ConnectedAppsSection(native: native, composio: composio)
+            if offersApps { ConnectedAppsSection(native: native, composio: composio) }
 
             if let context {
                 MarketplaceSections(context: context, part: .skillsAndPlugins)

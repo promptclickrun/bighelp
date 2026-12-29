@@ -103,8 +103,8 @@ final class SessionMaintenanceStore {
             )
             guard ownsScope else { return }
             successMessage = result.hidden
-                ? "Hermes hid this session without archiving or deleting it."
-                : "Hermes returned this session to the default list without changing its archive state."
+                ? "This chat is hidden. It was not archived or deleted."
+                : "This chat is back in the list. Its archive state did not change."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
@@ -247,12 +247,12 @@ final class SessionMaintenanceStore {
             guard ownsScope else { return }
             bulkReview = nil
             selectedSessionIDs.subtract(result.verifiedAbsentIDs)
-            successMessage = "Hermes deleted and verified \(result.deleted) selected session(s)."
+            successMessage = "Deleted \(result.deleted) selected chat(s), and checked that each is gone."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
             guard ownsScope else { return }
-            errorMessage = Self.message(error)
+            await say(error)
         }
     }
 
@@ -278,12 +278,12 @@ final class SessionMaintenanceStore {
             let result = try await client.deleteEmpty(reviewed: review)
             guard ownsScope else { return }
             emptyReview = nil
-            successMessage = "Hermes deleted \(result.deleted) empty ended session(s) and confirmed none remain."
+            successMessage = "Deleted \(result.deleted) empty chat(s), and checked that none remain."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
             guard ownsScope else { return }
-            errorMessage = Self.message(error)
+            await say(error)
         }
     }
 
@@ -310,12 +310,12 @@ final class SessionMaintenanceStore {
             guard ownsScope else { return }
             pruneReview = nil
             selectedSessionIDs.subtract(result.verifiedAbsentIDs)
-            successMessage = "Hermes pruned and verified \(result.deleted) reviewed session(s)."
+            successMessage = "Deleted \(result.deleted) reviewed chat(s), and checked that each is gone."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
             guard ownsScope else { return }
-            errorMessage = Self.message(error)
+            await say(error)
         }
     }
 
@@ -418,6 +418,17 @@ final class SessionMaintenanceStore {
         }
     }
 
+    /// Why a delete stopped. OpenClaw deletes chats one by one, so some of the reviewed ones can be gone:
+    /// the review goes too, and the list shows what is left. Hermes deletes all of them or none.
+    private func say(_ error: any Error) async {
+        if HermesRefusalMessage.refusal(in: error)?.openClaw == true {
+            clearReviews()
+            await reloadAfterMutation()
+            guard ownsScope else { return }
+        }
+        errorMessage = Self.message(error)
+    }
+
     private func begin(_ title: String) -> Bool {
         guard ownsScope, !isBusy else { return false }
         operationTitle = title
@@ -439,7 +450,11 @@ final class SessionMaintenanceStore {
     }
 
     private static func message(_ error: any Error) -> String {
-        (error as? LocalizedError)?.errorDescription
-            ?? "Hermes could not confirm this session operation. Refresh before trying it again."
+        // The adapter's own words for an OpenClaw computer read as they are, with no code after them.
+        if let refusal = HermesRefusalMessage.refusal(in: error), refusal.openClaw, let words = refusal.text {
+            return words.hasSuffix(".") ? words : words + "."
+        }
+        return (error as? LocalizedError)?.errorDescription
+            ?? "The computer could not confirm this. Refresh before trying it again."
     }
 }

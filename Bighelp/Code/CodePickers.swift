@@ -204,10 +204,7 @@ struct CodeBranchPicker: View {
         .accessibilityIdentifier("code.branches")
     }
 
-    private var suggested: String {
-        let taken = Set(store.git?.branches.map(\.name) ?? [])
-        return CodeBranchName.suggested(for: message.isEmpty ? "change" : message, taken: taken)
-    }
+    private var suggested: String { store.suggestedBranch(for: message) }
 
     /// Worktrees start from base branches; Local checks out a local branch.
     private var localBranches: [StockGitBranch] {
@@ -222,8 +219,8 @@ struct CodeBranchPicker: View {
     private func branchRow(_ branch: StockGitBranch) -> some View {
         let selected = branch.name == store.branchTitle
         // A branch checked out in another worktree can't be checked out here too.
-        let busyElsewhere = store.placement == .local && branch.worktreePath != nil
-            && branch.worktreePath != store.project?.folder
+        let busyElsewhere = (store.placement == .local && branch.worktreePath != nil
+            && branch.worktreePath != store.project?.folder) || store.isOutOfReach(branch)
         return Button {
             store.branch = branch.name
             dismiss()

@@ -23,6 +23,8 @@ final class OpenClawWorkspace {
     private var prefs: [String: Object] = [:]
     private var savingDisplay = Set<String>()
     private var ephemeralAvatars: [String: JSON] = [:]
+    /// The project notes this device has for a bot (`OpenClawProjectState`).
+    var forgetProjects: ((String) -> Void)?
 
     init(scope: String? = nil, call: @escaping Call) {
         self.scope = scope
@@ -82,6 +84,9 @@ final class OpenClawWorkspace {
         directory = result
         return result
     }
+
+    /// The app's name for a bot the roster has listed; nil for one it hasn't.
+    func listedProfile(_ agentID: String) -> String? { directory.first { $0.id == agentID }?.profile }
 
     func agent(_ profile: String) async throws -> Agent {
         let agents = try await roster()
@@ -365,6 +370,7 @@ final class OpenClawWorkspace {
         guard try await roster(refresh: true).contains(where: { $0.id == name }) else {
             throw WorkspaceClientError.outcomeUnknown
         }
+        try await forgetChoices(of: name)
         if !source.isEmpty {
             guard let directory = created.object?["workspace"]?.string else { throw WorkspaceClientError.outcomeUnknown }
             do { try await applyClone(source, destination: name, directory: directory) }
@@ -378,6 +384,29 @@ final class OpenClawWorkspace {
             "auth": .boolean(auth), "skills": .boolean(skills), "history": .boolean(history), "policy": .boolean(policy),
             "env": .boolean(false), "voice": .boolean(false), "model_inherited": .boolean(policy)
         ])])
+    }
+
+    // agents.delete can trash the entire workspace. Even deleteFiles: false can
+    // resume an earlier deletion under its original policy. The Gateway cannot
+    // reserve an exclusively owned, disposable replacement workspace for us.
+    static let deletionUnavailable = "Bighelp can’t safely delete this OpenClaw bot without risking files in its folder."
+
+    /// A new bot has nothing that was saved for an earlier one of its name, on this device or, with the plugin,
+    /// on the Gateway. The plugin reads and saves only for a bot that is there, so this waits for the new one.
+    private func forgetChoices(of id: String) async throws {
+        forgetDeviceChoices(of: id)
+        for item in ["voice", "personalities", "projects", "avatar"] {
+            guard let saved = try await sharedRead(id, item), saved.revision > 0 else { continue }
+            try await sharedSave(saved, item == "avatar" ? ["found": .boolean(false)] : [:])
+        }
+    }
+
+    private func forgetDeviceChoices(of id: String) {
+        ephemeralAvatars[id] = nil
+        if let file = avatarFile(id) { try? FileManager.default.removeItem(at: file) }
+        forgetSpeech(of: id)
+        forgetPersonalities(of: id)
+        forgetProjects?(id)
     }
 
     private func soul(_ id: String) async throws -> Object {
@@ -424,6 +453,10 @@ final class OpenClawWorkspace {
         if request.method == .get && request.path == "/api/profiles/active" {
             _ = try await agentID("default")
             return .object(["current": .string("default"), "active": .string("default")])
+        }
+        if request.method == .delete, path.count == 3 {
+            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
+                Self.deletionUnavailable, openClaw: true))
         }
         guard path.count == 4, path[3] == "soul",
               let profile = path[2].removingPercentEncoding else { return nil }

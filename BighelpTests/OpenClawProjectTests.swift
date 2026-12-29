@@ -16,6 +16,10 @@ struct OpenClawProjectTests {
             "mimeType": .string("image/png"), "sizeBytes": .integer(1), "sessionKey": .string("agent:main:bighelp:one"),
             "download": .object(["mode": .string("bytes")])]
         var otherProjects: [JSON] = []
+        /// This device, whatever connection it is on.
+        let suite = UUID().uuidString
+        lazy var defaults = UserDefaults(suiteName: suite) ?? .standard
+        deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
         var project: Object?
         var writes: [String] = []
         var staleRead = false
@@ -121,6 +125,7 @@ struct OpenClawProjectTests {
             _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
                 "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4), "auth": .object(auth),
                                     "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+            gateway.projectState.defaults = defaults
             return gateway
         }
     }
@@ -132,7 +137,9 @@ struct OpenClawProjectTests {
 
     private var rename: Object { ["id": .string("fixture"), "name": .string("Renamed")] }
 
-    @Test func verifiesRegistrationRenameAndConnectionScopedSelection() async throws {
+    /// Hermes keeps a bot's Active Project on the computer. The Gateway has no place for it, so it is kept with
+    /// the app's other project notes, and coming back to the app on a new connection finds it.
+    @Test func verifiesRegistrationRenameAndASelectionThatOutlivesTheConnection() async throws {
         let fixture = Fixture()
         let gateway = try fixture.gateway()
         _ = try await gateway.projectRPC("projects.create", create())
@@ -140,13 +147,20 @@ struct OpenClawProjectTests {
         #expect(list.object?["active_id"] == .string("fixture"))
         let updated = try await gateway.projectRPC("projects.update", rename)
         #expect(updated.object?["project"]?.object?["name"] == .string("Renamed"))
+        let later = try fixture.gateway()
+        #expect(try await later.projectRPC("projects.list", [:]).object?["active_id"] == .string("fixture"))
         let other = try fixture.gateway()
-        let anotherList = try await other.projectRPC("projects.list", [:])
-        #expect(anotherList.object?["active_id"] == .null)
+        other.projectState.scope = "another computer"
+        #expect(try await other.projectRPC("projects.list", [:]).object?["active_id"] == .null)
         let selection = try await other.projectRPC("projects.set_active", ["id": .string("fixture")])
         #expect(selection.object?["active_id"] == .string("fixture"))
         let tree = try await gateway.projectRPC("projects.tree", [:])
         #expect(tree.object?["projects"]?.array?.first?.object?["totalTokens"] == .integer(42))
+        // A bot made later under the name of a deleted one starts with no project.
+        later.projectState.forget("main")
+        #expect(try await later.projectRPC("projects.list", [:]).object?["active_id"] == .null)
+        #expect(try await other.projectRPC("projects.list", [:]).object?["active_id"] == .string("fixture"))
+        _ = try await gateway.projectRPC("projects.set_active", ["id": .string("fixture")])
         fixture.project = nil
         let empty = try await gateway.projectRPC("projects.list", [:])
         #expect(empty.object?["active_id"] == .null)
@@ -222,6 +236,19 @@ struct OpenClawProjectTests {
             _ = try await gateway.projectRPC("session.workspace.move", request)
         }
         #expect(fixture.writes == ["projects.register", "projects.moveSession"])
+    }
+
+    /// A project taken off the computer leaves its chats and their worktrees. The app asks for each chat's
+    /// project as it lists them, and one answer that failed emptied the whole list.
+    @Test func aChatWhoseProjectWasRemovedBelongsToNone() async throws {
+        let fixture = Fixture()
+        fixture.session["workspaceDir"] = .string("/srv/worktrees/pear-tree")
+        fixture.session["worktree"] = .object(["id": .string("tree"), "branch": .string("openclaw/pear-tree"),
+                                               "repoRoot": .string("/srv/fixture")])
+        let gateway = try fixture.gateway()
+        _ = try await gateway.inventory("default")
+        let answer = try await gateway.projectRPC("projects.for_cwd", ["cwd": .string("/srv/worktrees/pear-tree")])
+        #expect(answer.object?["project"] == .null && answer.object?["cwd"] == .string("/srv/worktrees/pear-tree"))
     }
 
     @Test func carriesOnlyTheReviewedCheckout() async throws {

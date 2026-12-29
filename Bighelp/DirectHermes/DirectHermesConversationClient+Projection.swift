@@ -16,6 +16,7 @@ extension DirectHermesConversationClient {
     }
 
     func retainNativeMessageReaction(_ reaction: DirectHermesMessageReaction) {
+        reactionRevision &+= 1
         if retainedMessageReactions[reaction.rowID] == nil,
            retainedMessageReactions.count >= 4_096,
            let smallestRowID = retainedMessageReactions.keys.min() {
@@ -73,6 +74,8 @@ extension DirectHermesConversationClient {
     }
 
     func resetNativeMessageReactionsForEpochChange() {
+        reactionRevision &+= 1
+        seededReactionRoles.removeAll()
         retainedMessageReactions.removeAll()
         model?.resetNativeMessageReactions(from: self)
     }
@@ -82,11 +85,30 @@ extension DirectHermesConversationClient {
         owner: UUID
     ) async {
         do {
+            try Task.checkCancellation()
+            guard connected, generation == owner else { return }
+            let revision = reactionRevision
             let snapshot: DirectHermesDurableReactionSnapshot?
             if usesCatalogHistory {
                 guard let http = rpc as? any DirectHermesAuthenticatedHTTP else { return }
                 let capturedRuntimeID = runtimeID
                 let capturedStoredID = storedID
+                if let reader = rpc as? any OpenClawReactionReading,
+                   let compact = try await reader.openClawReactions(sessionID: capturedStoredID, profile: profile,
+                       previous: seededReactionRoles.merging(retainedMessageReactions.mapValues(\.role)) { _, live in live }) {
+                    try Task.checkCancellation()
+                    guard connected, generation == owner, reactionRevision == revision,
+                          Data(runtimeID.utf8) == Data(capturedRuntimeID.utf8),
+                          Data(storedID.utf8) == Data(capturedStoredID.utf8) else { return }
+                    // Only reconcile addressed rows. An older entry outside the known window
+                    // and a local reaction still in flight keep their presentation.
+                    for (row, reaction) in compact.reactionsByRowID where retainedMessageReactions[row] != reaction {
+                        guard model?.pendingNativeMessageReactionRows.contains(row) != true else { continue }
+                        retainNativeMessageReaction(reaction)
+                        model?.reconcileNativeMessageReaction(reaction, from: self)
+                    }
+                    return
+                }
                 snapshot = try await DirectHermesReactionHistoryLoader.load(
                     http: http,
                     storedSessionID: capturedStoredID,
@@ -103,7 +125,7 @@ extension DirectHermesConversationClient {
             } else {
                 snapshot = nil
             }
-            guard connected, generation == owner, let snapshot else { return }
+            guard !Task.isCancelled, connected, generation == owner, reactionRevision == revision, let snapshot else { return }
             retainedMessageReactions = snapshot.reactionsByRowID
             model?.reconcileAuthoritativeNativeMessageReactions(
                 snapshot.reactionsByRowID,
@@ -132,7 +154,7 @@ extension DirectHermesConversationClient {
                 activation: activation,
                 owner: owner
             )
-            if self.generation == owner {
+            if !Task.isCancelled, self.generation == owner {
                 self.reactionHydrationTask = nil
             }
         }

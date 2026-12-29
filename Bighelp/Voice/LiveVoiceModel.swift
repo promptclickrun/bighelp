@@ -243,6 +243,11 @@ final class LiveVoiceModel {
                 try requireCurrent(token)
                 supportsSpeechInterrupt = status["interruptSupported"]?.boolean == true
                 guard status["available"]?.boolean != false, status["enabled"]?.boolean != false else {
+                    // An OpenClaw Gateway says why it can't start this GPT-Live choice, and which it could.
+                    // A reason that isn't the adapter's own changes nothing on a Hermes computer.
+                    if let reason = status["reason"]?.string, reason.hasPrefix("openclaw_") {
+                        throw WorkspaceClientError.rejected(code: "voice_provider_" + reason)
+                    }
                     throw selectedProvider == .gemini ? LiveVoiceControlError.geminiKeyMissing : .unavailable
                 }
                 let nextPeer = makePeer()
@@ -790,7 +795,8 @@ final class LiveVoiceModel {
         case .rejected(let code, _)? where code == "profile_not_found":
             return String(localized: "This bot is no longer on your computer.")
         case .rejected(let code?, _)? where code.hasPrefix("voice_provider_"):
-            return providerMessage(String(code.dropFirst("voice_provider_".count)))
+            let reason = String(code.dropFirst("voice_provider_".count))
+            return LiveVoiceUnavailable.openClawMessage(reason) ?? providerMessage(reason)
         case .ownerChanged?:
             return String(localized: "Your connection to your computer changed. Close voice and open it again.")
         case .some:
@@ -812,7 +818,9 @@ final class LiveVoiceModel {
         case .rejected(let code, _)? where code == "profile_not_found":
             return String(localized: "This bot is no longer on your computer.")
         case .rejected(let code?, _)? where code.hasPrefix("voice_provider_"):
-            switch String(code.dropFirst("voice_provider_".count)) {
+            let reason = String(code.dropFirst("voice_provider_".count))
+            if let words = LiveVoiceUnavailable.openClawMessage(reason) { return words }
+            switch reason {
             case "credentials_unavailable":
                 return String(localized: "This bot has no Gemini API key on your computer. Add one as GEMINI_API_KEY, then try again.")
             case "authentication_failed":

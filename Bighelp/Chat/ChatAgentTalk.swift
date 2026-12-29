@@ -2,7 +2,8 @@ import Foundation
 
 /// One agent messaging another, read from the tool call Hermes recorded:
 /// a `hermes -p <agent> chat -q …` command, `hermes peer dm <computer>`, or
-/// Hermes' `message_agent` tool. Never guessed from the agent's prose.
+/// Hermes' `message_agent` tool. On an OpenClaw computer it is the Gateway's
+/// `sessions_send` to another agent. Never guessed from the agent's prose.
 struct AgentTalkCall: Equatable, Sendable {
     enum Route: Equatable, Sendable {
         /// `hermes -p <agent> chat`: the reply is the command's output.
@@ -37,6 +38,14 @@ struct AgentTalkCall: Equatable, Sendable {
                   let target = (object["target"] as? String).flatMap(AgentTalkIdentity.agentID(fromHandle:))
             else { return nil }
             return AgentTalkCall(targetID: target, message: nonempty(object["message"] as? String), route: .message)
+        case "sessions_send":
+            // OpenClaw: one bot runs another bot's chat and waits for the answer. A send that names the
+            // chat by its key has its bot filled in by the adapter (`OpenClawGateway.addressed`); one
+            // that names no other agent goes to one of the bot's own chats.
+            guard let object = jsonObject(arguments),
+                  let target = (object["agentId"] as? String).flatMap(AgentTalkIdentity.agentID(fromHandle:))
+            else { return nil }
+            return AgentTalkCall(targetID: target, message: nonempty(object["message"] as? String), route: .chat)
         case "terminal":
             // Cheap first: most commands never mention Hermes.
             guard ChatTextMarker.mayContain("hermes", in: arguments), arguments.contains("hermes"),
@@ -206,6 +215,18 @@ struct AgentTalkReply: Equatable, Sendable {
             }
             return AgentTalkReply(outcome: .queued, text: nil, sessionID: nil, processID: process, deliveryID: delivery)
         case .chat, .peer:
+            // OpenClaw's `sessions_send` answers with the other bot's reply as a field. A live tool
+            // event carries it under `details`; the saved result is that object itself.
+            if let sent = (object?["details"] as? [String: Any]) ?? object, sent["output"] == nil,
+               let status = (sent["status"] as? String)?.lowercased(), sent["sessionKey"] is String || sent["runId"] is String {
+                let reply = (sent["reply"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard lifecycle != .failed, status == "ok", !reply.isEmpty else {
+                    // Sent without waiting: the answer comes later, if at all.
+                    return status == "accepted" && lifecycle != .failed ? nil
+                        : AgentTalkReply(outcome: .failed, text: nil, sessionID: nil)
+                }
+                return AgentTalkReply(outcome: .answered, text: reply, sessionID: nil)
+            }
             let output = object.map { ($0["output"] as? String) ?? "" } ?? result
             let exitCode = (object?["exit_code"] as? NSNumber)?.intValue ?? 0
             var sessionID: String?
@@ -440,7 +461,7 @@ extension ChatActivityEvent {
     var agentTalkCall: AgentTalkCall? {
         guard kind == .tool else { return nil }
         let name = toolName?.lowercased()
-        guard name == "terminal" || name == "message_agent" else { return nil }
+        guard name == "terminal" || name == "message_agent" || name == "sessions_send" else { return nil }
         return AgentTalkCall.parse(toolName: name, arguments: arguments)
     }
 

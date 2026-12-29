@@ -137,6 +137,7 @@ final class NativeWorkspaceLifecycleCoordinator {
             hostName: hostName,
             profileID: profileID,
             client: sessionMaintenanceClient,
+            hasHermesStoreTools: connections.hosts.selectedHost?.isOpenClaw != true,
             onAdoptSession: { [self] request in
                 try await onAdoptSession(request)
             }

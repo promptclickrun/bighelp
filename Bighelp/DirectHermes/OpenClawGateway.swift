@@ -17,19 +17,42 @@ final class OpenClawGateway {
     let projectState = OpenClawProjectState()
     let artifactState = OpenClawProjectArtifacts()
     var downloadArtifact: ((String, Int) async throws -> Data)?
+    /// Part of a file at such an address, whose whole size is known: what a player asks for.
+    var downloadPart: ((String, Range<Int>, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
+    /// Calls that closed a moment ago, for the lines they ended with.
+    var pastTalks: [String: OpenClawTalk] = [:]
+    var dictations: [String: OpenClawDictation] = [:]
+    /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
+    private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes
+    /// The most the app takes in one frame, whatever a Gateway says.
+    static let largestFrameBytes = 32 * 1_024 * 1_024
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
     var sessions: [String: OpenClawSession] = [:]
     var helpers: [String: OpenClawSubagent] = [:]
-    var selectedProjects: [String: String] = [:]
+    /// The tool each running chat is in, by session key.
+    var working: [String: String] = [:]
     var coreReads: [String: (workspace: String, version: JSON)] = [:]
     var publish: (([Wire]) -> Void)?
     var questions = Set<String>()
     var keyIndex: [String: String] = [:]
+    /// Runs whose end reached this socket, newest last, for any chat (`live`).
+    var ended: [String] = []
     var admitting = Set<String>()
+    var admissions: [String: [CheckedContinuation<Void, Never>]] = [:]
+    var announcedCheckInterval: Duration = .seconds(5)
+    /// How long a send waits before it asks a starting Gateway again, as the Gateway's refusal says to.
+    var startupWait: Duration = .milliseconds(500)
+    /// How long before a repository's branches are asked for again while the Gateway still looks for them.
+    var branchesWait: Duration = .milliseconds(250)
+    /// How long after a reply the chat's context use is read from its row (`meter`). The connection that
+    /// makes the adapter sets it; an adapter by itself never asks.
+    var usageRefreshDelay: Duration?
+    /// How long a command sent for the app may take to answer. The app gives a compaction three minutes.
+    var commandWait: Duration = .seconds(170)
     /// Prompts waiting to learn which conversation their key leads to, by kind and ID.
     private var uncheckedPrompts: [String: UUID] = [:]
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
@@ -38,6 +61,7 @@ final class OpenClawGateway {
         workspace = OpenClawWorkspace(scope: scope, call: call)
         self.call = call
         projectState.scope = scope
+        workspace.forgetProjects = { [projectState] in projectState.forget($0) }
     }
 
     func receive(_ frame: JSON) throws -> [Wire] {
@@ -60,6 +84,11 @@ final class OpenClawGateway {
                       let grants = auth["scopes"]?.array else { throw DirectHermesError.invalidResponse }
                 methods = Set(advertised.compactMap(\.string))
                 scopes = Set(grants.compactMap(\.string))
+                // A clip read aloud comes whole in one frame, larger than Hermes ever
+                // sends one. A frame the socket refuses ends the whole connection.
+                if let largest = hello?["policy"]?.object?["maxPayload"]?.integer {
+                    maximumFrameBytes = min(max(largest, DirectHermesWire.maximumMessageBytes), Self.largestFrameBytes)
+                }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
@@ -81,6 +110,8 @@ final class OpenClawGateway {
             switch error?["code"]?.string {
             case "FORBIDDEN": code = 4030
             case "METHOD_NOT_FOUND": code = -32601
+            // A Gateway that is still starting takes nothing and says to ask again: Hermes' "busy".
+            case "UNAVAILABLE" where error?["details"]?.object?["reason"] == .string("startup-sidecars"): code = 4009
             default: code = -32000
             }
             return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]
@@ -99,10 +130,15 @@ final class OpenClawGateway {
         let payload = row["payload"]?.object ?? [:]
         if name == "talk.event" {
             for voice in talks.values { voice.receive(payload) }
+            for dictation in dictations.values { dictation.receive(payload) }
             return []
         }
+        if name == "chat" { for voice in talks.values { voice.observe(payload) } }
         roomActivity.observe(name, payload)
-        if name == "chat" || name == "agent" { return try activity(name, payload) }
+        if name == "chat" || name == "agent" { return try activity(name, payload) + noteWork(name, payload) }
+        if name == "cron" || name == "cron.inventory.changed" { return [Self.changed("cron.changed")] }
+        if name == "sessions.processes.changed" { return listsChanged(payload["sessionKey"]?.string ?? "") }
+        if name == "session.reaction" { return reacted(payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
         if let id = payload["id"]?.string, name.hasSuffix(".requested") || name.hasSuffix(".resolved") {
             let request = String(name.prefix(while: { $0 != "." })) + ":" + id
@@ -164,6 +200,10 @@ final class OpenClawGateway {
         return task.session
     }
 
+    /// What the Gateway refuses in an archived chat (`bringBack`).
+    private static let startsWork: Set<String> = ["prompt.submit", "session.queue", "prompt.background", "prompt.btw",
+        "slash.exec", "command.dispatch", "session.compress", "session.undo"]
+
     func rpc(_ method: String, _ params: Object) async throws -> JSON {
         if method == "profiles.create" {
             guard scopes.contains("operator.admin"), methods.contains("agents.create") else {
@@ -216,10 +256,15 @@ final class OpenClawGateway {
                 for alias in aliases.prefix(32) where items.count < 2048 {
                     guard alias.hasPrefix("/"), (2...128).contains(alias.utf8.count),
                           !alias.contains(where: { $0.isWhitespace || $0.isNewline }),
+                          !Self.emptiesChat.contains(alias.lowercased()),
                           seen.insert(alias.lowercased()).inserted else { continue }
                     let detail = command["description"]?.string ?? ""
                     items.append(.array([.string(alias), .string(String(detail.prefix(512)))]))
                 }
+            }
+            // Hermes' /plan is answered here (`planPrompt`), so the list offers it as Hermes' does.
+            if canSend, seen.insert("/plan").inserted {
+                items.append(.array([.string("/plan"), .string("Plan a task and save the plan. Nothing else is changed.")]))
             }
             return .object(["pairs": .array(items)])
         default: break
@@ -228,25 +273,21 @@ final class OpenClawGateway {
             let stored = ["session.resume", "session.archive", "session.set_hidden", "session.delete"]
             let session = try await resolve(id: id, profile: params["profile"]?.string)
             guard session.attached || stored.contains(method) else { throw DirectHermesError.rpcRejected(code: 4001) }
+            if Self.startsWork.contains(method) { try await bringBack(session) }
             switch method {
             case "subagent.list", "subagent.tail", "subagent.interrupt", "subagent.steer":
                 return try await subagent(session, method, params)
+            case "process.list", "process.kill": return try await commands(session, method, params)
+            case "message.react": return try await react(session, params)
             case "session.status":
                 try await refresh(session)
                 let state = session.running ? "Working" : "Idle"
                 let model = session.row["model"]?.string ?? "Default model"
                 return .object(["output": .string([session.title, model, state].joined(separator: " · "))])
             case "session.resume", "session.activate":
-                try await refresh(session)
-                session.attached = true
+                try await open(session)
                 if method == "session.resume" {
-                    await prompts.pending(session.key, sessionID: id) { [self] name, input in
-                        guard methods.contains(name), scopes.contains("operator.admin") ||
-                                scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
-                            throw DirectHermesError.unsupportedAuthentication
-                        }
-                        return try await call(name, input)
-                    }
+                    await prompts.pending(session.key, sessionID: id, call: promptLists)
                 }
                 let omit = params["omit_messages"]?.boolean == true || params["defer_history"]?.boolean == true
                 if !omit {
@@ -262,7 +303,10 @@ final class OpenClawGateway {
                 session.attached = false
                 session.staged.removeAll()
                 return .object(["closed": .boolean(true)])
-            case "session.history": return .object(["messages": .array(try await history(session))])
+            case "session.history":
+                // Undo and Compress read the chat back through this, and take exactly these two.
+                let messages = try await history(session)
+                return .object(["count": .integer(messages.count), "messages": .array(messages)])
             case "session.title", "session.set_hidden", "session.archive", "session.delete":
                 return try await edit(session, fields: params, delete: method == "session.delete")
             case "prompt.submit", "session.queue", "session.steer", "session.redirect",
@@ -278,6 +322,7 @@ final class OpenClawGateway {
                 if let result = try await workspace.rpc(method, p) { return result }
             case "config.set", "config.get", "session.usage", "session.compress", "session.branch":
                 return try await control(session, method, params)
+            case "session.context_breakdown", "toolsets.list", "session.undo": return try await inspect(session, method)
             default: break
             }
         }
@@ -297,9 +342,17 @@ final class OpenClawGateway {
         if request.path == "/api/webhooks", request.method == .get, methods.contains("config.get") {
             return try await workspace.inboundHooks()
         }
+        if request.path == "/api/config", let policy = try await approvalPolicy(request) { return policy }
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
+        }
+        if request.path == "/api/audio/tts-lease", request.method == .post, methods.contains("tts.status") {
+            return try await workspace.speechLease(request)
+        }
+        if request.path == "/api/audio/transcribe", request.method == .post, canSend,
+           methods.isSuperset(of: ["talk.session.create", "talk.session.appendAudio", "talk.session.close"]) {
+            return try await transcribe(request)
         }
         if request.path == "/api/health", request.method == .get {
             _ = try await call("health", [:])
@@ -308,13 +361,14 @@ final class OpenClawGateway {
         if request.path == "/api/sessions" || request.path.hasPrefix("/api/sessions/") {
             return try await catalog(request)
         }
+        if request.path.hasPrefix("/api/fs/"), let files = try await chatFiles(request) { return files }
         if let result = try await workspace.http(request) { return result }
         throw DirectHermesError.rpcRejected(code: -32601)
     }
 
-    var canSend: Bool {
-        methods.contains("chat.send") && !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
-    }
+    var canSend: Bool { methods.contains("chat.send") && canWrite }
+    /// Management covers what write access allows.
+    var canWrite: Bool { !scopes.isDisjoint(with: ["operator.write", "operator.admin"]) }
 
     var manifest: DirectHermesCapabilityManifest {
         let admin = scopes.contains("operator.admin")
@@ -393,5 +447,40 @@ final class OpenClawGateway {
             uniqueKeysWithValues: WorkspaceCapability.allCases.map {
                 ($0, supported.contains($0) ? WorkspaceAvailability.available : .unavailable(.unsupportedHost))
             }))
+    }
+}
+
+extension OpenClawGateway {
+    /// The Gateway answers these when a voice provider has made the audio or the words of a recording,
+    /// and tries the next provider when one fails. That is far slower than a call that moves JSON.
+    private static let voiceWork: Set<String> = ["tts.speak", "talk.speak", "talk.session.close"]
+    /// Reads that one page waits for and nothing else, slow where they scan files or ask providers.
+    private static let pageReads: Set<String> = [
+        "tts.status", "tts.providers", "talk.config", "talk.catalog", "sessions.usage", "usage.status",
+        "models.authStatus", "sessions.search", "sessions.diff", "logs.tail", "channels.status",
+        "memory.status", "plugins.list", "tools.catalog", "artifacts.list", "session.reactions.list"
+    ]
+
+    /// Puts a whole checkout back on the computer. The Gateway gives it five minutes.
+    private static let checkouts: Set<String> = ["worktrees.restore"]
+
+    /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
+    static func secondsToAnswer(_ method: String) -> TimeInterval {
+        checkouts.contains(method) ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
+    }
+
+    /// Whether a call that ran out of time fails by itself. Any other ends the connection, so that a
+    /// fresh one settles what the chats hold. These leave nothing to settle, a late answer is dropped,
+    /// and the heartbeat has ended a dead connection before they run out.
+    static func expiresAlone(_ method: String) -> Bool {
+        voiceWork.contains(method) || pageReads.contains(method) || checkouts.contains(method)
+    }
+
+    /// Makes a call that has to reach the Gateway, and be answered, although its task was cancelled. The
+    /// connection sends nothing for a cancelled task: a session it opened stayed open on the Gateway,
+    /// and the ID of one it was opening was lost.
+    func callThrough(_ method: String, _ params: Object) async throws -> JSON {
+        let call = self.call
+        return try await Task { try await call(method, params) }.value
     }
 }

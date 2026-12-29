@@ -12,6 +12,9 @@
       "bighelp_render_metrics",
       "bighelp_render_list",
       "bighelp_render_timeline",
+      "bighelp_board",
+      "bighelp_people",
+      "bighelp_send_notification",
       "bighelp_render_weather_forecast",
       "bighelp_render_sports_game",
       "bighelp_render_stock_quote",
@@ -27,8 +30,6 @@
       "bighelp_get_card_template",
       "bighelp_render_card_template",
       "bighelp_save_ui_template",
-      "bighelp_board",
-      "bighelp_people",
       "iphone_health",
       "iphone_calendar",
       "iphone_reminders",
@@ -47,12 +48,15 @@
       "bighelp_draft_contact",
       "bighelp_draft_event",
       "bighelp_offer_photo_action",
-      "bighelp_send_notification"
+      "bighelp_templates_search",
+      "bighelp_templates_get",
+      "bighelp_templates_fill"
     ],
     "conversationAccess": [
       "read"
     ]
   },
+  "skills": ["skills"],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -95,16 +99,20 @@
   },
   "toolMetadata": {
     "bighelp_render_summary": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "bighelp_render_metrics": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "bighelp_render_list": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "bighelp_render_timeline": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "bighelp_render_weather_forecast": {
       "optional": true
@@ -152,10 +160,12 @@
       "optional": true
     },
     "bighelp_board": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "bighelp_people": {
-      "optional": true
+      "optional": true,
+      "loading": "always"
     },
     "iphone_health": {
       "optional": true
@@ -211,8 +221,18 @@
     "bighelp_offer_photo_action": {
       "optional": true
     },
-    "bighelp_send_notification": {
+    "bighelp_templates_search": {
       "optional": true
+    },
+    "bighelp_templates_get": {
+      "optional": true
+    },
+    "bighelp_templates_fill": {
+      "optional": true
+    },
+    "bighelp_send_notification": {
+      "optional": true,
+      "loading": "always"
     }
   }
 }

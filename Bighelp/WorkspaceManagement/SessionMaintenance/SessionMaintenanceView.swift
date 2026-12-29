@@ -31,16 +31,21 @@ struct SessionMaintenanceView: View {
     @State private var callbackError: String?
 
     let onAdoptSession: @MainActor (SessionMaintenanceAdoptionRequest) async throws -> Void
+    /// Legacy ownership, chat packages, other apps' history, lineage and closing a live runtime are
+    /// tools of Hermes' own chat store. An OpenClaw Gateway has none of them, so they stay out there.
+    private let hasHermesStoreTools: Bool
 
     init(
         hostName: String,
         profileID: String,
         client: any HermesSessionMaintenanceManaging,
+        hasHermesStoreTools: Bool = true,
         onAdoptSession: @escaping @MainActor (SessionMaintenanceAdoptionRequest) async throws -> Void
     ) {
         _store = State(initialValue: SessionMaintenanceStore(
             hostName: hostName, profileID: profileID, client: client
         ))
+        self.hasHermesStoreTools = hasHermesStoreTools
         self.onAdoptSession = onAdoptSession
     }
 
@@ -53,11 +58,15 @@ struct SessionMaintenanceView: View {
                     statisticsSection
                     lifecycleSection
                     cleanupSection
-                    ownerBackfillSection
+                    if hasHermesStoreTools {
+                        ownerBackfillSection
+                    }
                     selectedSessionsSection
-                    portabilitySection
-                    foreignSessionsSection
-                    lineageSection
+                    if hasHermesStoreTools {
+                        portabilitySection
+                        foreignSessionsSection
+                        lineageSection
+                    }
                     adoptionSection
                 }
                 .listStyle(.insetGrouped)
@@ -253,10 +262,15 @@ struct SessionMaintenanceView: View {
 
     private var cleanupSection: some View {
         Section {
+            if deletesArchivedOnly {
+                needsManage.foregroundStyle(.secondary)
+                    .accessibilityIdentifier("session-maintenance.needs-manage")
+            }
             Button("Review Empty Chats", systemImage: "rectangle.stack.badge.minus") {
                 Task { await store.prepareEmptyDelete() }
             }
-            .disabled(store.isBusy || (store.statistics?.emptyEndedCount ?? 0) == 0)
+            // An empty chat is never an archived one.
+            .disabled(store.isBusy || deletesArchivedOnly || (store.statistics?.emptyEndedCount ?? 0) == 0)
 
             Stepper(
                 "Ended at least \(Int(store.pruneFilter.olderThanDays ?? 90)) days ago",
@@ -272,8 +286,22 @@ struct SessionMaintenanceView: View {
             .disabled(store.isBusy)
         } header: { Text("Cleanup") }
           footer: {
-              Text("Preview is a stock Hermes dry run. Before pruning, Bighelp repeats the identical dry run and requires the complete target snapshot to match.")
+              if hasHermesStoreTools {
+                  Text("Preview deletes nothing. Before pruning, Bighelp repeats the preview and requires the complete list of chats to match.")
+              } else {
+                  Text("Preview deletes nothing. Pinned chats, a bot's main chat and chats with a worktree are left out.")
+              }
           }
+    }
+
+    /// This pairing deletes archived chats and no others.
+    private var deletesArchivedOnly: Bool { store.statistics?.deletesArchivedOnly == true }
+    private var needsManage: Text {
+        Text("Deleting a chat that isn't archived needs this computer added with Manage this Gateway on.")
+    }
+
+    private func canDelete(_ sessions: [HermesSessionMaintenanceItem]) -> Bool {
+        !deletesArchivedOnly || sessions.allSatisfy(\.archived)
     }
 
     @ViewBuilder
@@ -314,7 +342,7 @@ struct SessionMaintenanceView: View {
                                 .disabled(session.archived && !session.hidden)
                                 .accessibilityIdentifier("session-maintenance.hidden.\(session.id)")
 
-                                if session.active {
+                                if session.active, hasHermesStoreTools {
                                     Button("Close Live Runtime", systemImage: "xmark.circle", role: .destructive) {
                                         closeCandidate = session
                                     }
@@ -501,9 +529,18 @@ struct SessionMaintenanceView: View {
                     Button("Delete These Chats", role: .destructive) {
                         Task { await store.deleteReviewedBulk() }
                     }
-                    .disabled(store.isBusy)
+                    .disabled(store.isBusy || !canDelete(review.sessions))
                 } footer: {
-                    Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
+                    if hasHermesStoreTools {
+                        Text("Bighelp re-reads every target and requires its exact reviewed snapshot before sending one bulk-delete request. Every ID must then read back as absent.")
+                    } else if !canDelete(review.sessions) {
+                        needsManage
+                    } else {
+                        if review.sessions.contains(where: { $0.worktreeBranch != nil }) {
+                            Text("Deleting a chat also deletes its worktree and the branch named above, including any work that was never pushed.")
+                        }
+                        Text("OpenClaw may keep compressed copies of the chat history. Bighelp can’t restore deleted chats.")
+                    }
                 }
             }
             .navigationTitle("Review Selected Chats")
@@ -526,7 +563,7 @@ struct SessionMaintenanceView: View {
                     }
                     .disabled(review.count == 0 || store.isBusy)
                 } footer: {
-                    Text("Hermes defines this target set as ended, non-archived chats with no message rows. Bighelp requires the count to remain exact before deletion and zero afterward.")
+                    Text("These are ended chats with no messages that are not archived. Bighelp requires the count to remain exact before deletion and zero afterward.")
                 }
             }
             .navigationTitle("Review Empty Chats")
@@ -555,9 +592,16 @@ struct SessionMaintenanceView: View {
                         Button("Prune These Chats", role: .destructive) {
                             Task { await store.pruneReviewedSessions() }
                         }
-                        .disabled(store.isBusy)
+                        .disabled(store.isBusy || !canDelete(review.sessions))
                     } footer: {
-                        Text("The complete stock dry-run response must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                        if canDelete(review.sessions) {
+                            Text("The preview must be unchanged immediately before deletion. Every reviewed chat must then read back as absent.")
+                            if !hasHermesStoreTools {
+                                Text("OpenClaw may keep compressed copies of the chat history. Bighelp can’t restore deleted chats.")
+                            }
+                        } else {
+                            needsManage
+                        }
                     }
                 }
             }
@@ -658,6 +702,9 @@ struct SessionMaintenanceView: View {
             Text(session.id).font(.bighelp(.caption).monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
             Text("\(session.source) • \(session.messageCount) messages\(session.archived ? " • Archived" : "")\(session.hidden ? " • Hidden" : "")\(session.active ? " • Active" : "")")
                 .font(.bighelp(.caption)).foregroundStyle(.secondary)
+            if let branch = session.worktreeBranch {
+                Text("Worktree \(branch)").font(.bighelp(.caption)).foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, BighelpTokens.space4)
     }

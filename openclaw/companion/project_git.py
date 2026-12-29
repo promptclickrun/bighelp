@@ -170,13 +170,13 @@ class ProjectGit:
         if root.resolve(strict=True) != root or self._identity(root) != self.identities[root]:
             refuse()
 
-    def mount(self, app, prefix, owner):
+    def mount(self, app, prefix, host):
         if not self.enabled:
             return
         from loopdy_plugin import native_api
 
         async def handle(request: Request):
-            request_id = native_api._precondition(request, owner)
+            request_id = native_api._precondition(request, host.owner)
             if request.query_params or len(await request.body()) > 65536:
                 refuse(422, "invalid_request")
             try:
@@ -184,7 +184,7 @@ class ProjectGit:
                 result = await asyncio.to_thread(self.perform, data)
             except (TypeError, ValueError, OSError, UnicodeError, subprocess.SubprocessError, git.WorkspaceGitError):
                 refuse()
-            return native_api._response(result, owner, request_id, maximum=2_097_152)
+            return native_api._response(result, host.owner, request_id, maximum=2_097_152)
 
         app.router.add_api_route(prefix + "/native/openclaw/git", handle, methods=["POST"],
                                  response_model=None, route_class_override=native_api._NativeRoute)

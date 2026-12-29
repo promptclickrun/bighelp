@@ -407,6 +407,40 @@ change in both repos.
 - **A turn stays pending while it streams:** after `prompt.submit` returns `streaming`, the chat isn't "ready for a
   new turn" until the turn ends. A mid-turn Send must go through the steer/queue path (`sendMidSession`). Steer is
   the default.
+- **OpenClaw gives each message sent into a busy chat a run of its own:** a steer, a queued message or a command
+  gets its own run ID (its idempotency key) beside the working run. That run ends with a bare `final` when the bot
+  takes the message, a bare `aborted` when it is withdrawn, or, for a command, a `final` with the answer in the
+  middle of the reply. None of them is a turn: a second `message.start` while a send is pending leaves Send off
+  until the chat is reopened. The adapter keeps them in `OpenClawSession.waiting` (`OpenClawSteering.swift`), and
+  Stop withdraws them first, as Hermes clears its queue. The chat stream's deltas are throttled and can stop short
+  ("QUEUE" for "QUEUED_OK"); a model call's whole text is in the agent stream (`OpenClawRunText`). Frames recorded
+  from a real Gateway are in `BighelpTests/Fixtures/OpenClawSteering` (`OpenClawBusySendTests` plays them back).
+- **OpenClaw's lists lag its events, and its Stop has an owner:** `sessions.list` and `sessions.describe` can
+  name a run as active for a moment after its end reached the socket, and nothing ends it a second time, so a
+  run seen ending stays ended (`OpenClawGateway.live`). `activeRunIds` has no order, and lists the working run
+  and the messages waiting behind it alike. A chat opened while it works (`open`) takes the snapshot's
+  `running` as its turn's start: a second `message.start` restarts the turn in the app. Stop (`stop`) answers
+  as Hermes does when nothing is left to stop (`aborted: false` is no failure), and only the device that
+  started a run may stop it unless the pairing manages the Gateway. `/stop` gets Stop's receipt, with no run.
+  A failed run ends as Hermes' failed final (`status: "error"`, `error_surface`): any other status leaves Send
+  off. A restarted Gateway refuses sends for its first seconds and says to ask again. Recorded frames:
+  `BighelpTests/Fixtures/OpenClawStop` (`OpenClawStopTests`).
+- **OpenClaw's saved chat is a view for display, and it moves:** `chat.history` cuts each text at 8,000
+  characters unless the request names `maxChars`, and lists a message over about 128 KB only by name
+  (`chat.message.get` gives it). A file the bot sends with a `MEDIA:` line is in no part of the live answer;
+  the saved answer shows the line for a second or two, then an `attachment` part. The Gateway's list of the
+  reply's files (`artifacts.list`) has it each time, so the answer is bound to that (`artifactText`). The
+  count of a chat's context is on its row, not in its frames (`meter` reads it a moment after a reply).
+  `sessions.compact` is for devices that manage the Gateway; everyone else has the `/compact` command, whose
+  answer is words (`compress` reads the outcome from the chat). The Gateway names only chats its own apps
+  make, and a name is a `label`, unique per agent (`name`). Recorded answers:
+  `BighelpTests/Fixtures/OpenClawChat` (`OpenClawChatKeepsTests`); `OpenClawRecording(ordered: false)` answers
+  requests the adapter makes beside a turn.
+- **One Bot Chat per bot on OpenClaw:** the app knows a bot's ongoing chat by its title alone (`isBotChat`), and a
+  chat keeps the title it was made with on the Gateway. So `OpenClawSession.title` gives "Bot Chat" only to the
+  `canonical` one, the newest that wasn't retired, and any other the title of one set aside, as on Hermes.
+- **A read that failed after an OpenClaw restart says nothing:** the Gateway takes connections some seconds before
+  its plugin's routes answer (503). Keep what was known and ask again for a while (`OpenClawGatewayStatus`).
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
   the saved history after this device's own turn. A reply segment Hermes completes live takes the time it
   arrived (`DirectHermesProjection.accept(_:arrivedAt:)`); a replay takes none, since it ended at a time the
@@ -466,6 +500,30 @@ change in both repos.
 - **Auto TTS** (`ChatReplyReader`): Settings › Voice › Read replies aloud. A chat reads a reply once its
   turn ends, never what it held when it opened, and stops on a new
   message, voice mode or leaving the chat.
+- **Read aloud on OpenClaw** (`OpenClawSpeech.swift`): `tts.speak` answers with the whole clip in one frame on
+  the app's one socket, refuses text over 4,096 characters and gives a provider 30 seconds. So a reply goes a few
+  sentences at a time, and the WAV or MP3 clips are joined into the one clip the app plays. Two limits above the
+  adapter fail without a word. A frame over the socket's limit closes the connection under every chat, and
+  URLSession may not take a new limit once the socket is open. So an OpenClaw socket opens for 32 MiB
+  (`DirectHermesClient.socketLimit`), and the reader then refuses a frame over hello-ok's `policy.maxPayload`.
+  And `DirectHermesCoreRequestScope.perform` refuses a result over 2 MiB, except speech, which may be the 8 MiB
+  clip the app plays, on Hermes and OpenClaw alike (`resultLimit`).
+- **An OpenClaw computer without the plugin** has no older plugin to update: Bighelp's plugin is optional there
+  and set up by hand. A page that needs it says so with `OpenClawPlugin`, never "Update the plugin" or "a newer
+  Hermes", and a page OpenClaw has nothing for (Built-in apps, Composio, the credential vault, Spaces) isn't
+  offered (`WorkspaceOwner.isOpenClaw`, `BighelpConfiguredHost.isOpenClaw`). What the Gateway answers itself must
+  not wait for the plugin: Activities reads through `AgentBoardStore.gatewayWork` while there are no boards, and a
+  bot's Files tab uses the Gateway's own calls with or without it (`OpenClawBotFiles`).
+- **Voice settings on OpenClaw** (`OpenClawVoiceSettingsClient`): the same store and screens as on Hermes. A
+  Gateway has one speech provider for every bot (`tts.setProvider`), and a bot's own voice and model apply only
+  through its Talk speech provider (`talk.speak`), so they show for that provider alone. Its voices and models
+  come with the configuration (`VoiceProviderConfiguration.voiceOptions`), never from the app's lists of Hermes'
+  providers. Hermes' own settings client must not answer for a Gateway: it would list Hermes' providers.
+- **A live call on OpenClaw** (`OpenClawTalk.swift`): the Gateway saves what is said in the call's chat itself,
+  and sends a client that hasn't subscribed no event for it. So the journal of spoken lines runs there too
+  (`voiceFeatures`), and the adapter answers its write once `chat.history` holds the line: nothing is written
+  twice, and the chat rereads on that answer. Work the voice model asks the bot for is a run in the chat whose
+  ID starts with `talk-`; the call screen's working state comes from that run.
 - **Browser sign-ins stay signed in:** a Nous Portal sign-in's access token lasts 15 minutes and its refresh
   token rotates. The saved sign-in keeps its refresh token until a renewal succeeds; only a 401 from
   `/auth/native/refresh` ends it (`performRefresh`). Every other failure keeps it for the next try, as Hermes
@@ -795,6 +853,16 @@ Code mode.
   `StockGitManaging` prepare/execute) or switches the local branch, then `session.create` starts the session in
   exactly that folder with a title (`createSession(agentID:folder:title:)`, no fallback folder), then the first
   message goes out the way Shortcuts sends (`submitWithoutWaiting`). Nothing opens, so sends can go back to back.
+- An OpenClaw computer makes a new worktree and its chat in one request (`startInItsWorktree`,
+  `SessionStartRuntime.worktree`): a worktree made first belongs to nobody, and an ordinary pairing can't start a
+  chat in it. OpenClaw names the branch `openclaw/<name>` and picks the folder, so the launch's destination holds the
+  project's folder until the session answers. An ordinary pairing names a folder by its project, never by path
+  (`OpenClawGateway.place`). What needs management (YOLO, another folder) is refused before anything is made. The
+  picked branch goes out as it is: a Gateway that just started lists no branches yet, and refuses one that is gone.
+- OpenClaw removes a chat's worktree after a week without use, and a message never brings it back.
+  `OpenClawGateway.bringBackWorktree` does before each new turn where the pairing manages the Gateway; elsewhere it
+  refuses the message in Bighelp's words, so it stays in the box. It never restores without the saved copy: a fresh
+  checkout would pass for the bot's lost work.
 - Git may act in a project's linked worktrees only when the main folder's latest snapshot lists them
   (`DirectHermesStockGitClient.isProjectWorktree`). No other path is ever a target.
 - Hermes puts worktrees in `<repo>/.worktrees/`, which the main checkout sees as an untracked folder (git names

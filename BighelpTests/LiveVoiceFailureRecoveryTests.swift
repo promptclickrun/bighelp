@@ -51,6 +51,26 @@ struct LiveVoiceFailureRecoveryTests {
         #expect(model.errorMessage == nil)
     }
 
+    @Test func onlyAnOpenClawReasonChangesWhatACallThatCannotStartSays() async throws {
+        // No Hermes plugin sends a reason with its status. If one ever does, its bots keep Hermes' words.
+        for (reason, provider, words) in [
+            ("no_key", LiveVoiceProvider.gemini, LiveVoiceControlError.geminiKeyMissing.localizedDescription),
+            ("no_key", LiveVoiceProvider.apiKey, LiveVoiceControlError.unavailable.localizedDescription),
+            ("openclaw_use_api_key", LiveVoiceProvider.codexSubscription, LiveVoiceModel.safeMessage(
+                WorkspaceClientError.rejected(code: "voice_provider_openclaw_use_api_key")))
+        ] {
+            let client = LiveVoiceControlClient(owner: owner, operation: { _, _ in
+                ["available": .boolean(false), "reason": .string(reason)]
+            }, isOwnerCurrent: { $0 == owner })
+            let model = LiveVoiceModel(agentName: "Fixture", provider: provider, client: client, makePeer: { RecoveryPeer() })
+            defer { model.end() }
+            model.start()
+            for _ in 0..<200 where model.phase != .failed { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(model.phase == .failed)
+            #expect(model.errorMessage == words)
+        }
+    }
+
     @Test func hostAnswersReadInPlainWords() {
         #expect(LiveVoiceModel.safeMessage(WorkspaceClientError.authenticationRequired)
             == "Sign in to your computer again, then try live voice.")

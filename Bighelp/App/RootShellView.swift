@@ -847,7 +847,7 @@ struct RootShellView: View {
             onOpenRoute: { route in
                 leaveSettings { openPrepared(route) }
             },
-            connectorApps: { connectorAppsModel() },
+            connectorApps: homeConnectorApps,
             composioApps: { composioAppsModel() },
             marketplace: { makeMarketplace(for: workspaceAgentID) },
             credentialVault: homeCredentialVault,
@@ -898,6 +898,7 @@ struct RootShellView: View {
     /// Settings › Connections › Composio Apps: your Composio sign-in, and the agent in use on the
     /// computer in use (or `agentID`, a bot's Marketplace); made-up apps in demo mode.
     func composioAppsModel(for agentID: String? = nil) -> ComposioAppsModel? {
+        guard offersHermesApps else { return nil }
         if usesWorkspaceFixtures {
             #if DEBUG
             return DemoComposio.model()
@@ -920,8 +921,19 @@ struct RootShellView: View {
         return ComposioAppsModel(account: .shared, agentHost: agentHost)
     }
 
+    /// Hermes' own app connections and Bighelp's Composio routes for it. OpenClaw has neither, so its
+    /// Apps & skills and its bots' Connections have no Apps.
+    var offersHermesApps: Bool { workspaceConnections?.hosts.selectedHost?.isOpenClaw != true }
+
+    /// Settings › Apps & skills › Apps; nil leaves the section out.
+    var homeConnectorApps: (@MainActor () -> ConnectorAppsModel?)? {
+        guard offersHermesApps else { return nil }
+        return { connectorAppsModel() }
+    }
+
     /// Settings › Connections for the computer in use, while it's connected; sample apps in demo mode.
     func connectorAppsModel() -> ConnectorAppsModel? {
+        guard offersHermesApps else { return nil }
         if let workspace = hostRegistry?.selectedWorkspace, hostRegistry?.selectedHostID != nil {
             guard workspace.isConnected else { return nil }
             return ConnectorAppsModel(service: DirectHermesConnectorAppsService(workspace: workspace),

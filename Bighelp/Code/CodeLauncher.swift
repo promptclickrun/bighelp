@@ -6,6 +6,10 @@ protocol CodeSessionStarting {
     /// A new chat with `agentID` working in exactly `folder`, on `runtime`'s model choices; returns its session ID.
     func startSession(agentID: String, folder: String, title: String, runtime: CodeRuntimeChoice,
                       creationID: UUID) async throws -> String
+    /// OpenClaw: a new chat with a worktree of its own, made in one request from the project in
+    /// `projectFolder`. Returns its session ID and the worktree's folder.
+    func startSession(agentID: String, projectFolder: String, worktree: SessionStartWorktree, title: String,
+                      runtime: CodeRuntimeChoice, creationID: UUID) async throws -> (id: String, folder: String)
     /// Applies `mode`'s session settings (YOLO) before the first message.
     func apply(_ mode: CodeSessionMode, toSession sessionID: String, agentID: String) async throws
     /// Sends `message` as the next turn. A leading slash command runs as a command.
@@ -29,6 +33,11 @@ extension CodeSessionStarting {
                       runtime: CodeRuntimeChoice) async throws -> String {
         try await startSession(agentID: agentID, folder: folder, title: title,
                                runtime: runtime, creationID: UUID())
+    }
+
+    func startSession(agentID: String, projectFolder: String, worktree: SessionStartWorktree, title: String,
+                      runtime: CodeRuntimeChoice, creationID: UUID) async throws -> (id: String, folder: String) {
+        throw WorkspaceClientError.unavailable(.unsupportedOperation)
     }
 
     func send(_ message: String, toSession sessionID: String) async throws {
@@ -66,6 +75,11 @@ enum CodeLaunchError: LocalizedError, Equatable {
     case branchExists(String)
     case worktreeNotFound
     case destinationChanged
+    /// OpenClaw switches a folder's branch only for the plugin's trusted checkouts.
+    case branchStays(String)
+    /// OpenClaw has not listed the project's branches yet, so nobody knows which one the folder has.
+    case branchesUnread
+    case yoloNeedsManagement
 
     var errorDescription: String? {
         switch self {
@@ -73,6 +87,13 @@ enum CodeLaunchError: LocalizedError, Equatable {
         case .worktreeNotFound: "The worktree wasn't confirmed. Check Worktrees, then try again."
         case .destinationChanged:
             "The saved project, branch or folder changed. Check Worktrees before continuing."
+        case .branchStays(let name):
+            "This computer can't switch the project to \(name) from here, so nothing was started. Use a new "
+                + "worktree, or the branch the project is on."
+        case .branchesUnread:
+            "This computer couldn't read the project's branches just now, so nothing was started. Try again in a moment."
+        case .yoloNeedsManagement:
+            "YOLO needs this computer added with Manage this Gateway on, so nothing was started."
         }
     }
 }
@@ -83,6 +104,7 @@ enum CodeLaunchError: LocalizedError, Equatable {
 /// returns, so a failed send still leaves a session to open (`onSessionStarted`). `CodeHomeStore` runs
 /// steps 1 and 2 of back-to-back sends one at a time (`start`): Hermes starts one new
 /// chat per agent at a time, and a worktree changes the repository the next one reads.
+/// An OpenClaw computer makes the worktree and the chat as one step (`startInItsWorktree`).
 @MainActor
 struct CodeLauncher {
     let git: any StockGitManaging
@@ -117,14 +139,22 @@ struct CodeLauncher {
     ) async throws -> CodeSessionRecord {
         let main = StockGitProjectTarget(profileID: request.agentID, projectID: request.project.id,
                                          cwd: request.project.folder, projectName: request.project.name)
+        if request.placement == .newWorktree { progress(.makingWorktree) }
+        let snapshot = try await git.snapshot(for: main, scope: .uncommitted)
+        // Asked before anything is made: a refusal after it would leave a chat that never got its message.
+        if snapshot.openClawAccess != nil, request.mode == .yolo, !snapshot.openClawManages {
+            throw CodeLaunchError.yoloNeedsManagement
+        }
         let confirmed: CodeLaunchDestination
         switch request.placement {
+        case .newWorktree where snapshot.openClawAccess != nil:
+            return try await startInItsWorktree(request, snapshot: snapshot, destination: destination,
+                                                creationID: creationID, onDestination: onDestination)
         case .newWorktree:
-            progress(.makingWorktree)
-            confirmed = try await makeWorktree(request, main: main, destination: destination,
+            confirmed = try await makeWorktree(request, main: main, snapshot: snapshot, destination: destination,
                                                onDestination: onDestination)
         case .local:
-            confirmed = try await checkOut(request.branch, in: main, destination: destination,
+            confirmed = try await checkOut(request.branch, in: main, snapshot: snapshot, destination: destination,
                                            progress: progress, onDestination: onDestination)
         }
         progress(.startingSession)
@@ -139,12 +169,49 @@ struct CodeLauncher {
                                  mode: request.mode)
     }
 
+    /// OpenClaw: the worktree and the chat are one request, so a refusal leaves neither behind and an
+    /// ordinary pairing may make them. OpenClaw names the branch `openclaw/<name>` and picks the folder. A
+    /// retry under the same `creationID` gets the chat an earlier try made, in its worktree.
+    private func startInItsWorktree(_ request: CodeLaunchRequest, snapshot: StockGitSnapshot,
+                                    destination: CodeLaunchDestination?, creationID: UUID,
+                                    onDestination: (CodeLaunchDestination) -> Void) async throws -> CodeSessionRecord {
+        let prefix = CodeBranchName.openClawPrefix
+        let folder = request.project.folder
+        let name: String
+        // A destination without OpenClaw's prefix is from a build that asked for Hermes' own; it made nothing.
+        if let destination, let kept = destination.branch, kept.hasPrefix(prefix) {
+            guard destination.placement == .newWorktree, destination.folder == folder else {
+                throw CodeLaunchError.destinationChanged
+            }
+            name = String(kept.dropFirst(prefix.count))
+        } else {
+            let typed = request.newBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let chosen = typed.isEmpty ? nil : typed
+            let branch = chosen ?? CodeBranchName.suggested(for: CodeSessionTitle.withoutCommand(request.message))
+            guard let free = CodeBranchName.openClawName(for: branch, in: snapshot, isChosen: chosen != nil) else {
+                throw CodeLaunchError.branchExists(branch)
+            }
+            name = free
+            onDestination(CodeLaunchDestination(folder: folder, branch: prefix + name, placement: .newWorktree))
+        }
+        // The picked branch goes out as it is, whatever the list says: a Gateway that just started has none to
+        // list yet, and it refuses a branch that is gone.
+        let title = CodeSessionTitle.from(request.message)
+        let started = try await sessions.startSession(
+            agentID: request.agentID, projectFolder: folder, worktree: SessionStartWorktree(name: name, base: request.branch),
+            title: title, runtime: request.runtime, creationID: creationID
+        )
+        return CodeSessionRecord(id: started.id, agentID: request.agentID, projectID: request.project.id,
+                                 projectName: request.project.name, title: title, folder: started.folder,
+                                 branch: prefix + name, placement: .newWorktree, startedAt: .now, mode: request.mode)
+    }
+
     private func makeWorktree(_ request: CodeLaunchRequest,
                               main: StockGitProjectTarget,
+                              snapshot: StockGitSnapshot,
                               destination: CodeLaunchDestination?,
                               onDestination: (CodeLaunchDestination) -> Void)
         async throws -> CodeLaunchDestination {
-        let snapshot = try await git.snapshot(for: main, scope: .uncommitted)
         if let destination {
             guard destination.placement == .newWorktree, let branch = destination.branch,
                   destination.folder == main.cwd + "/.worktrees/" + CodeBranchName.worktreeName(for: branch) else {
@@ -195,10 +262,10 @@ struct CodeLauncher {
 
     /// Switches the main folder to `branch` when it isn't checked out already.
     private func checkOut(_ branch: String?, in main: StockGitProjectTarget,
+                          snapshot: StockGitSnapshot,
                           destination: CodeLaunchDestination?,
                           progress: (CodeLaunch.Step) -> Void,
                           onDestination: (CodeLaunchDestination) -> Void) async throws -> CodeLaunchDestination {
-        let snapshot = try await git.snapshot(for: main, scope: .uncommitted)
         let selected = destination?.branch ?? branch ?? snapshot.status.branch
         if let destination {
             guard destination.placement == .local, destination.folder == main.cwd,
@@ -211,6 +278,10 @@ struct CodeLauncher {
         }
         guard branch != snapshot.status.branch else {
             return CodeLaunchDestination(folder: main.cwd, branch: branch, placement: .local)
+        }
+        guard snapshot.canEditIndex else {
+            let unread = snapshot.status.branch == nil && snapshot.branches.isEmpty
+            throw unread ? CodeLaunchError.branchesUnread : .branchStays(branch)
         }
         progress(.switchingBranch)
         let prepared = try git.prepare(.switchBranch(branch), target: main)
@@ -229,10 +300,21 @@ struct CodeChatSessionStarter: CodeSessionStarting {
 
     func startSession(agentID: String, folder: String, title: String, runtime: CodeRuntimeChoice,
                       creationID: UUID) async throws -> String {
-        let start = SessionStartRuntime(provider: runtime.modelID == nil ? nil : runtime.providerID, model: runtime.modelID,
-                                        reasoningEffort: runtime.reasoning, fast: runtime.fastMode)
-        return try await catalog.createDirect(agentID: agentID, folder: folder, title: title, runtime: start,
+        return try await catalog.createDirect(agentID: agentID, folder: folder, title: title, runtime: start(runtime),
                                               creationID: creationID).id
+    }
+
+    func startSession(agentID: String, projectFolder: String, worktree: SessionStartWorktree, title: String,
+                      runtime: CodeRuntimeChoice, creationID: UUID) async throws -> (id: String, folder: String) {
+        let record = try await catalog.createDirect(agentID: agentID, folder: projectFolder, title: title,
+                                                    runtime: start(runtime, worktree: worktree), creationID: creationID)
+        guard let folder = catalog.sessionFolder(for: record.id) else { throw WorkspaceClientError.invalidResponse }
+        return (record.id, folder)
+    }
+
+    private func start(_ runtime: CodeRuntimeChoice, worktree: SessionStartWorktree? = nil) -> SessionStartRuntime {
+        SessionStartRuntime(provider: runtime.modelID == nil ? nil : runtime.providerID, model: runtime.modelID,
+                            reasoningEffort: runtime.reasoning, fast: runtime.fastMode, worktree: worktree)
     }
 
     func apply(_ mode: CodeSessionMode, toSession sessionID: String, agentID: String) async throws {
@@ -246,6 +328,10 @@ struct CodeChatSessionStarter: CodeSessionStarting {
             try await features.setSessionYOLO(true, sessionID: sessionID, agentID: agentID)
         } catch {
             NSLog("Bighelp: YOLO for a new IDE session failed: %@", String(describing: error))
+            // OpenClaw gives a chat full access only on a pairing with Manage this Gateway, and says so.
+            if let refusal = HermesRefusalMessage.refusal(in: error), refusal.openClaw, let words = refusal.sentence {
+                throw CodeStartError.yoloRefusedSaying(words)
+            }
             throw CodeStartError.yoloRefused
         }
     }
@@ -273,14 +359,14 @@ struct CodeChatSessionStarter: CodeSessionStarting {
                 && record.agentIDs == [request.agentID]
                 && record.title == CodeSessionTitle.from(request.message)
                 && record.createdAt >= requestedAt.addingTimeInterval(-1)
-                && catalog.sessionFolder(for: record.id) == destination.folder
+                && destination.holds(catalog.sessionFolder(for: record.id))
         }
         guard matches.count == 1, let record = matches.first else { return nil }
         return CodeSessionRecord(
             id: record.id, agentID: request.agentID, projectID: request.project.id,
-            projectName: request.project.name, title: record.title, folder: destination.folder,
-            branch: destination.branch, placement: destination.placement,
-            startedAt: record.createdAt, mode: request.mode
+            projectName: request.project.name, title: record.title,
+            folder: catalog.sessionFolder(for: record.id) ?? destination.folder, branch: destination.branch,
+            placement: destination.placement, startedAt: record.createdAt, mode: request.mode
         )
     }
 
@@ -302,10 +388,13 @@ struct CodeChatSessionStarter: CodeSessionStarting {
 
 enum CodeStartError: LocalizedError, Equatable {
     case yoloRefused
+    /// The computer's own words for why.
+    case yoloRefusedSaying(String)
 
     var errorDescription: String? {
         switch self {
-        case .yoloRefused: "Hermes didn't turn on YOLO for this session, so nothing was sent. Open it to try again."
+        case .yoloRefused: "YOLO didn't turn on for this session, so nothing was sent. Open it to try again."
+        case .yoloRefusedSaying(let words): "YOLO isn't on for this session, so nothing was sent. \(words)"
         }
     }
 }

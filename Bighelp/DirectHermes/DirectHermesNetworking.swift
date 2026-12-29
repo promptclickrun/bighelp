@@ -80,6 +80,8 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         let continuation: CheckedContinuation<BighelpJSONValue, any Error>
         let deadline: Task<Void, Never>
         let readOnly: Bool
+        /// Running out of time costs this request alone (`OpenClawGateway.expiresAlone`), never on Hermes.
+        let expiresAlone: Bool
         var sendStarted: Bool
     }
     private struct Outbound: Sendable {
@@ -211,6 +213,23 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         owner: WorkspaceOwner,
         currentOwner: @escaping @MainActor () -> WorkspaceOwner?
     ) -> @MainActor (Data) async throws -> String {
+        if savedConnection.isOpenClaw {
+            // A Gateway has no audio route of its own. The adapter answers
+            // Hermes' one through a Talk transcription session on this socket.
+            return { [weak self] audio in
+                guard let self, currentOwner() == owner else { throw WorkspaceClientError.ownerChanged }
+                let recording = try DirectHermesVoiceRecording(bytes: audio, mimeType: "audio/wav")
+                let dataURL = "data:\(recording.mimeType);base64,\(recording.bytes.base64EncodedString())"
+                let response = try await self.request(.init(
+                    path: "/api/audio/transcribe", method: .post,
+                    query: [.init(name: "profile", value: profileID)],
+                    body: ["data_url": .string(dataURL), "mime_type": .string(recording.mimeType)],
+                    maximumResponseBytes: 1 * 1_024 * 1_024
+                ))
+                guard currentOwner() == owner else { throw WorkspaceClientError.ownerChanged }
+                return try DirectHermesVoiceConfigurationClient.transcription(response, clientDirect: false).text
+            }
+        }
         let mediaGeneration = generation
         let media = DirectHermesVoiceMediaTransport(
             authenticator: authenticator,
@@ -659,7 +678,9 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                     self?.expire(id: id, epoch: epoch)
                 }
                 pending[id] = Pending(continuation: continuation, deadline: deadline,
-                                      readOnly: Self.readOnlyMethods.contains(method), sendStarted: false)
+                                      readOnly: Self.readOnlyMethods.contains(method),
+                                      expiresAlone: openClaw != nil && OpenClawGateway.expiresAlone(method),
+                                      sendStarted: false)
                 if isAttachment { attachmentRequestID = id }
                 outbox.append(Outbound(id: id, serverMethod: nil, text: text, byteCount: data.count))
                 queuedBytes += data.count
@@ -679,6 +700,15 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         return method == "profiles.set_asset" ? 2_800_000 : maximumOutboundBytes
     }
 
+    /// The largest message the socket takes. A Gateway says how large its frames get only once the
+    /// socket is open, and URLSession may not take a new limit by then, so its socket starts with the
+    /// most the app takes and the reader refuses a frame over what this Gateway said. A frame the
+    /// socket refuses closes the connection under every chat, and a reply read aloud comes as one past
+    /// Hermes' 4 MiB.
+    static func socketLimit(openClaw: Bool) -> Int {
+        openClaw ? OpenClawGateway.largestFrameBytes : DirectHermesWire.maximumMessageBytes
+    }
+
     private func openSocket() async throws {
         guard !terminallyClosed, socket == nil else { throw DirectHermesError.notConnected }
         let epoch = generation
@@ -686,16 +716,18 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         try Task.checkCancellation()
         guard generation == epoch, !terminallyClosed else { throw DirectHermesError.notConnected }
         let socket = authenticator.http.session.webSocketTask(with: request)
-        socket.maximumMessageSize = DirectHermesWire.maximumMessageBytes
+        socket.maximumMessageSize = Self.socketLimit(openClaw: savedConnection.isOpenClaw)
         self.socket = socket
         if savedConnection.isOpenClaw {
             openClaw = OpenClawGateway(scope: savedConnection.workspaceAuthority?.cacheScopeID ?? savedConnection.identity) { [weak self] method, params in
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
-                return try await self.sendRequest(method, params: params, timeoutNanoseconds: 45_000_000_000)
+                return try await self.sendRequest(method, params: params, timeoutNanoseconds:
+                    UInt64(OpenClawGateway.secondsToAnswer(method)) * 1_000_000_000)
             }
             if let gateway = openClaw {
                 gateway.prompts.secureTransport = endpoint.baseURL.scheme == "https" || endpoint.isLiteralLoopback
                 gateway.prompts.gatewayBaseURL = endpoint.baseURL
+                gateway.usageRefreshDelay = .seconds(1)
                 OpenClawQuestionRegistry.register(gateway, baseURL: endpoint.baseURL, http: authenticator.http)
             }
             openClaw?.exchangeTalkOffer = { [weak self] ticket, offer in
@@ -710,6 +742,12 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                 guard self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
                 return data
             }
+            openClaw?.downloadPart = { [weak self] ticket, part, size in
+                guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
+                let data = try await self.authenticator.http.openClawArtifact(ticket, size: size, part: part)
+                guard self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
+                return data
+            }
             openClaw?.publish = { [weak self] messages in
                 self?.accept(messages, epoch: epoch)
             }
@@ -719,11 +757,14 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             do {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
+                    let limit = self?.openClaw?.maximumFrameBytes ?? DirectHermesWire.maximumMessageBytes
                     let data: Data
                     switch message {
-                    case .data(let bytes): data = bytes
+                    case .data(let bytes):
+                        guard bytes.count <= limit else { throw DirectHermesError.messageTooLarge }
+                        data = bytes
                     case .string(let text):
-                        guard text.utf8.count <= DirectHermesWire.maximumMessageBytes else { throw DirectHermesError.messageTooLarge }
+                        guard text.utf8.count <= limit else { throw DirectHermesError.messageTooLarge }
                         data = Data(text.utf8)
                     @unknown default: throw DirectHermesError.invalidResponse
                     }
@@ -876,21 +917,11 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         guard generation == epoch, !terminallyClosed else { return }
         if let openClaw {
             serverRequestState.retire(id: request.id, method: request.method)
-            guard let resolution = try? openClaw.prompts.resolve(request, response: response) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.generation == epoch, self.openClaw === openClaw,
-                      let parent = openClaw.promptParent(resolution.physicalID), parent.id == request.sessionID,
-                      let origin = openClaw.sessions[resolution.physicalID] else { return }
-                do {
-                    try await openClaw.refresh(origin)
-                    guard self.generation == epoch, self.openClaw === openClaw,
-                          openClaw.promptParent(resolution.physicalID) === parent else { return }
-                    _ = try await openClaw.call(resolution.method, resolution.params)
-                }
-                catch {
-                    guard self.generation == epoch else { return }
-                    self.closeConnection(.disconnected(outcomeUnknown: true), notify: true)
-                }
+                guard let self, self.generation == epoch, self.openClaw === openClaw else { return }
+                let settled = await openClaw.answer(request, response: response)
+                guard !settled, self.generation == epoch else { return }
+                self.closeConnection(.disconnected(outcomeUnknown: true), notify: true)
             }
             return
         }
@@ -997,7 +1028,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     private func expire(id: String, epoch: UUID) {
         guard generation == epoch, let request = pending[id] else { return }
         finish(id: id, result: .failure(.timedOut(outcomeUnknown: request.sendStarted && !request.readOnly)))
-        if request.sendStarted {
+        if request.sendStarted, !request.expiresAlone {
             // Also unpark a stalled send before any queued action could be sent.
             closeConnection(.timedOut(outcomeUnknown: false), notify: true)
         }

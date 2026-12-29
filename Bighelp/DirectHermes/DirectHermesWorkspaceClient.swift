@@ -55,9 +55,24 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
             return self.owner == self.capturedOwner
         })
     }
+    /// What Settings › Voice and a bot's Default Voice edit on this computer: a Gateway's own speech
+    /// providers on OpenClaw, else `hermes`, which also speaks the sample for both.
+    func voiceSettings(hermes: any VoiceSettingsClient) -> any VoiceSettingsClient {
+        guard let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw else { return hermes }
+        return OpenClawVoiceSettingsClient(gateway: { [weak self, weak client] in
+            guard let self, self.owner == self.capturedOwner else { return nil }
+            return client?.openClaw
+        }, sample: hermes)
+    }
     var voiceFeatures: Set<String>? {
-        guard (rpc as? DirectHermesClient)?.openClaw?.supportsTalk == true else { return nativeContext?.features }
-        return (nativeContext?.features ?? []).union(["native-voice-v1"])
+        guard let gateway = (rpc as? DirectHermesClient)?.openClaw, gateway.supportsTalk else { return nativeContext?.features }
+        return (nativeContext?.features ?? []).union(gateway.voiceFeatures)
+    }
+    /// Whether `agents.activity` answers here: the plugin's route on Hermes, the Gateway's own
+    /// lists on OpenClaw.
+    var readsBotChatActivity: Bool {
+        (rpc as? DirectHermesClient)?.openClaw != nil
+            || nativeContext?.features.contains(DirectHermesBotChatActivityClient.feature) == true
     }
     var nativeContext: DirectHermesNativeContext? { nativePlugin?.context }
 
@@ -109,12 +124,17 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         if let client = rpc as? DirectHermesClient, client.savedConnection.isOpenClaw {
             guard let gateway = client.openClaw else { throw WorkspaceClientError.transportUnavailable }
             switch operation {
-            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose:
+            case .nativeVoiceStatus, .nativeVoiceOffer, .nativeVoicePoll, .nativeVoiceClose, .nativeVoiceTranscript:
                 if try await gateway.handlesTalk(operation.rawValue, payload, hasCompanion: nativeContext?.features.contains("native-voice-v1") == true) {
                     let result = try await gateway.talk(operation.rawValue, payload)
                     try check(expectedOwner)
                     guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                     return result
+                }
+                // A call the Gateway doesn't own (Gemini through Bighelp extras) has its lines saved
+                // only by extras that can. Refused, the journal lets them go instead of asking for half an hour.
+                if operation == .nativeVoiceTranscript, nativeContext?.features.contains(LiveVoiceSpokenTurns.feature) != true {
+                    throw WorkspaceClientError.rejected(code: "voice_history_unavailable")
                 }
             case .botChatCreate:
                 // The catalog will use the idempotent native session key.
@@ -162,6 +182,16 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 try check(expectedOwner)
                 guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
                 return result
+            case .agentsActivity:
+                let result = try await gateway.botActivity(payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
+            case .teamSettings:
+                let result = try await gateway.team(payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return result
             case .agentsToday, .agentsTodayDetail:
                 let result = try await gateway.today(payload, detail: operation == .agentsTodayDetail)
                 try check(expectedOwner)
@@ -184,7 +214,14 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 http: transport, owner: capturedOwner, currentOwner: currentOwner
             )
             nativePlugin = plugin
-            let result = try await plugin.perform(operation, payload: payload)
+            let result: [String: BighelpJSONValue]
+            do {
+                result = try await plugin.perform(operation, payload: payload)
+            } catch WorkspaceClientError.unavailable where capturedOwner.isOpenClaw
+                && [.nativeVoiceGeminiStatus, .nativeVoiceGeminiOffer].contains(operation) {
+                // Gemini's calls are the optional plugin's alone. Without it there is nothing to update.
+                throw WorkspaceClientError.rejected(code: "voice_provider_openclaw_needs_plugin")
+            }
             try check(expectedOwner)
             return result
         }
@@ -433,6 +470,8 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                            allowed: ["profile", "source", "close_on_disconnect", "cwd", "cwd_explicit",
                                      "omit_messages", "title", "hidden", "follow_profile_config",
                                      "model", "provider", "reasoning_effort", "fast", "idempotency_key",
+                                     // OpenClaw only, never sent to Hermes: a worktree made with its chat.
+                                     "openclaw_worktree",
                                      // Hermes v1 canonical create contract. These are
                                      // only sent after an older host rejects the
                                      // legacy names above as invalid_params.

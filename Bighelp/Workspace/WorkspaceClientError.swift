@@ -16,12 +16,12 @@ enum WorkspaceClientError: Error, Equatable, LocalizedError, Sendable {
         switch self {
         case .unavailable(let reason): reason.message
         case .ownerChanged: "The selected computer or connection changed. Reopen this screen before continuing."
-        case .authenticationRequired: "Sign in to this Hermes computer again."
+        case .authenticationRequired: "Sign in to this computer again."
         case .invalidRequest: "This computer request is invalid."
-        case .invalidResponse: "Hermes returned an unsupported or invalid response."
+        case .invalidResponse: "The computer returned an unsupported or invalid response."
         case .transportUnavailable: "The computer is unavailable. Check its connection and try again."
         case .rejected(let code, let message):
-            Self.workspaceFilesMessage(code) ?? message.sentence ?? "Hermes rejected this operation."
+            Self.workspaceFilesMessage(code) ?? message.sentence ?? "The computer rejected this operation."
         case .conflict: "The computer state changed. Reload it before applying your changes."
         case .outcomeUnknown: "The computer did not confirm this action. Check its current state before trying again."
         case .capacityExceeded: "This operation exceeds the supported size or capacity."

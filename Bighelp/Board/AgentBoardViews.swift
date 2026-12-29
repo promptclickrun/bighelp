@@ -463,6 +463,8 @@ struct BoardStateBanner: View {
             Label(message, systemImage: "exclamationmark.triangle")
                 .font(.bighelp(.subheadline))
                 .foregroundStyle(theme.secondaryText)
+        case .unavailable where context.store.needsOpenClawPlugin:
+            openClawPlugin
         case .unavailable where context.store.isDisconnected:
             Label("Connect to your Hermes computer to see this.", systemImage: "bolt.horizontal.circle")
                 .font(.bighelp(.subheadline))
@@ -472,6 +474,25 @@ struct BoardStateBanner: View {
         case .idle, .loaded:
             EmptyView()
         }
+    }
+
+    /// An OpenClaw computer without the optional plugin, which is set up on the computer.
+    private var openClawPlugin: some View {
+        VStack(alignment: .leading, spacing: BighelpTokens.space12) {
+            Label(OpenClawPlugin.needed(for: .boards), systemImage: "puzzlepiece.extension")
+                .font(.bighelp(.headline))
+                .foregroundStyle(theme.primaryText)
+            if let guide = OpenClawPlugin.guide {
+                Link(OpenClawPlugin.guideTitle, destination: guide)
+                    .font(.bighelp(.subheadline).weight(.semibold))
+                    .tint(theme.action)
+            }
+        }
+        .padding(BighelpTokens.space16)
+        .background(RoundedRectangle(cornerRadius: BoardBlockMetrics.cardRadius, style: .continuous)
+            .strokeBorder(theme.separator))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("board.openclaw-plugin")
     }
 
     /// The host (a Mac, a server or a cloud sandbox) runs an older plugin.

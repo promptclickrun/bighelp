@@ -19,6 +19,46 @@ struct ChatReplyReaderTests {
         #expect(voice.rates == [1.15])
     }
 
+    /// An OpenClaw computer with no speech provider reads nothing. Auto TTS says why once while the chat is
+    /// open. Speak still reads, with the phone's own voice, so it has nothing to say.
+    @Test func aComputerWithNoVoiceSaysWhyNothingWasRead() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        voice.errorToThrow = DirectHermesVoiceError.voiceNotSetUp
+        let why = DirectHermesVoiceError.voiceNotSetUp.localizedDescription
+        func turn(_ id: String) async {
+            reader.update(reply: nil, isTurnActive: true, isOn: true, rate: 1) { voice }
+            reader.update(reply: reply(id, "Answer " + id), isTurnActive: false, isOn: true, rate: 1) { voice }
+            await settle()
+        }
+        reader.update(reply: nil, isTurnActive: false, isOn: true, rate: 1) { voice }
+        await turn("r1")
+        #expect(reader.voiceNote == why && !reader.isReading)
+        reader.dismissVoiceNote()
+        await turn("r2")
+        #expect(voice.spoken.count == 2 && reader.voiceNote == nil, "Auto TTS said it twice in one chat")
+        // The chat opened again starts over.
+        reader.reset()
+        let phone = ReplySpeechSpy()
+        reader.toggleSpeaking(reply("r2", "Answer r2"), with: HostReplySpeechOutput(host: voice, system: phone), rate: 1)
+        await settle()
+        #expect(phone.spoken == ["Answer r2"] && reader.voiceNote == nil)
+        reader.reset()
+        reader.update(reply: nil, isTurnActive: false, isOn: true, rate: 1) { voice }
+        await turn("r3")
+        #expect(reader.voiceNote == why)
+    }
+
+    /// Any other failure stays quiet, as before. Hermes never says `voiceNotSetUp`.
+    @Test func anotherFailureToReadStaysQuiet() async {
+        let reader = ChatReplyReader()
+        let voice = ReplySpeechSpy()
+        voice.errorToThrow = WorkspaceClientError.transportUnavailable
+        reader.toggleSpeaking(reply("r1", "Hello"), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Hello"] && reader.voiceNote == nil && !reader.isReading)
+    }
+
     @Test func opensQuietOnWhatTheChatAlreadyHolds() async {
         let reader = ChatReplyReader()
         let voice = ReplySpeechSpy()

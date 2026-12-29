@@ -134,6 +134,8 @@ struct WorktreeManagementView: View {
             } footer: {
                 if snapshot.openClawAccess == nil {
                     Text("Removal is non-force by default and never targets the main or a locked worktree. Hermes refuses worktrees with uncommitted changes.")
+                } else if !snapshot.openClawManages {
+                    Text("New chat makes a worktree together with its chat. Adding or removing one here needs this computer added with Manage this Gateway on.")
                 } else {
                     Text("Only manual, unprotected worktrees can be removed. OpenClaw checks for unsaved work.")
                 }

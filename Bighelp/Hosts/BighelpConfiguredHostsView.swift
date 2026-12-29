@@ -162,6 +162,69 @@ private struct HostRenamePrompt: ViewModifier {
     }
 }
 
+/// An OpenClaw Gateway's version and restart, on the page of the computer in use, and what to change
+/// there when it keeps the optional plugin's tools from the bots. The Gateway
+/// answers on its own connection, and restarts only for a pairing with Manage this Gateway.
+/// Restart Gateway restarts the Gateway process and nothing else on the computer.
+@MainActor
+private struct OpenClawGatewayRows: View {
+    let registry: BighelpHostRegistry
+    @State private var status = OpenClawGatewayStatus()
+    @State private var showsRestart = false
+
+    private var connection: UUID? {
+        registry.selectedWorkspace.flatMap { $0.isConnected ? $0.connectionGeneration : nil }
+    }
+
+    private var service: OpenClawAdministration? {
+        registry.selectedWorkspace?.nativeClient?.gatewayAdministration(profile: "default", current: { true })
+    }
+
+    private func restart() {
+        var send: (@MainActor () async throws -> Void)?
+        if let service { send = { try await service.restartGateway() } }
+        Task { await status.restart(send) }
+    }
+
+    var body: some View {
+        // The row that is always there reads for all of them: a `.task` on a `Group` with nothing in it never
+        // runs, and before the first answer the other rows have nothing to show.
+        LabeledContent("Version", value: status.facts?.version ?? (connection == nil ? String(localized: "Not connected") : "…"))
+            .accessibilityIdentifier("hosts.openclaw.version")
+            // Read again on each connection: the Gateway comes back from a restart with other answers.
+            .task(id: [registry.generation, connection]) {
+                guard connection != nil, let host = registry.selectedHost else { return }
+                await status.read(facts: {
+                    guard let service else { throw WorkspaceClientError.transportUnavailable }
+                    return try await service.gatewayFacts()
+                }, plugin: {
+                    guard let workspace = registry.selectedWorkspace else { throw WorkspaceClientError.transportUnavailable }
+                    return try await workspace.openClawPluginContext(for: host, generation: registry.generation)
+                })
+            }
+            .alert("Restart the OpenClaw Gateway?", isPresented: $showsRestart) {
+                Button("Restart", role: .destructive) { restart() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Bots stop what they are doing, and Bighelp connects again when the Gateway is back. Nothing else on the computer restarts.")
+            }
+        if let update = status.facts?.updateAvailable {
+            LabeledContent("Update available", value: update)
+        }
+        if let toolsNote = status.toolsNote {
+            Label(toolsNote, systemImage: "exclamationmark.triangle")
+                .accessibilityIdentifier("hosts.openclaw.tools")
+        }
+        if status.facts?.canRestart == true, connection != nil {
+            Button("Restart Gateway") { showsRestart = true }
+                .accessibilityIdentifier("hosts.openclaw.restart")
+        }
+        if let note = status.note {
+            Text(note).foregroundStyle(.secondary)
+        }
+    }
+}
+
 /// One computer's page: its name and state (Use this computer when it isn't the one in use), its
 /// updates and restarts (the computer in use, while connected), its name, AI providers and
 /// notifications, its address and sign-in, with Advanced options its Messaging, Upkeep and Setup,
@@ -230,6 +293,9 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                         Text("Chat connects directly to the Gateway. The optional Bighelp plugin adds features such as boards and device access.")
                         if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
                             Link("Optional OpenClaw plugin setup", destination: guide)
+                        }
+                        if isInUse {
+                            OpenClawGatewayRows(registry: registry)
                         }
                     }
                 } else if let operations, operations.ownsScope {

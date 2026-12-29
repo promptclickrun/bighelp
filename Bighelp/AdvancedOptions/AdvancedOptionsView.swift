@@ -62,7 +62,7 @@ struct AdvancedOptionsPage: View {
         .navigationTitle(String(localized: "Advanced Options"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: AdvancedPage.self) { context.page($0) }
-        .task { if !context.usesOpenClaw { await store.refresh() } }
+        .task { await store.refresh() }
         .bighelpSheet(item: $editing) { option in
             AdvancedTextEditor(option: option, store: store)
                 .bighelpSheetSize(.standard)
@@ -86,6 +86,15 @@ struct AdvancedOptionsPage: View {
     @ViewBuilder
     private var content: some View {
         if context.usesOpenClaw {
+            if let message = store.message {
+                banner(message)
+            }
+            // The Gateway answers Approvals only where this pairing can save it (`approvalPolicy`).
+            if store.load == .loaded, store.currentValue(for: AdvancedOptionsCatalog.approvals) != nil {
+                AdvancedGroupCard(group: AdvancedGroup(id: "openclaw.safety", title: String(localized: "Safety"),
+                    rows: [.option(AdvancedOptionsCatalog.approvals)]),
+                    context: context, editing: $editing)
+            }
             AdvancedGroupCard(group: AdvancedGroup(id: "openclaw.bot", title: String(localized: "This bot"),
                 rows: [.sendWhileWorking, .page(.skillsAndTools), .page(.memory)]),
                 context: context, editing: $editing)

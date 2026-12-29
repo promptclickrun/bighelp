@@ -1055,8 +1055,13 @@ enum ChatStopFailure {
 
     static func message(for error: any Error) -> String {
         if let refusal = HermesRefusalMessage.refusal(in: error) {
-            return refusal.text.map { "Hermes refused to stop this turn (\($0)). Try again." }
-                ?? "Hermes refused to stop this turn. Try again."
+            // OpenClaw lets only the device that started a reply stop it. Its adapter says so in whole
+            // sentences, and trying again would not help.
+            if refusal.openClaw, case .rpcRejected(code: 4030, _) = error as? DirectHermesError,
+               let words = refusal.text { return words }
+            let host = refusal.openClaw ? "OpenClaw" : "Hermes"
+            return refusal.text.map { "\(host) refused to stop this turn (\($0)). Try again." }
+                ?? "\(host) refused to stop this turn. Try again."
         }
         switch error as? DirectHermesError {
         case .disconnected, .notConnected, .connectionFailed, .serverUnavailable:

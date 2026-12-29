@@ -102,6 +102,19 @@ final class TodayBoardsStore {
         if allWorked { readAt[scope] = now() }
     }
 
+    /// A computer that has no boards (OpenClaw without the optional plugin). The last computer's go off
+    /// Today: its bots can have the same IDs. They are back at once with that computer.
+    func showNone(scope: String) {
+        guard self.scope != nil || hasRead else { return }
+        generation &+= 1
+        isReading = false
+        // For no computer: this one's own boards come back too, when its plugin was only slow to answer.
+        self.scope = nil
+        boards = [:]
+        hasRead = false
+        tracksUnread = false
+    }
+
     /// One bot's board as its own page shows it now (`TodayBoardsMirror`). A post cleared there, or
     /// an idea answered, is then gone from Today and from All bots at once. Without this they kept
     /// their copy until the next read, a minute later or on a pull down.

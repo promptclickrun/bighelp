@@ -134,7 +134,9 @@ struct OpenClawGatewayTests {
     private let key = "agent:main:bighelp:test"
 
     private func attach(_ gateway: OpenClawGateway) throws -> OpenClawSession {
-        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000)]
+        // A chat with a name: one without is given one after its first message (`OpenClawChatKeepsTests`).
+        let row: Object = ["key": .string(key), "sessionId": .string("a"), "updatedAt": .integer(1_800_000_000_000),
+                           "displayName": .string("Test chat")]
         let session = try gateway.remember(row, profile: "default")
         session.attached = true
         return session
@@ -316,10 +318,15 @@ extension OpenClawGatewayTests {
             #expect(method == "commands.list")
             return .object(["commands": .array([
                 .object(["name": .string("help"), "textAliases": .array([.string("/help"), .string("/h"), .string("/H")])]),
+                .object(["name": .string("new"), "scope": .string("both"), "textAliases": .array([.string("/new")])]),
+                .object(["name": .string("reset"), "scope": .string("both"), "textAliases": .array([.string("/reset")])]),
                 .object(["name": .string("internal"), "scope": .string("native")])])])
         }
         let catalog = try await client.rpc("commands.catalog", [:])
-        #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h"])
+        // And Hermes' /plan, which the adapter answers itself. Never the two that wipe the chat (`turn`).
+        #expect(catalog.object?["pairs"]?.array?.compactMap { $0.array?.first?.string } == ["/help", "/h", "/plan"])
+        let reader = try gateway(scopes: ["operator.read"]) { _, _ in .object(["commands": .array([])]) }
+        #expect(try await reader.rpc("commands.catalog", [:]).object?["pairs"] == .array([]))
     }
 }
 

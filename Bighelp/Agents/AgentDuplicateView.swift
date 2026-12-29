@@ -20,6 +20,10 @@ struct AgentDuplicateView: View {
                     Section {
                         LabeledContent("Source", value: model.source.name)
                         LabeledContent("New profile", value: plan.destinationProfileID)
+                        if model.owner.isOpenClaw {
+                            Text("Choose an identifier that has never been used on this Gateway. OpenClaw can reuse the previous bot’s files, identity and sign-ins.")
+                                .font(.bighelp(.footnote)).foregroundStyle(theme.warning)
+                        }
                         if plan.offersPrivateCopy {
                             option("Agent credentials", \.includesCredentials)
                             option("Workspace skills", \.includesSkills)

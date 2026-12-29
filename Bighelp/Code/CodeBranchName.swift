@@ -29,6 +29,21 @@ enum CodeBranchName {
         return name.isEmpty ? "session" : String(name.prefix(80))
     }
 
+    /// An OpenClaw computer names a worktree's branch itself: `openclaw/` and the worktree's name.
+    static let openClawPrefix = "openclaw/"
+
+    /// The worktree's name on an OpenClaw computer for `branch`, in the characters OpenClaw takes. One the
+    /// repository has gets a number after it; nil when it must be exactly this one (`isChosen`).
+    static func openClawName(for branch: String, in snapshot: StockGitSnapshot?, isChosen: Bool = false) -> String? {
+        let last = worktreeName(for: branch).lowercased().map { $0 == "." || $0 == "_" ? "-" : $0 }
+        let trimmed = String(last.drop { $0 == "-" }.prefix(60))
+        let name = trimmed.isEmpty ? "session" : trimmed
+        let branches = (snapshot?.branches ?? []).map(\.name).filter { $0.hasPrefix(openClawPrefix) }
+        let taken = (snapshot?.openClawWorktreeNames ?? []).union(branches.map { String($0.dropFirst(openClawPrefix.count)) })
+        guard taken.contains(name) else { return name }
+        return isChosen ? nil : (2...999).lazy.map { "\(name)-\($0)" }.first { !taken.contains($0) }
+    }
+
     /// Up to five words that say what the change is, lowercase ASCII joined by "-".
     private static func slug(for text: String) -> String {
         let words = text.lowercased()

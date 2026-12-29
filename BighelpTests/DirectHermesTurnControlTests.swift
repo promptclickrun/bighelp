@@ -147,6 +147,11 @@ struct DirectHermesTurnControlTests {
     @Test(arguments: [
         (DirectHermesError.rpcRejected(code: 4001, message: .init("stale_generation")),
          "Hermes refused to stop this turn (stale_generation). Try again."),
+        (DirectHermesError.rpcRejected(code: -32000, message: .init("busy", openClaw: true)),
+         "OpenClaw refused to stop this turn (busy). Try again."),
+        // OpenClaw's adapter words a Stop that only another device can make: no "Try again".
+        (DirectHermesError.rpcRejected(code: 4030, message: .init("Only that device can stop it.", openClaw: true)),
+         "Only that device can stop it."),
         (DirectHermesError.disconnected(outcomeUnknown: true),
          "Stop didn't reach the computer: the connection dropped. Try again."),
         (DirectHermesError.invalidResponse,

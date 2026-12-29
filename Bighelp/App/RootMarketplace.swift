@@ -78,7 +78,8 @@ extension RootShellView {
     /// A bot's Connections: this device's access and the apps the bot can use, as Settings › Apps & skills
     /// lists them. Its skills and plugins are in its Marketplace, and its saved logins have their own row.
     func makeBotConnections(for agentID: String) -> AnyView {
-        AnyView(AppsHubView(native: connectorAppsModel(), composio: composioAppsModel(for: agentID)) {
+        AnyView(AppsHubView(native: connectorAppsModel(), composio: composioAppsModel(for: agentID),
+                            offersApps: offersHermesApps) {
             NavigationLink {
                 PermissionsSettingsView(center: permissionCenter)
             } label: {

@@ -1178,7 +1178,8 @@ struct ChatView: View {
                 try await client.compact(conversationID: model.conversationID)
             } catch is CancellationError {
             } catch {
-                compactError = "Hermes couldn't compact this chat. Try again when the bot isn't replying."
+                compactError = DirectHermesCompaction.failure(
+                    error, openClaw: model.nativeConversationClient?.usesOpenClaw == true)
             }
         }
     }
@@ -1343,7 +1344,9 @@ struct ChatView: View {
         } else {
             VStack(alignment: .leading, spacing: BighelpTokens.space8) {
                 Text("Context window").bighelpFont(.label, weight: .semibold)
-                Text("Hermes reports this chat's context size after the bot's next reply.")
+                Text(model.nativeConversationClient?.usesOpenClaw == true
+                     ? "This chat's context size shows after the bot's next reply."
+                     : "Hermes reports this chat's context size after the bot's next reply.")
                     .bighelpFont(.metadata)
                     .foregroundStyle(theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

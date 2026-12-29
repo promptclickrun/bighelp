@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Companion } from "./companion/client.mjs";
+import { brief, chatBrief, unattendedTools } from "./brief.mjs";
+import { Worker } from "./companion/client.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url)));
 const prefix = "/api/plugins/loopdy";
@@ -33,6 +34,49 @@ function scope(ctx, runtime) {
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
 }
 
+// A scheduled task's own run: the Gateway's scheduler started it in that job's session, and
+// nobody is at the other end. The Gateway states where a run came from; a session key alone
+// can be anyone's. It gets the tools that need no chat, and its result alerts the phone.
+// A messaging channel in its context is where the result goes: a person writing there has a
+// run of their own, from "external_user". A task someone else made has senderIsOwner false.
+function scheduled(ctx, runtime) {
+  if (!runtime || ctx.sandboxed || ctx.readOnly || ctx.oneShotCliRun || ctx.memoryFlush ||
+      ctx.hookInvocation?.cacheOnly || ctx.requesterProfile || ctx.senderIsOwner === false) return;
+  const from = ctx.inputProvenance;
+  if (from?.kind !== "internal_system" || from.sourceTool !== "cron" || typeof from.jobId !== "string") return;
+  const { agentId, sessionKey } = ctx;
+  if (!runtime.profiles.has(agentId) || typeof ctx.sessionId !== "string" || !sessionId.test(ctx.sessionId) ||
+      sessionKey !== "agent:" + agentId + ":cron:" + from.jobId + ":run:" + ctx.sessionId) return;
+  return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId, source: "cron" };
+}
+
+// OpenClaw builds a run's tool list without waiting, and a dashboard key can be any
+// chat made in the Control UI. Only a fork already checked gets the tools listed: the
+// app's note before each message checks it, so a fork has them from its first turn.
+function listed(ctx, runtime, binding) {
+  return !ctx.sessionKey.startsWith("agent:" + ctx.agentId + ":dashboard:") || runtime.forks.has(binding.sessionId);
+}
+
+const escaped = text => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+
+// Whether the Gateway's own tool lists let this agent have the optional Bighelp tools.
+// It reads the global and the agent's lists only. A run that gets the tools corrects it.
+export function toolsAllowed(config, agentId, names) {
+  const ours = ["bighelp", "group:plugins", ...names];
+  const lists = [config.tools, config.agents?.entries?.[agentId]?.tools].filter(Boolean);
+  const any = entries => Array.isArray(entries) && entries.some(entry => {
+    const pattern = new RegExp("^" + String(entry).trim().toLowerCase().split("*").map(escaped).join(".*") + "$");
+    return ours.some(name => pattern.test(name));
+  });
+  const all = entries => Array.isArray(entries) && entries.some(entry =>
+    ["*", "bighelp", "group:plugins"].includes(String(entry).trim().toLowerCase()));
+  if (lists.some(list => all(list.deny))) return false;
+  const grants = list => list.profile === "full" || any(list.allow) || any(list.alsoAllow);
+  const own = lists[lists.length - 1];
+  // An agent's own allow list replaces what it inherits.
+  return lists.length > 0 && (Array.isArray(own.allow) && own !== config.tools ? any(own.allow) : lists.some(grants));
+}
+
 // A key survives reset and can be chosen by other Gateway clients. Bind the
 // exact physical chat and its operator before using personal data or tools.
 export function eligible(entry, id) {
@@ -54,6 +98,14 @@ async function currentSession(api, runtime, ctx) {
   const entry = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
   if (!eligible(entry, ctx.sessionId)) return false;
   if (!sessionKey.startsWith("agent:" + agentId + ":dashboard:")) return true;
+  const fork = await bighelpFork(session, storePath, agentId, sessionKey, entry);
+  runtime.forks.delete(ctx.sessionId);
+  if (fork) runtime.forks.set(ctx.sessionId, true);
+  if (runtime.forks.size > 256) runtime.forks.delete(runtime.forks.keys().next().value);
+  return fork;
+}
+
+async function bighelpFork(session, storePath, agentId, sessionKey, entry) {
   // A dashboard chat only inherits Bighelp tools through an intact chain
   // of Gateway-created forks of a private operator chat.
   let parent = entry;
@@ -108,18 +160,37 @@ function start(api, sdk, { stateDir, config }) {
     profiles.set(agentId, profile);
     paths[profile] = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   }
-  const worker = new Companion(options, join(stateDir, "bighelp", primary));
-  const runtime = { worker, profiles, config, tools: [] };
-  runtime.ready = worker.call({ op: "init", profiles: paths, defaultProfile: "default",
-    gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
+  const allowed = new Set([...profiles].filter(([agentId]) =>
+    toolsAllowed(config, agentId, manifest.contracts.tools)).map(([, profile]) => profile));
+  for (const [agentId, profile] of profiles) {
+    if (!allowed.has(profile)) {
+      api.logger.warn("Bighelp tools are off for agent " + agentId + ": the Gateway's tool lists don't name them. " +
+        "Add \"bighelp\" to tools.alsoAllow (or to that agent's tools.allow) in openclaw.json.");
+    }
+  }
+  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
+    runs: new Map(), ended: new Set(), settled: new Map(), turns: new Map(), models: new Map(), helpers: new Map(),
+    children: new Map(), approvals: new Map(), telling: new Map(), speaking: new Map() };
+  // An alert is titled with the agent's own name. The primary agent's profile is always "default".
+  const names = Object.fromEntries([...profiles].map(([agentId, profile]) =>
+    [profile, String(config.agents?.entries?.[agentId]?.name ?? "").trim().slice(0, 80) || agentId]));
+  const observes = config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess === true;
+  if (!observes) {
+    api.logger.warn("Bighelp can't alert for replies, approvals or questions: hooks.allowConversationAccess " +
+      "is off for the bighelp plugin in openclaw.json.");
+  }
+  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed], names, observes,
+    gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
+    allowWorkspaceWrites: options.allowWorkspaceWrites === true };
+  runtime.init = init;
+  runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
         manifest.contracts.tools.some(name => !names.has(name))) {
       throw new Error("Unexpected Bighelp plugin tools");
     }
     runtime.tools = tools;
-    return runtime;
-  });
+  }, line => api.logger.warn(line));
   return runtime;
 }
 
@@ -157,7 +228,49 @@ async function bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
   await runtime.worker.call(binding);
-  return true;
+  return { ...lookup, sessionKey: row.sessionKey };
+}
+
+// A call's finished lines, as ordinary messages of its chat. Each has its own key, so the
+// Gateway keeps one copy however often a line is written.
+function spokenMessages(voiceId, lines) {
+  const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  return lines.map(({ id, role, text, at }) => ({ message: { role, content: [{ type: "text", text }],
+    timestamp: Math.round(at * 1000), idempotencyKey: "bighelp-voice:" + voiceId + ":" + id,
+    // Said by the voice model: no agent model wrote it.
+    ...(role === "assistant" ? { api: "openai-responses", provider: "bighelp", model: "live-voice", usage: none,
+      stopReason: "stop" } : {}) } }));
+}
+
+// The worker said which lines are new. They are written here, only while no turn runs in the
+// chat: a line must never land between a turn's tool call and its result.
+async function saveSpoken(runtime, sdk, chat, profile, reply) {
+  const value = JSON.parse(Buffer.from(reply.body, "base64").toString("utf8"));
+  const { lines = [], ...answer } = value;
+  if (lines.length) {
+    try {
+      const busy = await sdk.dispatch("sessions.describe", { key: chat.sessionKey }, { timeoutMs: 10000 });
+      if (!busy?.ok || busy.payload?.session?.sessionId !== chat.sessionId || busy.payload.session.hasActiveRun) throw new Error();
+      const saved = await sdk.append({ ...chat, messages: spokenMessages(answer.voiceId, lines) });
+      if (saved.length !== lines.length) throw new Error();
+    } catch {
+      await runtime.worker.call({ op: "voice_release", profile, sessionId: chat.sessionId, voiceId: answer.voiceId,
+        ids: lines.map(line => line.id) }, 3000).catch(() => {});
+      return;
+    }
+  }
+  return Buffer.from(JSON.stringify(answer));
+}
+
+// Work for one chat, one after another in the order it was asked for.
+function inOrder(queues, id, work) {
+  const turn = (queues.get(id) ?? Promise.resolve()).then(work);
+  const over = turn.catch(() => {}).then(() => {
+    if (queues.get(id) === over) queues.delete(id);
+  });
+  queues.set(id, over);
+  return turn;
 }
 
 async function http(api, sdk, runtime, req, res) {
@@ -192,23 +305,34 @@ async function http(api, sdk, runtime, req, res) {
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks);
-  await runtime.ready;
+  await runtime.worker.ready();
   await authority.revalidate(authority.requiredGrantPluginId);
   const sessionPost = req.method === "POST" &&
-    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/offer|image-drafts\/[^/]+)$/.test(path);
+    /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/(?:offer|transcript)|image-drafts\/[^/]+)$/.test(path);
   const sessionNotice = ["PUT", "POST"].includes(req.method) &&
     /\/notifications\/enrollments\/[^/]+\/(?:sessions|work|live-activities\/[^/]+)$/.test(path);
+  let chat;
   if (sessionPost || sessionNotice) {
     const profiles = new URL(req.url, "http://bighelp.invalid").searchParams.getAll("profile");
     const noticeProfile = sessionNotice ? profiles[0] ?? "default" : undefined;
-    if (profiles.length > 1 || !await bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)) {
-      return fail(res, 404, "session_not_found");
-    }
+    chat = profiles.length > 1 ? undefined : await bindHttp(runtime, api, sdk, path, body, authority, noticeProfile);
+    if (!chat) return fail(res, 404, "session_not_found");
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
-  const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
-    headers: forwarded, body: body.toString("base64") });
-  authority.assertCurrent(authority.requiredGrantPluginId);
+  const answered = async () => {
+    const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
+      headers: forwarded, body: body.toString("base64") });
+    authority.assertCurrent(authority.requiredGrantPluginId);
+    if (reply.status !== 200 || !spoken) return reply;
+    const answer = await saveSpoken(runtime, sdk, chat, runtime.profiles.get(chat.agentId), reply);
+    return answer && { ...reply, body: answer.toString("base64") };
+  };
+  // The worker claims a call's lines, and gives them back when they can't be written. The same
+  // lines sent again in between would be told that the chat has them.
+  const spoken = path.endsWith("/voice/transcript");
+  const reply = spoken ? await inOrder(runtime.speaking, chat.sessionId, answered) : await answered();
+  // The app sends the lines again when the turn has ended.
+  if (!reply) return fail(res, 409, "voice_chat_busy");
   res.setHeader("cache-control", "no-store");
   for (const key of ["content-type", "etag", "x-loopdy-request-id"]) {
     if (reply.headers[key]) res.setHeader(key, reply.headers[key]);
@@ -216,6 +340,22 @@ async function http(api, sdk, runtime, req, res) {
   res.statusCode = reply.status;
   res.end(Buffer.from(reply.body, "base64"));
   return true;
+}
+
+// OpenClaw cuts the middle out of a tool result longer than its limit for the
+// run's model (docs: Tools, "Large tool results"). A card cut that way can't be drawn.
+function resultLimit(contextTokens) {
+  if (!(contextTokens > 0)) return 64000;
+  return contextTokens < 100000 ? 16000 : contextTokens < 200000 ? 32000 : 64000;
+}
+
+function details(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
 }
 
 function finalText(messages) {
@@ -231,6 +371,34 @@ function finalText(messages) {
   return "";
 }
 
+// What one finished model request says about the context: the card's model and context lines.
+function modelFacts(message, ctx) {
+  const used = message.usage?.contextUsage?.promptTokens ?? message.usage?.input;
+  return { model: String(message.model ?? ctx.modelId ?? "").slice(0, 96),
+    window: ctx.contextTokenBudget > 0 ? ctx.contextTokenBudget : undefined,
+    used: Number.isInteger(used) && used > 0 ? used : undefined };
+}
+
+// The only tool arguments an observer is told: what the person is asked, and what a helper is for.
+function asked(params) {
+  const rows = Array.isArray(params?.questions) ? params.questions.map(row => row?.question) :
+    [params?.requiredAction?.instructions ?? params?.requiredAction?.reason];
+  return rows.filter(text => typeof text === "string" && text.trim()).slice(0, 8).map(text => text.slice(0, 400));
+}
+
+function bounded(map, limit = 256) {
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
+
+// What `work` gives, or nothing when it takes longer than that.
+function within(ms, work) {
+  let timer;
+  return Promise.race([work, new Promise(resolve => timer = setTimeout(resolve, ms))]).finally(() => clearTimeout(timer));
+}
+
+// How OpenClaw names the ends that nothing went wrong in: a stop, or a newer message in its place.
+const cancelled = new Set(["superseded", "cancelled", "aborted"]);
+
 export function register(api, sdk) {
   // CLI metadata registration has no runtime. Resolve lazily for per-turn
   // registrations, or use the service's authoritative state directory.
@@ -242,13 +410,11 @@ export function register(api, sdk) {
     id: "bighelp",
     start(ctx) {
       key = workerKey(ctx.stateDir);
-      owned = start(api, sdk, ctx);
-      const current = owned;
-      workers.set(key, current);
-      current.ready.catch(() => {
-        if (workers.get(key) === current) workers.delete(key);
-        current.worker.close();
-        ctx.serviceHealth?.reportFailure(new Error("Check the Bighelp companion installation."));
+      const runtime = owned = start(api, sdk, ctx);
+      workers.set(key, owned);
+      // The runtime stays: a later request starts the worker again.
+      owned.worker.ready().catch(() => {
+        if (owned === runtime) ctx.serviceHealth?.reportFailure(new Error("Check the Bighelp companion installation."));
       });
     },
     stop() {
@@ -270,70 +436,264 @@ export function register(api, sdk) {
       }
     },
   });
-  api.registerTool(ctx => {
+  // Two registrations, so a scheduled task is told only about the tools it has.
+  const unattended = new Set(unattendedTools);
+  const offer = (names, guidance, anywhere) => api.registerTool(ctx => {
     const runtime = current();
-    const binding = scope(ctx, runtime);
-    if (!binding) return null;
+    const run = anywhere ? scheduled(ctx, runtime) : undefined;
+    const binding = run ?? scope(ctx, runtime);
+    if (!binding || (!run && !listed(ctx, runtime, binding))) return null;
     const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
-    return runtime.tools.map(tool => ({
+    return runtime.tools.filter(tool => names.includes(tool.name)).map(tool => ({
       ...tool,
       label: tool.name,
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
-        if (!await currentSession(api, runtime, chat) || workers.get(key) !== runtime) {
+        if (!(run || await currentSession(api, runtime, chat)) || workers.get(key) !== runtime) {
           throw new Error("Bighelp session is unavailable");
         }
         await runtime.worker.call({ op: "session", ...binding });
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
         ctx.assertMemoryAudienceCurrent?.();
-        const text = await runtime.worker.call({ op: "tool", ...binding,
-          runId: ctx.runId, name: tool.name, args, toolCallId }, 365000, signal);
+        const text = await runtime.worker.call({ op: "tool", ...binding, runId: ctx.runId, name: tool.name,
+          args, toolCallId, resultLimit: resultLimit(runtime.budgets.get(binding.sessionId)) }, 365000, signal);
         ctx.assertInvocationCurrent?.();
-        return { content: [{ type: "text", text }], details: JSON.parse(text) };
+        return { content: [{ type: "text", text }], details: details(text) };
       },
     }));
-  }, { names: manifest.contracts.tools, optional: true });
+  }, { names, optional: true, promptGuidance: guidance });
+  offer(manifest.contracts.tools.filter(name => unattended.has(name)), brief, true);
+  offer(manifest.contracts.tools.filter(name => !unattended.has(name)), chatBrief, false);
 
-  // These observations must not fail a chat or an unrelated tool when the optional
-  // companion is offline. Never pass arbitrary tool arguments or results to observers.
-  function hook(eventName, observe) {
-    api.on(eventName, async (event, ctx) => {
+  // What the worker is told about a chat goes out in the order it happened, and no hook waits for
+  // it. A worker that is down, slow or still starting must never hold up a chat or a tool that has
+  // nothing to do with Bighelp: OpenClaw blocks a tool whose hook takes over 15 seconds.
+  const tell = (runtime, binding, runId, name, fields, check) => inOrder(runtime.telling, binding.sessionId, async () => {
+    if (workers.get(key) !== runtime || (check && !await check())) return;
+    // A worker started since the turn began doesn't know the chat yet.
+    await runtime.worker.call({ op: "session", ...binding }, 3000);
+    return await runtime.worker.call({ op: "event", ...binding, name, runId, ...fields }, 3000);
+  }).catch(() => api.logger.warn("Bighelp companion observer unavailable"));
+
+  // Never pass arbitrary tool arguments or results to observers.
+  function hook(eventName, observe, everyRun) {
+    api.on(eventName, (event, ctx) => {
       const runtime = current();
+      everyRun?.(runtime, ctx);
       const binding = scope(ctx, runtime);
       if (!binding || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
-      try {
-        await runtime.ready;
-        if (!await currentSession(api, runtime, ctx) || workers.get(key) !== runtime) return;
-        ctx.hookInvocation?.assertActive();
-        ctx.assertMemoryAudienceCurrent?.();
-        await runtime.worker.call({ op: "session", ...binding }, 3000);
-        const send = (name, fields) => {
-          ctx.hookInvocation?.assertActive();
-          return runtime.worker.call({ op: "event", ...binding, name,
-            runId: ctx.runId ?? event.runId, ...fields }, 3000);
-        };
-        return await observe(event, send, ctx);
-      } catch {
-        api.logger.warn("Bighelp companion observer unavailable");
-      }
+      const runId = ctx.runId ?? event.runId;
+      const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
+      const isCurrent = () => currentSession(api, runtime, chat);
+      return observe(event, { runtime, binding, runId, ctx, isCurrent, tell: (name, fields) =>
+        tell(runtime, binding, runId, name, fields, async () => {
+          if (!await isCurrent()) return false;
+          ctx.assertMemoryAudienceCurrent?.();
+          return true;
+        }) });
     });
   }
-  hook("before_prompt_build", async (event, send, ctx) => {
-    const latest = event.messages?.findLast(message => message?.role === "user");
-    const text = event.currentUserMessage ?? (typeof latest?.content === "string" ? latest.content : "");
-    await send("start", { text });
-    const brief = await send("brief");
-    ctx.hookInvocation?.assertActive();
-    return { prependContext: brief };
+  // A turn is followed from its first prompt until its run has settled. OpenClaw can build the prompt
+  // and end the attempt several times in one run: a request tried again, or another model's turn.
+  function follow({ runtime, binding, runId, ctx, isCurrent }) {
+    if (!runId || runtime.ended.has(runId)) return;
+    if (!runtime.runs.has(runId)) runtime.runs.set(runId, { binding, isCurrent, sessionKey: ctx.sessionKey });
+    bounded(runtime.runs);
+    return runtime.runs.get(runId);
+  }
+  // Told once per run, however many attempts it took.
+  function finish(runtime, runId, name, text) {
+    const run = runtime.runs.get(runId);
+    if (!run) return;
+    runtime.runs.delete(runId);
+    runtime.settled.delete(runId);
+    runtime.models.delete(runId);
+    runtime.helpers.delete(runId);
+    if (runtime.turns.get(run.sessionKey) === runId) runtime.turns.delete(run.sessionKey);
+    runtime.ended.add(runId);
+    bounded(runtime.ended);
+    // A stop has no words, so it's told whatever became of the chat.
+    const check = name === "cancel" ? undefined : run.isCurrent;
+    if (run.facts && check) tell(runtime, run.binding, runId, "model", run.facts, check);
+    tell(runtime, run.binding, runId, name, text === undefined ? {} : { text }, check);
+  }
+
+  // Every attempt of the run is over. Until then a refused request is only one that may be tried
+  // again, on this model or another: agent_end calls it a success with no reply, and "finishing"
+  // names its error.
+  function settle(runtime, runId, { phase, data }) {
+    const { reason } = sdk.outcome({ phase, data });
+    const { disposition, text } = data.terminalReply ?? {};
+    // The reply is agent_end's, or the Gateway's own when that attempt's agent_end is still to come.
+    if (reason === "completed") {
+      finish(runtime, runId, "end", runtime.runs.get(runId)?.reply || (disposition === "visible" ? String(text ?? "") : ""));
+    } else if (cancelled.has(reason)) finish(runtime, runId, "cancel");
+    // The notice is written for the person. The error can list every provider that was tried.
+    else finish(runtime, runId, "error", String(data.errorNotice ?? data.error ?? "").slice(0, 300));
+  }
+
+  hook("before_prompt_build", async (event, turn) => {
+    const { runtime, runId, ctx, isCurrent, tell } = turn;
+    if (!await isCurrent().catch(() => false)) return;
+    const first = !runtime.runs.has(runId);
+    const run = follow(turn);
+    if (run) {
+      // Another attempt: what the one before it said is not the reply.
+      delete run.reply;
+      delete run.facts;
+      // A helper names the chat that asked for it, never that chat's turn.
+      runtime.turns.delete(ctx.sessionKey);
+      runtime.turns.set(ctx.sessionKey, runId);
+      bounded(runtime.turns);
+    }
+    // The request is the prompt. The messages hold only the turns before it.
+    const text = event.currentUserMessage ?? event.prompt;
+    if (first) tell("start", { text: typeof text === "string" ? text : "" });
+    // Who is talking, and a photo's draft. A reply without them beats one that waits for the worker.
+    const brief = await within(3000, tell("brief"));
+    return brief ? { prependContext: brief } : undefined;
+  }, (runtime, ctx) => {
+    // The tools of a chat, and of a scheduled task, start after this hook on the same model.
+    const binding = scope(ctx, runtime) ?? scheduled(ctx, runtime);
+    if (!binding) return;
+    runtime.budgets.delete(binding.sessionId);
+    if (ctx.contextTokenBudget > 0) runtime.budgets.set(binding.sessionId, ctx.contextTokenBudget);
+    bounded(runtime.budgets);
   });
   for (const [name, action] of [["before_tool_call", "tool_start"], ["after_tool_call", "tool_end"]]) {
-    hook(name, async (event, send) => {
-      await send(action, { tool: event.toolName, toolCallId: event.toolCallId });
+    hook(name, (event, { runtime, runId, tell }) => {
+      // Code Mode's exec runs a JavaScript program. The worker gets no arguments to tell it from a command by.
+      const program = event.toolName === "exec" && typeof event.params?.code === "string";
+      const fields = { tool: program ? "execute_code" : event.toolName, toolCallId: event.toolCallId };
+      // A question waits for the person: its words are what the alert and the Live Activity show.
+      if (event.toolName === "ask_user") fields.questions = asked(event.params);
+      if (event.toolName === "sessions_spawn" && name === "before_tool_call") {
+        // The helper's start names its label only. An unlabelled helper is known by its task.
+        const goal = event.params?.label ?? event.params?.task;
+        if (typeof goal === "string") runtime.helpers.set(runId, goal.slice(0, 400));
+        bounded(runtime.helpers);
+      }
+      tell(action, fields);
     });
   }
-  hook("agent_end", async (event, send) => {
-    await send(event.success ? "end" : "error", { text: event.success ? finalText(event.messages) : "" });
+  hook("agent_end", (event, turn) => {
+    const { runtime, binding, runId, ctx } = turn;
+    if (!runtime.allowed.has(binding.profile) && ctx.toolNames?.includes(manifest.contracts.tools[0])) {
+      runtime.allowed.add(binding.profile);
+      // A worker started later is told the same.
+      runtime.init.toolProfiles = [...runtime.allowed];
+      runtime.worker.call({ op: "tools", profiles: runtime.init.toolProfiles }, 3000).catch(() => {});
+    }
+    // One attempt is over. The run's lifecycle says when no other follows, and how it all ended.
+    // A run the Gateway started by itself in the chat (it goes on after a restart, or a background
+    // command ended) is followed from here: its prompt was nobody's message, its reply is the bot's.
+    const run = follow(turn);
+    if (!run) return;
+    const last = event.messages.findLast(message => message?.role === "assistant");
+    run.reply = finalText(event.messages);
+    run.facts = last?.usage ? modelFacts(last, ctx) : undefined;
+    // OpenClaw doesn't wait for this hook: after a nested tool call the run can settle seconds
+    // before it, and a run followed only from here would never be told.
+    const settled = runtime.settled.get(runId);
+    if (settled) settle(runtime, runId, settled);
+  });
+  // Each model request of a turn names the model and its context window. How much of the
+  // window the turn used is only known when the turn ends.
+  api.on("model_call_ended", event => {
+    const runtime = current();
+    const run = runtime?.runs.get(event.runId);
+    const said = event.model + " " + event.contextTokenBudget;
+    if (!run || runtime.models.get(event.runId) === said) return;
+    runtime.models.set(event.runId, said);
+    bounded(runtime.models);
+    tell(runtime, run.binding, event.runId, "model", modelFacts(event, event), run.isCurrent);
+  });
+  // A scheduled task's run ended: the Gateway says how, with the run's reply. An agent's own
+  // turn in the job's session, never a command or a main-chat reminder.
+  api.on("cron_changed", event => {
+    const runtime = current();
+    // A task made without an agent runs on the default one, and only the run's key says which.
+    const agentId = event.agentId ?? event.job?.agentId ?? /^agent:([^:]+):cron:/.exec(event.sessionKey)?.[1];
+    const profile = runtime?.profiles.get(agentId);
+    if (event.action !== "finished" || !profile || event.job?.payload?.kind !== "agentTurn" ||
+        runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true ||
+        typeof event.sessionId !== "string" || !sessionId.test(event.sessionId) ||
+        event.sessionKey !== "agent:" + agentId + ":cron:" + event.jobId + ":run:" + event.sessionId) return;
+    const failed = event.status === "error";
+    if (!failed && event.status !== "ok") return;
+    const text = String((failed ? event.error : event.summary) ?? "").slice(0, 16384);
+    tell(runtime, { profile, sessionId: event.sessionId, source: "cron" }, event.sessionId, "scheduled",
+      { jobId: event.jobId, failed, text });
+  });
+  // OpenClaw names the chat that asked for a helper. That chat's running turn is its parent.
+  api.on("subagent_spawned", (event, ctx) => {
+    const runtime = current();
+    const runId = runtime?.turns.get(ctx?.requesterSessionKey ?? event.requester?.to);
+    const run = runtime?.runs.get(runId);
+    if (!run || typeof event.childSessionKey !== "string") return;
+    const goal = typeof event.label === "string" && event.label.trim() ? event.label : runtime.helpers.get(runId);
+    // A helper usually outlives the turn that started it, so it keeps that turn's chat.
+    runtime.children.set(event.childSessionKey, { runId, binding: run.binding });
+    bounded(runtime.children);
+    tell(runtime, run.binding, runId, "helper_start", { child: event.childSessionKey, goal: (goal ?? "").slice(0, 400) }, run.isCurrent);
+  });
+  // "subagent_progress" says a helper ended as it ends; "subagent_ended" can come seconds later.
+  const helperEnded = (key, outcome) => {
+    const runtime = current();
+    const parent = runtime?.children.get(key);
+    if (!parent || !runtime.children.delete(key)) return;
+    tell(runtime, parent.binding, parent.runId, "helper_end", { child: key, status: outcome === "ok" ? "completed" : "failed" });
+  };
+  api.on("subagent_progress", event => { if (event.phase === "ended") helperEnded(event.childSessionKey, event.outcome); });
+  api.on("subagent_ended", event => helperEnded(event.targetSessionKey, event.outcome));
+  const unsubscribe = api.runtime.events?.onAgentEvent?.(event => {
+    const runtime = current();
+    if (!runtime || event?.stream !== "lifecycle") return;
+    const { runId, data = {} } = event;
+    const run = runtime.runs.get(runId);
+    if (!run) {
+      if (data.executionSettled === true && !runtime.ended.has(runId)) {
+        runtime.settled.set(runId, { phase: data.phase, data });
+        bounded(runtime.settled);
+      }
+      return;
+    }
+    const { phase, approvalId, toolCallId, command } = data;
+    // A command waits for the person's yes. OpenClaw says so for commands on the Gateway's own
+    // host, and says when the wait is over however it ended.
+    if (phase === "waiting-approval" || phase === "approval-resolved") {
+      if (typeof toolCallId !== "string") return;
+      const wait = runtime.approvals.get(approvalId) ?? {};
+      if (phase === "waiting-approval") {
+        wait.command = typeof command === "string" ? command.slice(0, 2000) : "";
+        runtime.approvals.set(approvalId, wait);
+        bounded(runtime.approvals);
+        tell(runtime, run.binding, runId, "approval_request", { toolCallId, command: wait.command }, run.isCurrent);
+      } else {
+        runtime.approvals.delete(approvalId);
+        tell(runtime, run.binding, runId, "approval_response", { toolCallId, ...wait }, run.isCurrent);
+      }
+      return;
+    }
+    if (data.executionSettled === true) settle(runtime, runId, { phase, data });
+  });
+  if (unsubscribe) api.lifecycle?.onDispose?.(unsubscribe);
+  // The person's answer comes before the wait's end, and on a busy Gateway before the wait itself is
+  // told. It goes to the worker with that end.
+  const undecide = api.runtime.events?.onApprovalDecision?.(event => {
+    const runtime = current();
+    const { approvalId, decision } = event?.data ?? {};
+    if (!runtime?.runs.has(event?.runId) || typeof approvalId !== "string" || typeof decision !== "string") return;
+    runtime.approvals.set(approvalId, { ...runtime.approvals.get(approvalId), decision: decision.slice(0, 40) });
+    bounded(runtime.approvals);
+  });
+  if (undecide) api.lifecycle?.onDispose?.(undecide);
+  // OpenClaw calls this before the stopped runs end, with no session ID and without waiting. The
+  // stopped run settles later: a tool it ran may take its time to stop.
+  api.on("run_stopped", event => {
+    const runtime = current();
+    for (const runId of runtime ? event.runIds ?? [] : []) finish(runtime, runId, "cancel");
   });
 }

@@ -223,7 +223,8 @@ extension RootShellView {
         // The box asks a bot on the computer in use for a space. Where that computer's plugin has
         // no spaces, the note above says to update it, and the box would only lead to a dead end.
         let computer = SpacesHost.current()
-        let lacksSpaces = computer.map { computer in
+        // The saved computer says which kind it is while its connection is still coming up.
+        let lacksSpaces = workspaceConnections?.hosts.selectedHost?.isOpenClaw == true || computer.map { computer in
             TodaySpacesModel.shared.statuses.contains { $0.scope == computer.scope && $0.phase == .needsPluginUpdate }
         } ?? false
         if !isEditingToday, !lacksSpaces {

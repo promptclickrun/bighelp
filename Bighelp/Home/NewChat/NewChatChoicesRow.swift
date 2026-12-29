@@ -213,8 +213,9 @@ struct NewChatChoicesRow: View, Equatable {
                         store.mode = mode
                     } label: {
                         Label(mode.title, systemImage: store.mode == mode ? "checkmark" : mode.systemImage)
-                        Text(mode.detail)
+                        Text(store.refusal(of: mode) ?? mode.detail)
                     }
+                    .disabled(store.refusal(of: mode) != nil)
                     .accessibilityIdentifier("new-chat.mode.\(mode.rawValue)")
                 }
             }

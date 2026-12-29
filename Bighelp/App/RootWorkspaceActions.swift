@@ -325,7 +325,8 @@ extension RootShellView {
                 closeScreens(ofDeletedAgent: profileID, chats: [])
             }
         }
-        guard nativeRuntime != nil, workspaceConnections != nil, currentWorkspaceOwner != nil else { return nil }
+        guard nativeRuntime != nil, let workspaceConnections, let owner = currentWorkspaceOwner,
+              !owner.isOpenClaw, workspaceConnections.hosts.selectedHost?.isOpenClaw != true else { return nil }
         return AgentDeletionAction { profileID in try await deleteAgentProfile(profileID) }
     }
 

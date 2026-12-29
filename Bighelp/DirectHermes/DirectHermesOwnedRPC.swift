@@ -77,3 +77,14 @@ final class DirectHermesOwnedRPC: DirectHermesRPC, DirectHermesAuthenticatedHTTP
         guard !retired, currentOwner() == owner else { throw WorkspaceClientError.ownerChanged }
     }
 }
+
+extension DirectHermesOwnedRPC: OpenClawReactionReading {
+    func openClawReactions(sessionID: String, profile: String, previous: [Int: String]) async throws
+        -> DirectHermesDurableReactionSnapshot? {
+        try checkOwner()
+        let result = try await (base as? any OpenClawReactionReading)?.openClawReactions(
+            sessionID: sessionID, profile: profile, previous: previous)
+        try checkOwner()
+        return result
+    }
+}

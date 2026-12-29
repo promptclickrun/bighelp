@@ -14,6 +14,12 @@ struct VoiceProviderConfiguration: Equatable, Sendable, Identifiable {
     var needsAPIKey = true
     var supportsServerURL = false
     var voiceLocation: VoiceProviderSpec.VoiceLocation = .section
+    /// The voices and models the computer itself lists for this provider, its own default first
+    /// (id ""): an OpenClaw Gateway's providers. Nil uses the app's lists of Hermes' providers.
+    var voiceOptions: [VoiceOption]? = nil
+    var modelOptions: [VoiceOption]? = nil
+    /// What the page says under this provider, where the line for its kind wouldn't be true.
+    var note: String? = nil
 }
 
 struct VoiceSettingsConfiguration: Equatable, Sendable {
@@ -254,7 +260,8 @@ final class VoiceSettingsStore {
         model = id
         let voices = VoiceOptions.voices(for: selectedProvider, model: model, serverURL: serverURL,
                                          host: hostCatalog, current: "")
-        guard selectedProvider.takesVoice, !voices.allowsOther,
+        // A computer's own list has no rule about which model speaks which voice.
+        guard selectedProvider.takesVoice, selectedProvider.voiceOptions == nil, !voices.allowsOther,
               !voices.options.contains(where: { $0.id == normalizedVoice }) else { return }
         let fallback = VoiceProviderSpec.builtIn(selectedProvider.id)?.defaultVoice
         voiceID = voices.options.first { $0.id == fallback }?.id ?? voices.options.first?.id ?? voiceID
@@ -539,6 +546,8 @@ final class VoiceSettingsStore {
             return "Hermes couldn't install \(title) on your computer. Run hermes pm install --extra \(extra) there, then restart Hermes."
         case DirectHermesVoiceError.voicePackageMissing:
             return "Hermes couldn't install \(title) on your computer. Run hermes setup tts there."
+        case DirectHermesVoiceError.voiceNotSetUp:
+            return "This computer has no voice set up yet. Set up a speech provider in OpenClaw on that computer."
         default: break
         }
         switch selectedProvider?.kind {

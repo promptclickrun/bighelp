@@ -80,6 +80,8 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         let continuation: CheckedContinuation<BighelpJSONValue, any Error>
         let deadline: Task<Void, Never>
         let readOnly: Bool
+        /// Running out of time costs this request alone (`OpenClawGateway.expiresAlone`), never on Hermes.
+        let expiresAlone: Bool
         var sendStarted: Bool
     }
     private struct Outbound: Sendable {
@@ -676,7 +678,9 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                     self?.expire(id: id, epoch: epoch)
                 }
                 pending[id] = Pending(continuation: continuation, deadline: deadline,
-                                      readOnly: Self.readOnlyMethods.contains(method), sendStarted: false)
+                                      readOnly: Self.readOnlyMethods.contains(method),
+                                      expiresAlone: openClaw != nil && OpenClawGateway.expiresAlone(method),
+                                      sendStarted: false)
                 if isAttachment { attachmentRequestID = id }
                 outbox.append(Outbound(id: id, serverMethod: nil, text: text, byteCount: data.count))
                 queuedBytes += data.count
@@ -708,7 +712,8 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         if savedConnection.isOpenClaw {
             openClaw = OpenClawGateway(scope: savedConnection.workspaceAuthority?.cacheScopeID ?? savedConnection.identity) { [weak self] method, params in
                 guard let self, self.generation == epoch, self.isConnected else { throw DirectHermesError.notConnected }
-                return try await self.sendRequest(method, params: params, timeoutNanoseconds: 45_000_000_000)
+                return try await self.sendRequest(method, params: params, timeoutNanoseconds:
+                    UInt64(OpenClawGateway.secondsToAnswer(method)) * 1_000_000_000)
             }
             if let gateway = openClaw {
                 gateway.prompts.secureTransport = endpoint.baseURL.scheme == "https" || endpoint.isLiteralLoopback
@@ -1012,7 +1017,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     private func expire(id: String, epoch: UUID) {
         guard generation == epoch, let request = pending[id] else { return }
         finish(id: id, result: .failure(.timedOut(outcomeUnknown: request.sendStarted && !request.readOnly)))
-        if request.sendStarted {
+        if request.sendStarted, !request.expiresAlone {
             // Also unpark a stalled send before any queued action could be sent.
             closeConnection(.timedOut(outcomeUnknown: false), notify: true)
         }

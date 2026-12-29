@@ -348,6 +348,25 @@ struct OpenClawSpeechTests {
         #expect(try gateway(policy: small).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
     }
 
+    @Test func onlyTheVoicesOwnCallsGetHermesThreeMinutesAndCostNothingElseWhenTheyRunOut() {
+        // The provider works before the Gateway answers these.
+        for method in ["tts.speak", "talk.speak", "talk.session.close"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == DirectHermesHTTP.longestVoiceRequestSeconds)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
+        // A page's slow read costs the page, and not the connection under every chat.
+        for method in ["tts.providers", "talk.config", "talk.catalog", "sessions.usage", "logs.tail"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 45)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
+        // The heartbeat has to end a dead connection. A chat's own calls are settled by a fresh one, as before.
+        for method in ["health", "chat.send", "chat.abort", "chat.history", "sessions.describe", "sessions.list",
+                       "sessions.create", "tts.setProvider", "config.patch", "talk.client.create", "a.method.nobody.knows"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 45)
+            #expect(!OpenClawGateway.expiresAlone(method))
+        }
+    }
+
     /// Stands for a Hermes computer under the voice clients' request scope.
     private final class HermesWorkspace: WorkspaceOperationPerforming {
         let owner: WorkspaceOwner?

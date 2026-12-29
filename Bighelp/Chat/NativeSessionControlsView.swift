@@ -199,10 +199,10 @@ struct NativeSessionControlsView: View {
         if client.model != nil {
             Section {
                 Toggle("Show thinking", isOn: reasoningVisibility)
-                    .accessibilityHint("Shows or hides reasoning Hermes provided for this chat.")
+                    .accessibilityHint("Shows or hides the reasoning in this chat.")
                     .accessibilityIdentifier("chat.native-session-controls.show-thinking")
                 Toggle("Show tool calls", isOn: toolVisibility)
-                    .accessibilityHint("Shows or hides tool activity Hermes provided for this chat.")
+                    .accessibilityHint("Shows or hides the tool activity in this chat.")
                     .accessibilityIdentifier("chat.native-session-controls.show-tools")
             } header: {
                 Text("Conversation")

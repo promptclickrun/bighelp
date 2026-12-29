@@ -311,7 +311,7 @@ enum CodeStartError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .yoloRefused: "Hermes didn't turn on YOLO for this session, so nothing was sent. Open it to try again."
+        case .yoloRefused: "YOLO didn't turn on for this session, so nothing was sent. Open it to try again."
         case .yoloRefusedSaying(let words): "YOLO isn't on for this session, so nothing was sent. \(words)"
         }
     }

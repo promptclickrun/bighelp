@@ -243,11 +243,11 @@ enum HermesSessionMaintenanceError: Error, Equatable, LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .ownerChanged: "The selected Hermes computer changed. Reopen Clean up chats."
+        case .ownerChanged: "The selected computer changed. Reopen Clean up chats."
         case .invalidRequest: "This chat maintenance request is invalid."
-        case .invalidResponse: "Hermes returned an unsupported chat maintenance response."
+        case .invalidResponse: "The computer returned an unsupported chat maintenance response."
         case .reviewChanged: "The reviewed chats changed. Refresh the review before continuing."
-        case .outcomeUnknown: "Hermes did not confirm the operation. Refresh before trying it again."
+        case .outcomeUnknown: "The computer did not confirm the operation. Refresh before trying it again."
         case .nativeReadbackRequired: "This destructive action requires the Direct connection’s exact HTTP readback support."
         case .transferTooLarge: "This chat package exceeds the current authenticated native transport limit."
         case .confirmedCloseNeedsReconciliation:

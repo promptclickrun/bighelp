@@ -103,8 +103,8 @@ final class SessionMaintenanceStore {
             )
             guard ownsScope else { return }
             successMessage = result.hidden
-                ? "Hermes hid this session without archiving or deleting it."
-                : "Hermes returned this session to the default list without changing its archive state."
+                ? "This chat is hidden. It was not archived or deleted."
+                : "This chat is back in the list. Its archive state did not change."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
@@ -247,7 +247,7 @@ final class SessionMaintenanceStore {
             guard ownsScope else { return }
             bulkReview = nil
             selectedSessionIDs.subtract(result.verifiedAbsentIDs)
-            successMessage = "Hermes deleted and verified \(result.deleted) selected session(s)."
+            successMessage = "Deleted \(result.deleted) selected chat(s), and checked that each is gone."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
@@ -278,7 +278,7 @@ final class SessionMaintenanceStore {
             let result = try await client.deleteEmpty(reviewed: review)
             guard ownsScope else { return }
             emptyReview = nil
-            successMessage = "Hermes deleted \(result.deleted) empty ended session(s) and confirmed none remain."
+            successMessage = "Deleted \(result.deleted) empty chat(s), and checked that none remain."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
@@ -310,7 +310,7 @@ final class SessionMaintenanceStore {
             guard ownsScope else { return }
             pruneReview = nil
             selectedSessionIDs.subtract(result.verifiedAbsentIDs)
-            successMessage = "Hermes pruned and verified \(result.deleted) reviewed session(s)."
+            successMessage = "Deleted \(result.deleted) reviewed chat(s), and checked that each is gone."
             await reloadAfterMutation()
         } catch is CancellationError {
         } catch {
@@ -440,6 +440,6 @@ final class SessionMaintenanceStore {
 
     private static func message(_ error: any Error) -> String {
         (error as? LocalizedError)?.errorDescription
-            ?? "Hermes could not confirm this session operation. Refresh before trying it again."
+            ?? "The computer could not confirm this. Refresh before trying it again."
     }
 }

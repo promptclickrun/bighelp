@@ -33,7 +33,6 @@ final class OpenClawGateway {
     var helpers: [String: OpenClawSubagent] = [:]
     /// The tool each running chat is in, by session key.
     var working: [String: String] = [:]
-    var selectedProjects: [String: String] = [:]
     var coreReads: [String: (workspace: String, version: JSON)] = [:]
     var publish: (([Wire]) -> Void)?
     var questions = Set<String>()

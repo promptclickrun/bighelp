@@ -55,14 +55,35 @@ final class OpenClawProjectState {
             return
         }
         let name = key(agent, id, root)
-        if current.isEmpty { defaults.removeObject(forKey: name) }
-        else { defaults.set(current, forKey: name) }
+        var names = Set(defaults.stringArray(forKey: namesKey(agent)) ?? [])
+        if current.isEmpty {
+            defaults.removeObject(forKey: name)
+            names.remove(name)
+        } else {
+            defaults.set(current, forKey: name)
+            names.insert(name)
+        }
+        defaults.set(names.sorted(), forKey: namesKey(agent))
     }
+
+    /// The names of a bot's notes on this device: they are hashes, and `forget` has only the bot.
+    private func namesKey(_ agent: String) -> String { key(agent, "names", "") }
+
+    /// A deleted bot's notes, so that a later bot of its name starts with none.
+    func forget(_ agent: String) {
+        for name in defaults.stringArray(forKey: namesKey(agent)) ?? [] { defaults.removeObject(forKey: name) }
+        defaults.removeObject(forKey: namesKey(agent))
+    }
+
+    /// The bot's Active Project. The Gateway has no place for it, so it is one more note: no project has an
+    /// empty folder.
+    func active(_ agent: String) -> String? { metadata(agent, "active", "")["id"] }
+    func setActive(_ agent: String, _ id: String?) { replace(agent, "active", "", id.map { ["id": $0] } ?? [:]) }
 }
 
 extension OpenClawGateway {
     /// OpenClaw's registry is shared by the Gateway. Bighelp's active folder
-    /// is scoped to this agent on this connection. Never clone a URL or
+    /// belongs to this agent (`OpenClawProjectState.active`). Never clone a URL or
     /// remove a checkout on behalf of an existing-folder registration.
     func projectRPC(_ method: String, _ params: Object) async throws -> JSON {
         let profile = params["profile"]?.string ?? "default"
@@ -78,7 +99,7 @@ extension OpenClawGateway {
             return try await projectTree(profile, projectID: method == "projects.tree" ? nil
                                          : OpenClawWorkspace.required(params["project_id"]))
         }
-        // The active project is Bighelp's own note on this connection. The rest changes the Gateway.
+        // The active project is Bighelp's own note. The rest changes the Gateway.
         guard scopes.contains("operator.admin") || method == "projects.set_active", methods.contains("projects.list") else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
@@ -130,14 +151,14 @@ extension OpenClawGateway {
                 guard Set(params.keys).isSubset(of: ["profile", "id", "restore"]),
                       let restore = params["restore"]?.boolean else { throw WorkspaceClientError.invalidRequest }
                 projectState.set(agent, id, path, "archived", restore ? nil : "1")
-                if !restore, selectedProjects[agent] == id { selectedProjects[agent] = nil }
+                if !restore, projectState.active(agent) == id { projectState.setActive(agent, nil) }
                 try await projectState.persist(workspace)
                 return try await projectRPC("projects.list", ["profile": .string(profile)])
             }
             if method == "projects.delete" {
                 // Never delete a checkout, a cloned repo, or an agent's workspace.
                 guard Set(params.keys).isSubset(of: ["profile", "id"]), methods.contains("projects.remove"),
-                      row["source"] == .string("registered"), selectedProjects[agent] != id else {
+                      row["source"] == .string("registered"), projectState.active(agent) != id else {
                     throw WorkspaceClientError.unavailable(.unsupportedOperation)
                 }
                 _ = try await call("projects.remove", ["id": .string(id), "deleteCheckout": .boolean(false)])
@@ -152,7 +173,8 @@ extension OpenClawGateway {
                 throw WorkspaceClientError.conflict
             }
             if method == "projects.set_active", Set(params.keys).isSubset(of: ["profile", "id"]) {
-                selectedProjects[agent] = id
+                projectState.setActive(agent, id)
+                try await projectState.persist(workspace)
                 return .object(["active_id": .string(id)])
             }
             if method == "projects.update", let description,
@@ -182,11 +204,9 @@ extension OpenClawGateway {
               row["folders"]?.array?.first?.object?["path"]?.string?.utf8.elementsEqual(path.utf8) == true else {
             throw WorkspaceClientError.outcomeUnknown
         }
-        if params["use"] == .boolean(true) { selectedProjects[agent] = id }
-        if let description {
-            projectState.set(agent, id, path, "description", description)
-            try await projectState.persist(workspace)
-        }
+        if params["use"] == .boolean(true) { projectState.setActive(agent, id) }
+        if let description { projectState.set(agent, id, path, "description", description) }
+        if params["use"] == .boolean(true) || description != nil { try await projectState.persist(workspace) }
         return .object(["project": decorateProject(row, agent: agent, registry: before, projectState: projectState)])
     }
 
@@ -244,10 +264,11 @@ extension OpenClawGateway {
             }
             let rows = records.map { decorateProject($0, agent: agent, registry: registry, projectState: projectState) }
             result["projects"] = .array(rows)
-            if let id = selectedProjects[agent], !rows.contains(where: {
-                $0.object?["id"] == .string(id) && $0.object?["archived"] == .boolean(false)
-            }) { selectedProjects[agent] = nil }
-            result["active_id"] = selectedProjects[agent].map(JSON.string) ?? .null
+            // One that is archived or gone is no pick. The note stays: a list can be short for a moment.
+            let active = projectState.active(agent).map(JSON.string)
+            result["active_id"] = active.flatMap { id in
+                rows.contains { $0.object?["id"] == id && $0.object?["archived"] == .boolean(false) } ? id : nil
+            } ?? .null
         }
         return .object(result)
     }

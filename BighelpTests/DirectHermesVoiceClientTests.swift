@@ -362,6 +362,23 @@ struct DirectHermesVoiceClientTests {
         await #expect(throws: expected) { try await output.speak("Hi", rate: 1) }
     }
 
+    /// An OpenClaw Gateway with no speech provider: its warm-up answer names the reason, and the
+    /// refused tts.speak reaches the app as a rejection.
+    @Test func aComputerWithNoSpeechProviderSaysSo() async throws {
+        let owner = try Self.owner()
+        let transport = DirectHermesVoiceTransportFixture(owner: owner)
+        transport.results[WorkspaceOperation.voiceWarm.rawValue] = [
+            "ok": .boolean(true), "active": .boolean(true), "provider": .string(""),
+            "warmed": .boolean(false), "action": .string("error"), "reason": .string("not_configured"),
+            "error": .string("No speech provider is set up on this OpenClaw Gateway."),
+        ]
+        transport.failures[WorkspaceOperation.voiceSpeak.rawValue] = WorkspaceClientError.rejected(code: nil)
+        let output = DirectHermesVoiceSpeechOutput(workspace: transport, owner: owner, profileID: "finance",
+                                                   playback: VoiceAudioPlaybackFixture(), currentOwner: { owner })
+
+        await #expect(throws: DirectHermesVoiceError.voiceNotSetUp) { try await output.speak("Hi", rate: 1) }
+    }
+
     @Test func aVoiceThatWarmedButStillFailsKeepsHermesError() async throws {
         let owner = try Self.owner()
         let transport = DirectHermesVoiceTransportFixture(owner: owner)

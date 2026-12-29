@@ -60,8 +60,6 @@ struct VoiceSettingsView: View {
 
     @BighelpThemeReader private var theme
 
-    private var usesOpenClaw: Bool { workspaceConnections?.hosts.selectedHost?.isOpenClaw == true }
-
     private var loadTaskID: String {
         (scope ?? "disconnected") + ":" + agentID
     }
@@ -141,7 +139,7 @@ struct VoiceSettingsView: View {
             }
         }
         .toolbar {
-            if showsSpeechProvider, editedAgentID != nil, !usesOpenClaw {
+            if showsSpeechProvider, editedAgentID != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     VoiceSettingsSaveButton(store: store) { focusedField = nil }
                 }
@@ -154,7 +152,7 @@ struct VoiceSettingsView: View {
             loadedTaskID = loadTaskID
             store?.invalidate()
             store = nil
-            guard !usesOpenClaw, let client, scope != nil, agents.contains(where: { $0.id == agentID }) else { return }
+            guard let client, scope != nil, agents.contains(where: { $0.id == agentID }) else { return }
             let current = VoiceSettingsStore(agentID: agentID, client: client,
                                              options: DirectHermesVoiceOptionsClient.connected(workspaceConnections),
                                              isCurrent: isCurrent)
@@ -172,19 +170,6 @@ struct VoiceSettingsView: View {
     private var speechProvider: some View {
         if !showsSpeechProvider || agentID == Self.allAgents {
             // Live speaks for itself, and each agent has its own speech provider.
-        } else if usesOpenClaw, let profile = editedAgentID, let connections = workspaceConnections,
-                  let owner = connections.owner, let direct = connections.hosts.selectedWorkspace?.nativeClient,
-                  let service = direct.gatewayAdministration(profile: profile, current: { [weak connections] in
-                      connections?.owner == owner
-                  }) {
-            Section("OpenClaw") {
-                if service.gateway.methods.contains("talk.speak"), service.gateway.canSend {
-                    NavigationLink("Read replies aloud") {
-                        OpenClawSpeechView(service: service, host: connections.hosts.selectedHost?.name ?? "OpenClaw")
-                            .id(service.gateway.connectID + profile)
-                    }
-                } else { Text("Read aloud uses this Gateway’s default speech provider.") }
-            }
         } else if editedAgentID != nil {
             if let store, store.agentID == agentID {
                 VoiceSettingsEditor(store: store, focusedField: $focusedField, page: $page)
@@ -446,7 +431,7 @@ struct VoiceSettingsEditor: View {
                 .task(id: store.providerID) { await store.loadHostCatalog() }
 
             if let selected {
-                Text(summary(for: selected))
+                Text(selected.note ?? summary(for: selected))
                     .bighelpFont(.metadata)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("voice.settings.provider-summary")

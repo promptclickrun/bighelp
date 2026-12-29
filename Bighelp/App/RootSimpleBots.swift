@@ -421,17 +421,6 @@ extension RootShellView {
         }
         #endif
         guard let connections else { return nil }
-        if connections.hosts.selectedHost?.isOpenClaw == true {
-            return SimpleBotVoiceSettings(settings: settings, computer: computer,
-                connection: { [weak connections] in connections?.owner?.cacheScopeID }, makeStore: { nil },
-                gateway: { [weak connections] in
-                    guard let connections, let owner = connections.owner, owner.cacheScopeID == computer,
-                          let direct = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
-                    return direct.gatewayAdministration(profile: agentID, current: { [weak connections] in
-                        connections?.owner == owner
-                    })
-                }, gatewayHost: workspaceHostName)
-        }
         return SimpleBotVoiceSettings(settings: settings, computer: computer,
             connection: { [weak connections] in
                 // The capabilities count too: a store can only be made once they say the computer speaks.
@@ -444,13 +433,15 @@ extension RootShellView {
                       connections.capabilities.supports(.voiceOutput, owner: owner, profileID: agentID),
                       let workspace = connections.workspace else { return nil }
                 let current: @MainActor () -> WorkspaceOwner? = { [weak connections] in connections?.owner }
-                let host = DirectHermesVoiceSettingsClient(workspace: workspace, owner: owner, currentOwner: current)
+                // An OpenClaw Gateway lists its own speech providers; Hermes' are in the bot's config.
+                let host = workspace.voiceSettings(hermes: DirectHermesVoiceSettingsClient(
+                    workspace: workspace, owner: owner, currentOwner: current))
                 // This iPhone's or iPad's own voices, as in Settings › Voice.
                 let client: any VoiceSettingsClient = OnDeviceSpeechEngine.isSupported
                     ? OnDeviceVoiceSettingsClient(host: host, computer: owner.cacheScopeID) : host
                 return VoiceSettingsStore(agentID: agentID, client: client,
                                           options: DirectHermesVoiceOptionsClient.connected(connections),
                                           isCurrent: { current() == owner })
-            })
+            }, usesOpenClawTalk: connections.hosts.selectedHost?.isOpenClaw == true)
     }
 }

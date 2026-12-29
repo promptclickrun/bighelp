@@ -790,10 +790,13 @@ enum DirectHermesVoiceError: Error, Equatable, LocalizedError, Sendable {
     case hostRestartRequired
     /// Hermes couldn't install what the voice needs. `extra` is its `hermes pm` add-on, when known.
     case voicePackageMissing(extra: String?)
+    /// The computer has no speech provider set up, so nothing can speak (an OpenClaw Gateway out of the box).
+    case voiceNotSetUp
 
     var errorDescription: String? {
         switch self {
         case .invalidAudioResponse: "Hermes sent audio this device can't play."
+        case .voiceNotSetUp: "This computer has no voice set up yet. Set up a speech provider in OpenClaw on that computer."
         case .hostRestartRequired: "This voice is installed on your computer now. Restart Hermes there to use it."
         case .voicePackageMissing(let extra):
             extra.map { "Hermes couldn't install this voice on your computer. Run hermes pm install --extra \($0) there, then restart Hermes." }
@@ -905,6 +908,8 @@ final class DirectHermesVoiceSpeechOutput: VoiceSpeechOutput {
 
     private static func warmUpFailure(_ receipt: [String: BighelpJSONValue]) -> DirectHermesVoiceError? {
         guard receipt["action"]?.string == "error" else { return nil }
+        // OpenClaw's answer: no speech provider is configured on the Gateway.
+        if receipt["reason"]?.string == "not_configured" { return .voiceNotSetUp }
         let reason = String(receipt["error"]?.string?.prefix(2_048) ?? "")
         if reason.localizedCaseInsensitiveContains("restart Hermes") { return .hostRestartRequired }
         // Hermes' add-on for each voice whose package installs on first use.

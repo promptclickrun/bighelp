@@ -19,6 +19,11 @@ final class OpenClawGateway {
     var downloadArtifact: ((String, Int) async throws -> Data)?
     var exchangeTalkOffer: ((String, String) async throws -> String)?
     var talks: [String: OpenClawTalk] = [:]
+    /// Calls that closed a moment ago, for the lines they ended with.
+    var pastTalks: [String: OpenClawTalk] = [:]
+    var dictations: [String: OpenClawDictation] = [:]
+    /// The largest frame this Gateway says it sends (hello-ok `policy.maxPayload`).
+    private(set) var maximumFrameBytes = DirectHermesWire.maximumMessageBytes
     let prompts = OpenClawPrompts()
     let workspace: OpenClawWorkspace
     let call: OpenClawWorkspace.Call
@@ -58,6 +63,11 @@ final class OpenClawGateway {
                       let grants = auth["scopes"]?.array else { throw DirectHermesError.invalidResponse }
                 methods = Set(advertised.compactMap(\.string))
                 scopes = Set(grants.compactMap(\.string))
+                // A clip read aloud comes whole in one frame, larger than Hermes ever
+                // sends one. A frame the socket refuses ends the whole connection.
+                if let largest = hello?["policy"]?.object?["maxPayload"]?.integer {
+                    maximumFrameBytes = min(max(largest, DirectHermesWire.maximumMessageBytes), 32 * 1_024 * 1_024)
+                }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
@@ -97,8 +107,10 @@ final class OpenClawGateway {
         let payload = row["payload"]?.object ?? [:]
         if name == "talk.event" {
             for voice in talks.values { voice.receive(payload) }
+            for dictation in dictations.values { dictation.receive(payload) }
             return []
         }
+        if name == "chat" { for voice in talks.values { voice.observe(payload) } }
         roomActivity.observe(name, payload)
         if name == "chat" || name == "agent" { return try activity(name, payload) }
         if name == "shutdown" { throw DirectHermesError.disconnected(outcomeUnknown: true) }
@@ -266,6 +278,13 @@ final class OpenClawGateway {
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
             return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
+        }
+        if request.path == "/api/audio/tts-lease", request.method == .post, methods.contains("tts.status") {
+            return try await workspace.speechLease(request)
+        }
+        if request.path == "/api/audio/transcribe", request.method == .post, canSend,
+           methods.isSuperset(of: ["talk.session.create", "talk.session.appendAudio", "talk.session.close"]) {
+            return try await transcribe(request)
         }
         if request.path == "/api/health", request.method == .get {
             _ = try await call("health", [:])

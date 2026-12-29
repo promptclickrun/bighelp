@@ -23,8 +23,19 @@ final class DirectHermesCoreRequestScope {
         guard try JSONEncoder().encode(payload).count <= 524_288 else { throw WorkspaceClientError.capacityExceeded }
         let result = try await workspace.perform(operation, payload: payload, owner: owner)
         try check()
-        guard try JSONEncoder().encode(result).count <= 2_097_152 else { throw WorkspaceClientError.capacityExceeded }
+        let openClaw = (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw == true
+        guard try JSONEncoder().encode(result).count <= Self.resultLimit(operation, openClaw: openClaw) else {
+            throw WorkspaceClientError.capacityExceeded
+        }
         return result
+    }
+
+    /// The most a result may take as JSON. A reply read aloud on OpenClaw is several clips put
+    /// end to end, up to the 8 MiB the app plays, and a local voice's WAV passes 2 MiB in forty
+    /// seconds. The extra 1/32 is for the encoder, which writes each "/" of the base64 as "\/".
+    static func resultLimit(_ operation: WorkspaceOperation, openClaw: Bool) -> Int {
+        guard openClaw, operation == .voiceSpeak else { return 2_097_152 }
+        return DirectHermesHTTP.maximumVoiceSpeechResponseBytes + DirectHermesHTTP.maximumVoiceSpeechResponseBytes / 32
     }
 
     /// Check before dispatch and after both success and failure. The initial

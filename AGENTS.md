@@ -466,6 +466,22 @@ change in both repos.
 - **Auto TTS** (`ChatReplyReader`): Settings › Voice › Read replies aloud. A chat reads a reply once its
   turn ends, never what it held when it opened, and stops on a new
   message, voice mode or leaving the chat.
+- **Read aloud on OpenClaw** (`OpenClawSpeech.swift`): `tts.speak` answers with the whole clip in one frame on
+  the app's one socket, refuses text over 4,096 characters and gives a provider 30 seconds. So a reply goes a few
+  sentences at a time, and the WAV or MP3 clips are joined into the one clip the app plays. Two limits above the
+  adapter fail without a word. A frame over the socket's limit closes the connection under every chat, so the
+  limit follows hello-ok's `policy.maxPayload`. And `DirectHermesCoreRequestScope.perform` refuses a result over
+  2 MiB: that is lifted for speech on OpenClaw only, so on Hermes a clip past about 1.5 MB of audio stops there.
+- **Voice settings on OpenClaw** (`OpenClawVoiceSettingsClient`): the same store and screens as on Hermes. A
+  Gateway has one speech provider for every bot (`tts.setProvider`), and a bot's own voice and model apply only
+  through its Talk speech provider (`talk.speak`), so they show for that provider alone. Its voices and models
+  come with the configuration (`VoiceProviderConfiguration.voiceOptions`), never from the app's lists of Hermes'
+  providers. Hermes' own settings client must not answer for a Gateway: it would list Hermes' providers.
+- **A live call on OpenClaw** (`OpenClawTalk.swift`): the Gateway saves what is said in the call's chat itself,
+  and sends a client that hasn't subscribed no event for it. So the journal of spoken lines runs there too
+  (`voiceFeatures`), and the adapter answers its write once `chat.history` holds the line: nothing is written
+  twice, and the chat rereads on that answer. Work the voice model asks the bot for is a run in the chat whose
+  ID starts with `talk-`; the call screen's working state comes from that run.
 - **Browser sign-ins stay signed in:** a Nous Portal sign-in's access token lasts 15 minutes and its refresh
   token rotates. The saved sign-in keeps its refresh token until a renewal succeeds; only a 401 from
   `/auth/native/refresh` ends it (`performRefresh`). Every other failure keeps it for the next try, as Hermes

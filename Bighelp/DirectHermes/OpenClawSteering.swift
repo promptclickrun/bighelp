@@ -160,6 +160,7 @@ extension OpenClawGateway {
         }
         guard working || session.waiting.contains(run) else { return nil }
         session.waiting.removeAll { $0 == run }
+        finished(run)
         return session.settleAnnounced(interrupted: payload["state"] == .string("aborted"))
     }
 
@@ -167,6 +168,12 @@ extension OpenClawGateway {
     /// later. Hermes starts a queued turn as it ends the one before. Start it for the app here too, or the
     /// chat reads idle in between and the next Send is taken for a new turn.
     func announce(_ session: OpenClawSession) -> [Wire] {
+        watch(session)
+        return [session.event("message.start")]
+    }
+
+    /// The app shows a turn whose run has sent no frame here yet.
+    func watch(_ session: OpenClawSession) {
         session.announced = true
         session.announcedCheck?.cancel()
         let interval = announcedCheckInterval
@@ -181,7 +188,20 @@ extension OpenClawGateway {
                 for run in session.waiting where !listed.contains(run) { self.forget(run, in: session) }
             }
         }
-        return [session.event("message.start")]
+    }
+
+    /// Opens a chat on this socket, as Hermes resumes one: the snapshot says whether it works, and a turn
+    /// that runs already is not started a second time. The Gateway lists the working run and the messages
+    /// waiting behind it alike. The first to send a frame is the reply; the others wait, and Stop takes
+    /// them back with it.
+    func open(_ session: OpenClawSession) async throws {
+        let joins = !session.attached
+        try await refresh(session)
+        session.attached = true
+        guard joins, session.runs.isEmpty, session.acceptedRun == nil else { return }
+        let listed = (session.row["activeRunIds"]?.array ?? []).compactMap(\.string)
+        session.waiting += listed.filter { !session.waiting.contains($0) }
+        if !session.waiting.isEmpty { watch(session) }
     }
 
     /// Hermes' Stop also clears its queue and drops a steer the bot has not read. OpenClaw's stops one run
@@ -241,6 +261,7 @@ extension OpenClawGateway {
     /// still shows is over. Left as it was, the chat would refuse every message as a steer.
     func settle(_ session: OpenClawSession) -> [Wire] {
         let said = session.runs.first.flatMap { session.partial[$0] } ?? ""
+        for run in session.runs.union(session.acceptedRun.map { [$0] } ?? []) { finished(run) }
         session.runs = []
         session.acceptedRun = nil
         session.partial = [:]

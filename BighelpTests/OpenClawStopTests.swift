@@ -221,4 +221,122 @@ struct OpenClawStopTests {
             == .string("The model provider rejected your API key. Check or replace the key OpenClaw uses."))
     }
 
+    // MARK: - Opening a working chat on a new socket
+
+    /// Hermes resumes a running turn: the snapshot says it runs, and nothing starts it a second time.
+    /// The adapter started the turn again with the reply's next frame, and no longer knew the message
+    /// waiting behind it, so the chat read idle before that message was answered.
+    @Test func comingBackToAWorkingChatStartsNoSecondTurn() async throws {
+        let recording = try await recording("rejoin-working")
+        // What the new socket's adapter sent the app, from the moment the chat was open again.
+        #expect(recording.events == ["message.delta", "message.complete", "session.info", "message.start",
+                                     "message.delta", "message.complete", "session.info"])
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.turnsEnded == 2)
+        #expect(recording.working == [true, false])
+        #expect(recording.replies == ["\(slow(30)) [Received, answer]", "QUEUED_OK [Received, answer]"])
+        #expect(recording.gateway.sessions.values.allSatisfy { !$0.running && $0.waiting.isEmpty })
+    }
+
+    /// Hermes' Stop clears its queue. After coming back the adapter stopped only the reply, and the
+    /// message that waited behind it ran on.
+    @Test func stopAfterComingBackAlsoTakesBackTheWaitingMessage() async throws {
+        let recording = try await recording("rejoin-then-stop")
+        #expect(recording.answers.suffix(2) == ["interrupted", "streaming"])
+        #expect(recording.errors.isEmpty)
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false, true, false])
+        #expect(recording.replies.count == 2)
+        #expect(recording.replies.last == "AFTER_STOP [Received, answer]")
+        #expect(recording.gateway.sessions.values.allSatisfy { !$0.running && $0.waiting.isEmpty })
+    }
+
+    /// Stop as soon as the chat is open again, during a tool: no frame has named the working run yet.
+    @Test func stopRightAfterComingBackEndsTheTurnTheSnapshotOpened() async throws {
+        let recording = try await recording("rejoin-before-a-frame-then-stop")
+        #expect(recording.answers.suffix(2) == ["interrupted", "streaming"])
+        #expect(recording.events.prefix(2) == ["message.complete", "session.info"])
+        #expect(recording.completions.first?["status"] == .string("interrupted"))
+        #expect(recording.turnsStarted == 1)
+        #expect(recording.working == [true, false, true, false])
+        #expect(recording.replies == ["AFTER_STOP [Received, answer]"])
+    }
+
+    // MARK: - What the Gateway lists against what this socket saw
+
+    /// A list or describe reply can still name a run as active for a moment after its end reached this
+    /// socket. Nothing ends it here a second time, so the chat stayed working for good.
+    @Test func aRowReadWhileTheReplyEndedDoesNotKeepTheChatWorking() async throws {
+        let recording = try await recording("stop-nothing-running")
+        let session = try #require(recording.gateway.sessions.values.first)
+        let run = try #require(recording.runs.last)
+        #expect(!session.running)
+        var late = session.row
+        late["key"] = .string(session.key)
+        late["hasActiveRun"] = .boolean(true)
+        late["activeRunIds"] = .array([.string(run)])
+        try recording.gateway.remember(late, profile: "default")
+        #expect(!session.running)
+        #expect(session.summary["is_active"] == .boolean(false))
+        // A run this socket has not seen end is still the Gateway's to report.
+        late["activeRunIds"] = .array([.string(run), .string("a-run-started-elsewhere")])
+        try recording.gateway.remember(late, profile: "default")
+        #expect(session.running)
+    }
+
+    /// The reply ends while the chat is being opened: its last frame arrives before the row that still
+    /// calls it active. The chat was not open yet, so that frame was dropped and the run never ended here.
+    @Test func aReplyThatEndsWhileTheChatOpensIsSeenEnding() async throws {
+        let recorded = try OpenClawRecording("stop-nothing-running", folder: "OpenClawStop")
+        let final = try #require(recorded.frames.first { $0["payload"]?.object?["state"] == .string("final") })
+        let run = try #require(final["payload"]?.object?["runId"]?.string)
+        let key = try #require(final["payload"]?.object?["sessionKey"]?.string)
+        var gateway: OpenClawGateway?
+        var published: [String] = []
+        let made = OpenClawGateway(scope: "fixture") { method, _ in
+            guard method == "sessions.describe", let gateway else { throw DirectHermesError.invalidResponse }
+            // The Gateway broadcasts the end, then answers with a row it computed a moment earlier.
+            for case .event(let event) in try gateway.receive(.object(final)) { published.append(event.type) }
+            return .object(["session": .object(["key": .string(key), "sessionId": .string("physical"),
+                "hasActiveRun": .boolean(true), "activeRunIds": .array([.string(run)])])])
+        }
+        gateway = made
+        try hello(made)
+        let session = try made.remember(["sessionId": .string("physical"), "key": .string(key),
+            "hasActiveRun": .boolean(true), "activeRunIds": .array([.string(run)])], profile: "default")
+        let snapshot = try await made.rpc("session.resume", ["session_id": .string("physical"), "profile": .string("default"),
+                                                               "omit_messages": .boolean(true)])
+        #expect(snapshot.object?["running"] == .boolean(false))
+        #expect(!session.running)
+        #expect(!published.contains("message.start"))
+        #expect(session.waiting.isEmpty)
+    }
+
+    /// The same moment with a message waiting behind the reply: the chat opens working, and the turn the
+    /// snapshot shows is that message's to take.
+    @Test func aMessageWaitingBehindAReplyThatEndsWhileTheChatOpensHasTheTurn() async throws {
+        let recorded = try OpenClawRecording("rejoin-working", folder: "OpenClawStop")
+        let final = try #require(recorded.frames.first { $0["payload"]?.object?["state"] == .string("final") })
+        let run = try #require(final["payload"]?.object?["runId"]?.string)
+        let key = try #require(final["payload"]?.object?["sessionKey"]?.string)
+        let waiting = try #require(recorded.runs.last)
+        var gateway: OpenClawGateway?
+        var published: [String] = []
+        let made = OpenClawGateway(scope: "fixture") { method, _ in
+            guard method == "sessions.describe", let gateway else { throw DirectHermesError.invalidResponse }
+            for case .event(let event) in try gateway.receive(.object(final)) { published.append(event.type) }
+            return .object(["session": .object(["key": .string(key), "sessionId": .string("physical"),
+                "hasActiveRun": .boolean(true), "activeRunIds": .array([.string(waiting), .string(run)])])])
+        }
+        gateway = made
+        try hello(made)
+        let session = try made.remember(["sessionId": .string("physical"), "key": .string(key)], profile: "default")
+        let snapshot = try await made.rpc("session.resume", ["session_id": .string("physical"), "profile": .string("default"),
+                                                               "omit_messages": .boolean(true)])
+        session.announcedCheck?.cancel()
+        #expect(snapshot.object?["running"] == .boolean(true))
+        #expect(!published.contains("message.start"))
+        #expect(session.waiting == [waiting])
+        #expect(session.announced)
+    }
 }

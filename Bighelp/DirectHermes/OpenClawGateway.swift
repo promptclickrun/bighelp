@@ -29,6 +29,8 @@ final class OpenClawGateway {
     var publish: (([Wire]) -> Void)?
     var questions = Set<String>()
     var keyIndex: [String: String] = [:]
+    /// Runs whose end reached this socket, newest last, for any chat (`live`).
+    var ended: [String] = []
     var admitting = Set<String>()
     var admissions: [String: [CheckedContinuation<Void, Never>]] = [:]
     var announcedCheckInterval: Duration = .seconds(5)
@@ -205,8 +207,7 @@ final class OpenClawGateway {
                 let model = session.row["model"]?.string ?? "Default model"
                 return .object(["output": .string([session.title, model, state].joined(separator: " · "))])
             case "session.resume", "session.activate":
-                try await refresh(session)
-                session.attached = true
+                try await open(session)
                 if method == "session.resume" {
                     await prompts.pending(session.key, sessionID: id) { [self] name, input in
                         guard methods.contains(name), scopes.contains("operator.admin") ||

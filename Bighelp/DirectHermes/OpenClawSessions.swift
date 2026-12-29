@@ -18,6 +18,7 @@ final class OpenClawSession {
     var said: [String: OpenClawRunText] = [:]
     /// Runs of the messages this adapter sent into a busy chat (steers, queued messages) that the
     /// Gateway has not taken yet, oldest first. It lists each beside the working run until then.
+    /// A chat opened while it works starts with the runs the Gateway lists (`open`).
     var waiting: [String] = []
     /// The app was told the next waiting message's turn began, before that run sent a frame.
     var announced = false
@@ -99,7 +100,7 @@ extension OpenClawGateway {
         let session = sessions[id] ?? OpenClawSession(id: id, profile: profile, key: key, row: row)
         guard session.profile == profile, session.key == key else { throw DirectHermesError.identityChanged }
         if let replaced = keyIndex[key], replaced != id { sessions[replaced] = nil }
-        var current = row
+        var current = live(row)
         current["sessionRoot"] = row["sessionRoot"] ?? session.row["sessionRoot"]
         session.row = current
         sessions[id] = session
@@ -114,9 +115,26 @@ extension OpenClawGateway {
               row["key"]?.string == session.key, sessions[session.id] === session else {
             throw DirectHermesError.rpcRejected(code: 4001)
         }
-        var current = row
+        var current = live(row)
         current["sessionRoot"] = row["sessionRoot"] ?? session.row["sessionRoot"]
         session.row = current
+    }
+
+    /// The Gateway's list and describe replies can name a run as active for a moment after its end
+    /// reached this socket. Nothing would end it here a second time, so what was seen ending wins.
+    func live(_ row: Object) -> Object {
+        guard let listed = row["activeRunIds"]?.array,
+              listed.contains(where: { $0.string.map(ended.contains) ?? false }) else { return row }
+        var row = row
+        let active = listed.filter { !($0.string.map(ended.contains) ?? false) }
+        row["activeRunIds"] = .array(active)
+        if active.isEmpty { row["hasActiveRun"] = .boolean(false) }
+        return row
+    }
+
+    func finished(_ run: String) {
+        ended.append(run)
+        if ended.count > 64 { ended.removeFirst() }
     }
 
     func resolve(id: String, profile: String?) async throws -> OpenClawSession {

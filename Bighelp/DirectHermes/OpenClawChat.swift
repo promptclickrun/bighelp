@@ -147,7 +147,11 @@ extension OpenClawGateway {
             ])]
         }
         guard let id = keyIndex[key], let session = sessions[id], session.attached,
-              payload["sessionId"]?.string.map({ $0 == id }) ?? true else { return [] }
+              payload["sessionId"]?.string.map({ $0 == id }) ?? true else {
+            // Its row can still call it active when this socket opens the chat a moment later.
+            if name == "chat", terminal { finished(run) }
+            return []
+        }
         var events: [Wire] = []
         if name == "agent" {
             // Assistant text is also sent over chat. Consuming both duplicates it.
@@ -193,6 +197,7 @@ extension OpenClawGateway {
         } else if terminal {
             if session.acceptedRun == run { session.acceptedRun = nil }
             session.lastCompletedRun = run
+            finished(run)
             session.runs.remove(run)
             session.partial[run] = nil
             let answer = (session.said.removeValue(forKey: run) ?? .init())
@@ -210,6 +215,7 @@ extension OpenClawGateway {
                 result.merge(Self.failure(payload, said: text)) { _, failed in failed }
             } else if state == "aborted" { result["status"] = .string("interrupted") }
             events.append(session.event("message.complete", result))
+            session.row = live(session.row)
             session.row["hasActiveRun"] = .boolean(!session.runs.isEmpty)
             events.append(session.event("session.info", [
                 "running": .boolean(session.running), "stored_session_id": .string(id), "profile_name": .string(session.profile)

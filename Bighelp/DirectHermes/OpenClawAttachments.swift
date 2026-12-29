@@ -21,7 +21,24 @@ struct OpenClawAttachment {
 }
 
 extension OpenClawSession {
+    /// A file over 8 MB is on the computer already: the plugin took it in pieces and put it in the bot's
+    /// folder. Hermes takes such a file by its path and answers with its reference. So does this; the
+    /// reference stays in the message, and the bot reads the file where it is.
+    static func inPlace(_ path: String) throws -> JSON {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard path.hasPrefix("/"), (2...4_096).contains(path.utf8.count), let name = parts.last,
+              !parts.dropFirst().contains(where: { ["", ".", ".."].contains($0) }),
+              !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              let quote = ["\"", "'", "`"].first(where: { !path.contains($0) }) else {
+            throw DirectHermesError.invalidResponse
+        }
+        // The file's name is the one it has on disk: the plugin numbers a second file of one name.
+        return .object(["attached": .boolean(true), "uploaded": .boolean(false), "path": .string(path),
+                        "name": .string(name), "ref_path": .string(path), "ref_text": .string("@file:" + quote + path + quote)])
+    }
+
     func stage(_ method: String, _ p: Object) async throws -> JSON {
+        if method == "file.attach", p["data_url"] == nil, let path = p["path"]?.string { return try Self.inPlace(path) }
         guard let submission = OpenClawAttachment.currentSubmission?.uuidString.lowercased() else {
             throw DirectHermesError.invalidResponse
         }

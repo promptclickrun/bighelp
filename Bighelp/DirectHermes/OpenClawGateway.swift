@@ -47,6 +47,11 @@ final class OpenClawGateway {
     var startupWait: Duration = .milliseconds(500)
     /// How long before a repository's branches are asked for again while the Gateway still looks for them.
     var branchesWait: Duration = .milliseconds(250)
+    /// How long after a reply the chat's context use is read from its row (`meter`). The connection that
+    /// makes the adapter sets it; an adapter by itself never asks.
+    var usageRefreshDelay: Duration?
+    /// How long a command sent for the app may take to answer. The app gives a compaction three minutes.
+    var commandWait: Duration = .seconds(170)
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
@@ -217,6 +222,10 @@ final class OpenClawGateway {
                     let detail = command["description"]?.string ?? ""
                     items.append(.array([.string(alias), .string(String(detail.prefix(512)))]))
                 }
+            }
+            // Hermes' /plan is answered here (`planPrompt`), so the list offers it as Hermes' does.
+            if canSend, seen.insert("/plan").inserted {
+                items.append(.array([.string("/plan"), .string("Plan a task and save the plan. Nothing else is changed.")]))
             }
             return .object(["pairs": .array(items)])
         default: break

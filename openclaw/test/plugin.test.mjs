@@ -246,6 +246,8 @@ test("companion HTTP, lifecycle observers and tool contracts", real, async t => 
   assert.match(prependContext, /Sam/);
   // What the tools are for is said only to a run that can call them (promptGuidance).
   assert.doesNotMatch(prependContext, /display_markdown|card/);
+  // A big file reaches the chat as an @file: line (the app's uploads): the bot is told what that is.
+  assert.match(prependContext, /@file: in a message names a file the person sent/);
   const idea = await p.tool("bighelp_board", { action: "idea", title: "Title", body: "An idea." });
   const { items } = await p.post("board/list", agent);
   assert.equal(items[0].id, idea.id);

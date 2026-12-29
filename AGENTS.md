@@ -425,6 +425,17 @@ change in both repos.
   A failed run ends as Hermes' failed final (`status: "error"`, `error_surface`): any other status leaves Send
   off. A restarted Gateway refuses sends for its first seconds and says to ask again. Recorded frames:
   `BighelpTests/Fixtures/OpenClawStop` (`OpenClawStopTests`).
+- **OpenClaw's saved chat is a view for display, and it moves:** `chat.history` cuts each text at 8,000
+  characters unless the request names `maxChars`, and lists a message over about 128 KB only by name
+  (`chat.message.get` gives it). A file the bot sends with a `MEDIA:` line is in no part of the live answer;
+  the saved answer shows the line for a second or two, then an `attachment` part. The Gateway's list of the
+  reply's files (`artifacts.list`) has it each time, so the answer is bound to that (`artifactText`). The
+  count of a chat's context is on its row, not in its frames (`meter` reads it a moment after a reply).
+  `sessions.compact` is for devices that manage the Gateway; everyone else has the `/compact` command, whose
+  answer is words (`compress` reads the outcome from the chat). The Gateway names only chats its own apps
+  make, and a name is a `label`, unique per agent (`name`). Recorded answers:
+  `BighelpTests/Fixtures/OpenClawChat` (`OpenClawChatKeepsTests`); `OpenClawRecording(ordered: false)` answers
+  requests the adapter makes beside a turn.
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
   the saved history after this device's own turn. A reply segment Hermes completes live takes the time it
   arrived (`DirectHermesProjection.accept(_:arrivedAt:)`); a replay takes none, since it ended at a time the

@@ -29,6 +29,16 @@ final class OpenClawSession {
     var announcedCheck: Task<Void, Never>?
     /// Answers that came under a run of their own while another run worked, kept for when it ends.
     var asides: [Object] = []
+    /// Runs of commands the adapter sent for the app (a compaction asked for from a menu). Their answers
+    /// go to the request that waits for them and are no turn of the chat.
+    var commands = Set<String>()
+    var commandAnswers: [String: Object] = [:]
+    var commandWaits: [String: CheckedContinuation<Object, any Error>] = [:]
+    /// Tool Search's `dispatch_action` calls under way, each with the tool it runs.
+    var dispatched: [String: String] = [:]
+    /// A name is being found for the chat.
+    var naming = false
+    var usageCheck: Task<Void, Never>?
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []
@@ -87,6 +97,7 @@ final class OpenClawSession {
         info["openclaw_project_root"] = row["worktree"]?.object?["repoRoot"]
         let level = row["thinkingLevel"]?.string ?? row["thinkingDefault"]?.string ?? ""
         info["reasoning_effort"] = .string(level == "off" ? "none" : level)
+        info["usage"] = usage().map(JSON.object)
         var result: Object = [
             "session_id": .string(id), "session_key": .string(id), "stored_session_id": .string(id),
             "info": .object(info), "running": .boolean(running), "messages": .array([]),
@@ -94,6 +105,38 @@ final class OpenClawSession {
         ]
         if !omitted { result["message_count"] = .integer(0) }
         return .object(result)
+    }
+
+    /// The chat's context use in Hermes' words, from the Gateway's own count: what its last request to the
+    /// model took of the model's window. The Gateway does not know it before a first reply or after a
+    /// compaction made by command; `known` is what the compaction itself reported then.
+    func usage(used known: Int? = nil) -> Object? {
+        let counted = row["totalTokensFresh"] == .boolean(true) ? row["totalTokens"]?.integer : nil
+        guard let window = row["contextTokens"]?.integer, window > 0, let used = counted ?? known, used >= 0 else {
+            return nil
+        }
+        var usage: Object = ["context_used": .integer(used), "context_max": .integer(window),
+            "context_percent": .integer(min(100, Int((Double(used) / Double(window) * 100).rounded())))]
+        usage["model"] = row["model"]
+        usage["compressions"] = row["compactionCount"]
+        return usage
+    }
+
+    var usage: Object? { usage() }
+
+    /// A chat's name from its first message, as Hermes' instant title is made: the first line that says
+    /// something, cut at a word. A command or a message that is only a file names nothing.
+    static func derivedTitle(_ text: String) -> String? {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        guard let line = lines.first(where: { line in
+            !line.isEmpty && !line.hasPrefix("@file:") && !line.hasPrefix("@image:")
+                && line.wholeMatch(of: /\[(File|Video|Image) attached[^\]]*\]/) == nil
+        }), !line.hasPrefix("/"), !line.hasPrefix("!") else { return nil }
+        guard line.count > 48 else { return line }
+        let cut = line.prefix(48)
+        let words = cut.lastIndex(of: " ").map { cut[..<$0] }
+        let kept = words.map { $0.count > 24 ? $0 : cut } ?? cut
+        return kept.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:—-")) + "…"
     }
 }
 
@@ -144,6 +187,71 @@ extension OpenClawGateway {
     func finished(_ run: String) {
         ended.append(run)
         if ended.count > 64 { ended.removeFirst() }
+    }
+
+    /// Hermes names a new chat from its first message. The Gateway names only the chats its own apps make,
+    /// so a chat made here stayed "New chat". Its name is the Gateway's own title for the message where the
+    /// Gateway has a small model for such work, else the message's first line.
+    func name(_ session: OpenClawSession, after text: String) {
+        guard !session.naming, session.key.contains(":bighelp:"), !OpenClawSession.isBotChatKey(session.key),
+              session.row["label"]?.string == nil, session.row["displayName"]?.string == nil,
+              methods.contains("sessions.patch"), let derived = OpenClawSession.derivedTitle(text) else { return }
+        session.naming = true
+        Task { @MainActor [weak self, weak session] in
+            defer { session?.naming = false }
+            guard let self, let session else { return }
+            var title = derived
+            let agent = session.key.split(separator: ":").dropFirst().first.map(String.init) ?? ""
+            if methods.contains("sessions.title.prepare"), !agent.isEmpty,
+               let written = (try? await call("sessions.title.prepare", ["agentId": .string(agent),
+                    "message": .string(String(text.prefix(1_000)))]))?.object?["title"]?.string?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+               !written.isEmpty, written.count <= 120, !written.contains(where: \.isNewline) {
+                title = written
+            }
+            // A chat's name is its label, which an agent may use once: a chat that starts as another did
+            // gets a number.
+            let used = Set(sessions.values.filter { $0.profile == session.profile }.compactMap { $0.row["label"]?.string })
+            var number = 1
+            for _ in 0..<4 {
+                while used.contains(number == 1 ? title : "\(title) \(number)") { number += 1 }
+                let label = number == 1 ? title : "\(title) \(number)"
+                guard sessions[session.id] === session, session.row["label"]?.string == nil else { return }
+                do {
+                    let reply = try await call("sessions.patch", ["key": .string(session.key),
+                        "expectedSessionId": .string(session.id), "label": .string(label)])
+                    guard reply.object?["ok"]?.boolean == true, sessions[session.id] === session else { return }
+                    session.row["label"] = .string(label)
+                    if session.attached { publish?([session.event("session.title", ["title": .string(label)])]) }
+                    return
+                } catch DirectHermesError.rpcRejected(_, let refusal) where refusal.text?.hasPrefix("label already in use") == true {
+                    number += 1
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    /// The Gateway counts a reply's tokens on the chat's row, not in its frames, and its rows lag its
+    /// frames. So the row is read a moment after a reply ends, and the app gets the count as Hermes sends
+    /// one: with `session.info`.
+    func meter(_ session: OpenClawSession) {
+        guard let delay = usageRefreshDelay, methods.contains("sessions.describe") else { return }
+        session.usageCheck?.cancel()
+        session.usageCheck = Task { @MainActor [weak self, weak session] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, let session, sessions[session.id] === session, session.attached,
+                  !session.running, (try? await refresh(session)) != nil, !session.running else { return }
+            let events = inform(session)
+            if !events.isEmpty { publish?(events) }
+        }
+    }
+
+    func inform(_ session: OpenClawSession, used: Int? = nil) -> [Wire] {
+        guard let usage = session.usage(used: used) else { return [] }
+        return [session.event("session.info", ["running": .boolean(session.running), "stored_session_id": .string(session.id),
+            "profile_name": .string(session.profile), "usage": .object(usage)])]
     }
 
     func resolve(id: String, profile: String?) async throws -> OpenClawSession {

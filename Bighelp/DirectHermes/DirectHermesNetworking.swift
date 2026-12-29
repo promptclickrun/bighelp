@@ -727,6 +727,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             if let gateway = openClaw {
                 gateway.prompts.secureTransport = endpoint.baseURL.scheme == "https" || endpoint.isLiteralLoopback
                 gateway.prompts.gatewayBaseURL = endpoint.baseURL
+                gateway.usageRefreshDelay = .seconds(1)
                 OpenClawQuestionRegistry.register(gateway, baseURL: endpoint.baseURL, http: authenticator.http)
             }
             openClaw?.exchangeTalkOffer = { [weak self] ticket, offer in

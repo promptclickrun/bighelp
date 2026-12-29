@@ -53,6 +53,7 @@ enum BighelpToolActivityCatalog {
     private static let webSearch = make(.symbol("magnifyingglass"), "Searching the web…", "Searched the web")
     private static let reacting = make(.symbol("face.smiling"), "Reacting…", "Reacted")
     private static let makingCard = make(.glyph(.docRich), "Making a card…", "Made a card")
+    private static let lookingUpTool = make(.glyph(.tools), "Looking up a tool…", "Looked up a tool")
 
     private static let exact: [String: BighelpToolActivity] = [
         // Files and code
@@ -100,6 +101,9 @@ enum BighelpToolActivityCatalog {
         "bighelp_request_secure_input": make(.glyph(.lock), "Asking for secure input…", "Asked for secure input"),
         "iphone_location": make(.symbol("location"), "Checking where you are…", "Checked where you are"),
         "iphone_health": make(.symbol("heart"), "Reading Apple Health…", "Read Apple Health"),
+        // OpenClaw's Tool Search, on the way to a tool the model was not handed
+        "tool_search": lookingUpTool,
+        "tool_describe": lookingUpTool,
     ]
 
     private static let families: [(String, @Sendable (String) -> BighelpToolActivity)] = [

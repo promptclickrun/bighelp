@@ -91,17 +91,32 @@ extension OpenClawGateway {
         methods.isSuperset(of: ["artifacts.list", "artifacts.download", "sessions.describe"])
     }
 
+    /// `sent`: the run sent a file with a `MEDIA:` line. The Gateway takes that line out of the live answer
+    /// and names the file in none of its parts; the saved answer shows the line itself for a moment, then
+    /// the file as an `attachment` part. Each time the Gateway lists the file under the run and the message,
+    /// so the answer is bound to that list, never to a path in its text.
     func artifactText(_ text: String, message: Object?, session: OpenClawSession,
-                      run: String? = nil, sequence: Int? = nil) -> String {
+                      run: String? = nil, sequence: Int? = nil, sent: Bool = false) -> String {
         guard hasArtifacts, let message else { return text }
         let content = message["openclawDisplayContent"] ?? message["content"]
         let blocks = (content?.array ?? []).compactMap(\.object).filter {
-            ["image", "image_url", "audio", "video", "file", "document"].contains($0["type"]?.string ?? "")
+            ["image", "image_url", "audio", "video", "file", "document", "attachment"].contains($0["type"]?.string ?? "")
         }
-        guard !blocks.isEmpty else { return text }
-        let ids = blocks.compactMap { $0["artifactId"]?.string }.filter { !$0.isEmpty && $0.utf8.count <= 8_192 }
+        var words = text
+        var sent = sent
+        if blocks.isEmpty, sequence != nil {
+            let lines = text.components(separatedBy: "\n")
+            let kept = lines.filter { !$0.hasPrefix("MEDIA:/") }
+            if kept.count < lines.count {
+                sent = true
+                words = kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard !blocks.isEmpty || sent else { return text }
+        let ids = blocks.compactMap { ($0["artifactId"] ?? $0["attachment"]?.object?["artifactId"])?.string }
+            .filter { !$0.isEmpty && $0.utf8.count <= 8_192 }
         return artifactState.bind(.init(sessionID: session.id, run: run, sequence: sequence,
-            ids: ids.count == blocks.count ? Set(ids.prefix(8)) : []), text: text)
+            ids: !blocks.isEmpty && ids.count == blocks.count ? Set(ids.prefix(8)) : []), text: words)
     }
 
     func artifactRPC(_ method: String, _ params: Object) async throws -> Object? {

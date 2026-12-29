@@ -37,6 +37,9 @@ extension OpenClawSession {
 struct OpenClawRunText {
     private var item: String?
     private var heard = ""
+    /// The run sent a file with its words (the Gateway's `mediaUrls`). Its `MEDIA:` line is in none of
+    /// the text that streams, and the final names no file either.
+    var sentFiles = false
     /// A finished call's text that has gone to the app only as deltas so far.
     var ended: String?
     /// Finished calls' texts the app has as messages of their own.
@@ -52,6 +55,7 @@ struct OpenClawRunText {
             heard = ""
         }
         if heard.utf8.count + delta.utf8.count <= 1_048_576 { heard += delta }
+        if data["mediaUrls"]?.array?.isEmpty == false { sentFiles = true }
     }
 
     mutating func end(streamed: String) {
@@ -153,14 +157,39 @@ extension OpenClawGateway {
             return []
         }
         var events: [Wire] = []
+        if session.commands.contains(run) {
+            // The adapter's own command: its answer goes to the request that sent it, not into the chat.
+            guard name == "chat", terminal else { return [] }
+            finished(run)
+            if let wait = session.commandWaits.removeValue(forKey: run) {
+                wait.resume(returning: payload)
+            } else {
+                session.commandAnswers[run] = payload
+            }
+            return []
+        }
         if name == "agent" {
             // Assistant text is also sent over chat. Consuming both duplicates it.
             session.hear(run, payload)
             guard payload["stream"]?.string == "tool", let tool = payload["data"]?.object,
                   let toolID = tool["toolCallId"]?.string, let phase = tool["phase"]?.string else { return [] }
+            // Tool Search runs a tool the model was not handed through `dispatch_action` and reports the
+            // call and the tool inside it. That is one step, the tool's own, as it is on Hermes.
+            if let outer = tool["parentToolCallId"]?.string, session.dispatched[outer] != nil { return [] }
             var p: Object = ["tool_id": .string(toolID)]
             p["name"] = tool["name"]
             p["args"] = tool["args"]
+            if tool["name"] == .string("dispatch_action") {
+                if phase == "start", session.dispatched.count < 64, let inner = tool["args"]?.object?["id"]?.string,
+                   !inner.isEmpty, inner.utf8.count <= 128 {
+                    session.dispatched[toolID] = inner
+                }
+                if let inner = session.dispatched[toolID] {
+                    p["name"] = .string(inner)
+                    if phase == "start" { p["args"] = tool["args"]?.object?["args"] ?? .object([:]) }
+                    if phase == "result" { session.dispatched[toolID] = nil }
+                }
+            }
             p["result"] = tool["result"] ?? tool["partialResult"]
             if tool["isError"]?.boolean == true {
                 // A steer ends the wait for a running tool so the bot can read it. The tool did not fail.
@@ -200,11 +229,12 @@ extension OpenClawGateway {
             finished(run)
             session.runs.remove(run)
             session.partial[run] = nil
-            let answer = (session.said.removeValue(forKey: run) ?? .init())
-                .answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")
+            let said = session.said.removeValue(forKey: run) ?? .init()
+            let answer = said.answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")
             var text = answer.isShown ? "" : answer.text
             if state == "final" {
-                text = artifactText(text, message: payload["message"]?.object, session: session, run: run)
+                text = artifactText(text, message: payload["message"]?.object, session: session, run: run,
+                                    sent: said.sentFiles && !answer.isShown)
             }
             var result: Object = ["text": .string(text)]
             // The last call said nothing new: the answer is the message the app already has.
@@ -226,6 +256,8 @@ extension OpenClawGateway {
                 for aside in asides { events += try activity("chat", aside) }
             }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
+            if session.runs.isEmpty { session.dispatched = [:] }
+            if !session.running { meter(session) }
         }
         return events
     }
@@ -242,6 +274,12 @@ extension OpenClawGateway {
         if method == "command.dispatch", let name = params["name"]?.string {
             text = "/" + name + (params["arg"]?.string.map { " " + $0 } ?? "")
         }
+        if method == "slash.exec" || method == "command.dispatch", let task = Self.argument(of: "/plan", in: text) {
+            // Hermes' own answer to /plan: the prompt to send as the person's message. Nothing has run.
+            return .object(["type": .string("send"), "message": .string(Self.planPrompt(task))])
+        }
+        // Hermes calls it /compress. The Gateway's command is /compact, with the same words after it.
+        if let focus = Self.argument(of: "/compress", in: text) { text = focus.isEmpty ? "/compact" : "/compact " + focus }
         let nonce = params["submission_id"]?.string ?? UUID().uuidString.lowercased()
         if method == "prompt.btw" {
             // A companion answer is separate from the transcript. Return its
@@ -321,16 +359,34 @@ extension OpenClawGateway {
         if !busy, session.lastCompletedRun != run, receipt.object?["status"]?.string != "ok" {
             session.acceptedRun = run
         }
+        // A plan's chat is named after its task, not after the prompt sent for it.
+        if method == "prompt.submit", !command { name(session, after: Self.planTask(text) ?? text) }
         if method == "session.redirect" { return .object(["status": .string("redirected"), "text": .string(text)]) }
         return .object(["status": .string(busy ? "queued" : "streaming")])
     }
 
+    /// A message the Gateway listed short of its whole text: one over the page's own limit is cut, and one
+    /// too big for a history page (about 128 KB) is only named ("[chat.history omitted: message too large]").
+    /// The Gateway gives either whole when asked for it. What it cannot give stays as it was listed.
+    private func whole(_ listed: Object, id: JSON?, in session: OpenClawSession) async -> Object {
+        guard methods.contains("chat.message.get"), let id = id?.string, !id.isEmpty else { return listed }
+        let reply = try? await call("chat.message.get", ["sessionKey": .string(session.key), "sessionId": .string(session.id),
+            "messageId": .string(id), "maxChars": .integer(1_000_000)]).object
+        guard reply?["ok"] == .boolean(true), let message = reply?["message"]?.object, message["role"] == listed["role"],
+              message["__openclaw"]?.object?["id"] == .string(id) else { return listed }
+        return message
+    }
+
     func history(_ session: OpenClawSession, latest: Int? = nil, includeEntryIDs: Bool = false) async throws -> [JSON] {
-        var request: Object = ["sessionKey": .string(session.key),
-                               "limit": .integer(200)]
+        // The Gateway cuts each text it lists at 8,000 characters unless the request says how many it takes.
+        // A tool's output stays the preview it was: the steps under an answer show no more.
+        var request: Object = ["sessionKey": .string(session.key), "limit": .integer(200),
+                               "maxChars": .integer(500_000), "toolResultMaxChars": .integer(8_000)]
         var pages: [[JSON]] = []
         var ids = Set<Int>()
         var bytes = 0
+        var fetched = 0
+        var dispatched: [String: String] = [:]
         var cursors = Set<String>()
         repeat {
             let page: Object?
@@ -350,10 +406,16 @@ extension OpenClawGateway {
             }
             var rows: [JSON] = []
             for value in messages {
-                guard let message = value.object, let role = message["role"]?.string,
+                guard var message = value.object, let role = message["role"]?.string,
                       let meta = message["__openclaw"]?.object, let seq = meta["seq"]?.integer,
                       seq > 0, ids.insert(seq).inserted, message["truncated"]?.boolean != true else {
                     throw DirectHermesError.invalidResponse
+                }
+                if meta["truncated"] == .boolean(true), ["user", "assistant"].contains(role), fetched < 32 {
+                    fetched += 1
+                    message = await whole(message, id: meta["id"], in: session)
+                    bytes += Self.text(message["content"]).utf8.count
+                    guard bytes <= 32 * 1_048_576 else { throw DirectHermesError.messageTooLarge }
                 }
                 // The Gateway saves a failed reply's account as a row of its own kind. Live, it is the
                 // turn's reply, as on Hermes; read again, it stays one.
@@ -365,6 +427,7 @@ extension OpenClawGateway {
                     row["content"] = .string(artifactText(Self.text(message["content"]), message: message,
                                                           session: session, sequence: seq))
                 }
+                if role == "user", !includeEntryIDs { row["content"] = .string(Self.shown(Self.text(message["content"]))) }
                 if let timestamp = message["timestamp"]?.number { row["timestamp"] = .number(timestamp / 1000) }
                 if includeEntryIDs { row["entry_id"] = meta["id"] }
                 if let entry = meta["id"]?.string { session.entries[seq] = (entry, role) }
@@ -372,9 +435,17 @@ extension OpenClawGateway {
                 row["tool_name"] = message["toolName"]
                 let calls = (message["content"]?.array ?? []).compactMap { part -> JSON? in
                     guard let block = part.object, block["type"]?.string == "toolCall",
-                          let name = block["name"]?.string, let id = block["id"]?.string else { return nil }
-                    return .object(["id": .string(id), "function": .object(["name": .string(name),
-                        "arguments": block["arguments"] ?? .object([:])])])
+                          var name = block["name"]?.string, let id = block["id"]?.string else { return nil }
+                    var arguments = block["arguments"] ?? .object([:])
+                    // Tool Search's call for a tool is that tool's step, as it is live.
+                    if name == "dispatch_action", let inner = arguments.object?["id"]?.string, !inner.isEmpty {
+                        dispatched[id] = inner
+                        name = inner
+                        arguments = arguments.object?["args"] ?? .object([:])
+                    }
+                    var call: Object = ["id": .string(id), "function": .object(["name": .string(name), "arguments": arguments])]
+                    call["parent"] = block["parentToolCallId"]
+                    return .object(call)
                 }
                 if !calls.isEmpty { row["tool_calls"] = .array(calls) }
                 rows.append(.object(row))
@@ -388,6 +459,21 @@ extension OpenClawGateway {
             guard cursors.count < 500, cursors.insert(cursor).inserted else { throw DirectHermesError.invalidResponse }
             request["cursor"] = .string(cursor)
         } while true
-        return await withReactions(pages.reversed().flatMap { $0 }, of: session)
+        // The tool inside a `dispatch_action` call is saved as a call of its own too, and a result can be on
+        // a later page than its call: one step, under the tool's name, as it is live.
+        let rows: [JSON] = pages.reversed().flatMap { $0 }.map { value in
+            guard var row = value.object else { return value }
+            if let inner = row["tool_call_id"]?.string.flatMap({ dispatched[$0] }) { row["tool_name"] = .string(inner) }
+            if let calls = row["tool_calls"]?.array {
+                let own: [JSON] = calls.compactMap { call in
+                    guard var call = call.object else { return nil }
+                    if let outer = call.removeValue(forKey: "parent")?.string, dispatched[outer] != nil { return nil }
+                    return .object(call)
+                }
+                row["tool_calls"] = own.isEmpty ? nil : .array(own)
+            }
+            return .object(row)
+        }
+        return await withReactions(rows, of: session)
     }
 }

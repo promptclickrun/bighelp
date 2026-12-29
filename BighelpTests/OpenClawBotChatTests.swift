@@ -18,6 +18,8 @@ struct OpenClawBotChatTests {
         let host: OpenClawAdaptedHost
         private(set) var rows: [String: Object] = [:]
         static let noPin = #"{"code":"INVALID_REQUEST","message":"cannot pin an archived session; restore it first"}"#
+        /// A chat whose worktree is gone, with the copy OpenClaw kept of it for 30 days.
+        static let copyGone = #"{"code":"UNAVAILABLE","message":"Session worktree snapshot is missing or unavailable. Restore the original repository snapshot, or start a new worktree task. The conversation is preserved.","retryable":true}"#
         static let isArchived = #"{"code":"INVALID_REQUEST","message":"Session \"agent:main:bighelp:bot-chat\" is archived. Restore it before starting new work."}"#
 
         init() throws {
@@ -39,6 +41,7 @@ struct OpenClawBotChatTests {
                 case "sessions.patch":
                     guard var row = rows[key], row["sessionId"] == params["expectedSessionId"] else { throw DirectHermesError.invalidResponse }
                     if params["pinned"] == .boolean(true), row["archived"] == .boolean(true) { throw try scripted.refusal(Self.noPin) }
+                    if params["archived"] == .boolean(false), row["copyGone"] != nil { throw try scripted.refusal(Self.copyGone) }
                     // Who archived it first stays: archiving an archived chat changes nothing.
                     if params["archived"] == .boolean(false) { row["archiveReason"] = nil }
                     else if params["archived"] == .boolean(true), row["archived"] != .boolean(true) { row["archiveReason"] = .string("manual") }
@@ -242,6 +245,36 @@ struct OpenClawBotChatTests {
         let coding = try #require(archived.first { $0.storedID == "chat-2" })
         #expect(coding.worktreeWarning == "It and its history are removed from this computer, and so is its worktree: "
             + "the branch openclaw/pear-work, with any work that was never pushed. This can't be undone.")
+    }
+
+    /// A coding chat is out of use for good once its worktree's copy is gone: OpenClaw never takes it out of the
+    /// archive again. The person can still put it away, and take it back out to read.
+    @Test func aCodingChatLeftForMonthsCanBePutAwayAndReadAgain() async throws {
+        let chats = try Chats()
+        _ = try await chats.scripted.gateway.rpc("session.create", ["profile": .string("default"), "title": .string("Pear code")])
+        chats.sweep("chat-1")
+        chats.change("chat-1", ["copyGone": .boolean(true), "worktreeState": .string("removed-snapshot"), "worktree": .object([
+            "id": .string("10b7db4a-fa67-49aa-8762-32761397de05"), "branch": .string("openclaw/pear-work")])])
+        let catalog = chats.catalog()
+        let record = try #require(try await catalog.list().first)
+        let refused = await #expect(throws: DirectHermesError.self) {
+            _ = try await chats.scripted.gateway.rpc("prompt.submit", ["session_id": .string("chat-1"), "text": .string("Go on")])
+        }
+        guard case .rpcRejected(4030, let message) = refused else { Issue.record("not a refusal"); return }
+        #expect(message.text == "This chat's worktree was removed, and its changes can't be brought back. Start a new chat to go on with the project")
+        #expect(!chats.scripted.methods.contains("chat.send"))
+        try await catalog.archive(record)
+        #expect(try await catalog.list().isEmpty)
+        let away = try #require(try await catalog.archivedChats().first)
+        try await catalog.restoreArchivedChat(away)
+        #expect(try await catalog.archivedChats().isEmpty)
+        #expect(try await catalog.list().map(\.title) == ["Pear code"])
+        // So can one that the person archived, long enough ago.
+        chats.change("chat-1", ["archiveReason": .string("manual"), "category": .null])
+        let own = try #require(try await catalog.archivedChats().first)
+        try await catalog.restoreArchivedChat(own)
+        #expect(try await catalog.list().map(\.title) == ["Pear code"])
+        #expect(chats.row("chat-1")["archived"] == .boolean(true))
     }
 
     /// On Hermes these leave the chat as it is. OpenClaw takes them, from a pairing that manages it, for "empty

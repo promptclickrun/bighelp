@@ -80,7 +80,7 @@ enum AgentDeletionPresentation {
 
     static func message(_ agent: AgentProfile, onOpenClaw: Bool = false) -> String {
         guard !onOpenClaw else {
-            return "This permanently deletes \(agent.name) from your computer, with its settings and chats. Its folder stays there with everything in it: your files, its instructions, its memory and its skills. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
+            return "This permanently deletes \(agent.name) from your computer, with its settings, scheduled tasks and chats. A chat's worktree goes with it, also work that was never pushed. Its folder stays there with everything in it: your files, its instructions, its memory and its skills. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
         }
         return "This permanently deletes \(agent.name) from your computer, including its instructions, memory, skills, settings and chats. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
     }

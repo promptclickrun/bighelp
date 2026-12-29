@@ -638,9 +638,12 @@ extension OpenClawGateway {
             }
             return .integer(targets.count)
         }
-        // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty".
+        // Only a chat the Gateway says has no messages. A row that doesn't say is never "empty", and one made
+        // within the hour can be open on another device, with a message half typed.
+        let anHourAgo = (Date().timeIntervalSince1970 - 3_600) * 1_000
         let blank = chats.filter {
-            $0.row["hasMessages"] == .boolean(false) && $0.row["archived"] != .boolean(true) && mayGo($0) && idle($0)
+            $0.row["hasMessages"] == .boolean(false) && ($0.row["createdAt"]?.number ?? .infinity) < anHourAgo
+                && $0.row["archived"] != .boolean(true) && mayGo($0) && idle($0)
         }
         switch (request.method, route) {
         case (.get, "stats"):

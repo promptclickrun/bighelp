@@ -275,7 +275,7 @@ struct OpenClawComputerOperationsTests {
 
     /// The bot's chats as the Gateway kept them. `sessions.describe` answered the list's row without
     /// its last message and with `activitySummary`; a delete took the row away. Times are moved to
-    /// end today, the pear order 100 days ago and the archived apple order 200 days ago.
+    /// end today, the blank chats half a day ago, the pear order 100 days ago and the archived apple order 200 days ago.
     private func chats(scopes: [String] = admin, unsaid: String? = nil, busy: String? = nil,
                        change: [String: Object] = [:]) throws -> (OpenClawScriptedGateway, DirectHermesSessionMaintenanceClient) {
         let scripted = try OpenClawScriptedGateway(methods: ["sessions.describe", "sessions.delete"], scopes: scopes)
@@ -284,7 +284,8 @@ struct OpenClawComputerOperationsTests {
         let shift = Date().timeIntervalSince1970 * 1000 - 1_798_515_234_777
         var rows = recorded.map { row -> Object in
             var row = row
-            let age: Double = row["sessionId"] == .string(Self.pearOrder) ? 100 : row["sessionId"] == .string(Self.appleOrder) ? 200 : 0
+            let ages = [Self.pearOrder: 100.0, Self.appleOrder: 200, Self.blankOne: 0.5, Self.blankTwo: 0.5]
+            let age = ages[row["sessionId"]?.string ?? ""] ?? 0
             for field in ["createdAt", "updatedAt", "lastActivityAt", "lastInteractionAt", "startedAt"] {
                 if let time = row[field]?.number { row[field] = .number((time + shift - age * 86_400_000).rounded()) }
             }
@@ -357,6 +358,16 @@ struct OpenClawComputerOperationsTests {
         let (scripted, client) = try chats()
         _ = try await client.statistics(profileID: "clerk")
         try #require(scripted.gateway.sessions[Self.blankTwo]).attached = true
+        let review = try await client.prepareEmptyDelete(profileID: "clerk")
+        #expect(review.count == 1)
+        _ = try await client.deleteEmpty(reviewed: review)
+        #expect(deletions(scripted) == [Self.blankOne])
+    }
+
+    /// Another device can have New chat open, with a message half typed. Hermes leaves out what has not ended.
+    @Test func aBlankChatSomeoneJustMadeIsNotAnEmptyChatToDelete() async throws {
+        let made = Date().timeIntervalSince1970 * 1000 - 600_000
+        let (scripted, client) = try chats(change: [Self.blankTwo: ["createdAt": .number(made)]])
         let review = try await client.prepareEmptyDelete(profileID: "clerk")
         #expect(review.count == 1)
         _ = try await client.deleteEmpty(reviewed: review)

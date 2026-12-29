@@ -25,8 +25,12 @@ struct OpenClawSubagent {
                   (97...122).contains($0) || [45, 95].contains($0) }) else { return nil }
         self.parent = parent
         child = OpenClawSession(id: id, profile: parent.profile, key: key, row: row)
-        let listed = row["activeRunIds"]?.array
-        let active = listed.map { $0.count == 1 ? $0.first?.string : nil } ?? seen
+        let active: String?
+        if let listed = row["activeRunIds"]?.array {
+            active = listed.count == 1 ? listed.first?.string : nil
+        } else {
+            active = seen
+        }
         if row["hasActiveRun"]?.boolean == true, let active, !active.isEmpty, active.utf8.count <= 255 {
             run = active
         } else {
@@ -130,7 +134,8 @@ extension OpenClawGateway {
         let rejected: JSON = .object(["status": .string("rejected")])
         guard canSend, let run = prior.run else { throw DirectHermesError.identityChanged }
         guard current.run == run else {
-            // On another run, the control would reach work this row never showed. Ended, nothing is left to reach.
+            // On another run now, the control would reach work this row never showed.
+            // Ended, there is nothing left to reach.
             guard current.run == nil else { throw DirectHermesError.identityChanged }
             return method == "subagent.interrupt" ? .object(["found": .boolean(false)]) : rejected
         }

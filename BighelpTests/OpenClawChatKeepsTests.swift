@@ -136,6 +136,30 @@ struct OpenClawChatKeepsTests {
         #expect(bytes["data"] == .string(Data("made-up quarterly numbers\n".utf8).base64EncodedString()))
     }
 
+    /// OpenClaw's Tool Search runs a tool it has not handed the model through `dispatch_action`, and
+    /// reports both. Hermes shows the one step: the card being made.
+    @Test func aToolRunThroughToolSearchIsOneStepUnderItsOwnName() async throws {
+        let recording = try await recording("tool-search")
+        let steps = recording.projection.activities.filter { $0.kind == .tool }
+        #expect(steps.map(\.toolName) == ["bighelp_render_summary"])
+        #expect(steps.map(\.lifecycle) == [.succeeded])
+        #expect(steps.first?.arguments?.contains("Dispatched card") == true)
+        #expect(steps.first?.arguments?.contains("\"args\"") == false)
+        #expect(BighelpToolActivityCatalog.activity(forTool: steps.first?.toolName).doneLabel == "Made a card")
+        // Read again, the same step: the call under its own name, and its result with it.
+        let saved = (recording.results.last?["messages"]?.array ?? []).compactMap(\.object)
+        let calls = saved.flatMap { $0["tool_calls"]?.array ?? [] }.compactMap { $0.object?["function"]?.object }
+        #expect(calls.map { $0["name"] } == [.string("bighelp_render_summary")])
+        #expect(calls.first?["arguments"]?.object?["title"] == .string("Dispatched card"))
+        #expect(saved.filter { $0["role"] == .string("tool") }.map { $0["tool_name"] } == [.string("bighelp_render_summary")])
+    }
+
+    @Test func lookingAToolUpReadsInPlainWords() {
+        for name in ["tool_search", "tool_describe"] {
+            #expect(BighelpToolActivityCatalog.activity(forTool: name).label == "Looking up a tool…")
+        }
+    }
+
     // MARK: - Context
 
     /// The meter reads `usage` on what the computer sends about a chat. The adapter sent none, so Context

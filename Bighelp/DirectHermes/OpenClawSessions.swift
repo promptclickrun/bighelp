@@ -25,6 +25,8 @@ final class OpenClawSession {
     var announcedCheck: Task<Void, Never>?
     /// Answers that came under a run of their own while another run worked, kept for when it ends.
     var asides: [Object] = []
+    /// Tool Search's `dispatch_action` calls under way, each with the tool it runs.
+    var dispatched: [String: String] = [:]
     var usageCheck: Task<Void, Never>?
     var staged: [OpenClawAttachment] = []
     var sequence = 0

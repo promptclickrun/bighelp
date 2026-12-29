@@ -162,9 +162,23 @@ extension OpenClawGateway {
             session.hear(run, payload)
             guard payload["stream"]?.string == "tool", let tool = payload["data"]?.object,
                   let toolID = tool["toolCallId"]?.string, let phase = tool["phase"]?.string else { return [] }
+            // Tool Search runs a tool the model was not handed through `dispatch_action` and reports the
+            // call and the tool inside it. That is one step, the tool's own, as it is on Hermes.
+            if let outer = tool["parentToolCallId"]?.string, session.dispatched[outer] != nil { return [] }
             var p: Object = ["tool_id": .string(toolID)]
             p["name"] = tool["name"]
             p["args"] = tool["args"]
+            if tool["name"] == .string("dispatch_action") {
+                if phase == "start", session.dispatched.count < 64, let inner = tool["args"]?.object?["id"]?.string,
+                   !inner.isEmpty, inner.utf8.count <= 128 {
+                    session.dispatched[toolID] = inner
+                }
+                if let inner = session.dispatched[toolID] {
+                    p["name"] = .string(inner)
+                    if phase == "start" { p["args"] = tool["args"]?.object?["args"] ?? .object([:]) }
+                    if phase == "result" { session.dispatched[toolID] = nil }
+                }
+            }
             p["result"] = tool["result"] ?? tool["partialResult"]
             if tool["isError"]?.boolean == true {
                 // A steer ends the wait for a running tool so the bot can read it. The tool did not fail.
@@ -231,6 +245,7 @@ extension OpenClawGateway {
                 for aside in asides { events += try activity("chat", aside) }
             }
             if !session.running, !session.waiting.isEmpty { events += announce(session) }
+            if session.runs.isEmpty { session.dispatched = [:] }
             if !session.running { meter(session) }
         }
         return events
@@ -352,6 +367,7 @@ extension OpenClawGateway {
         var ids = Set<Int>()
         var bytes = 0
         var fetched = 0
+        var dispatched: [String: String] = [:]
         var cursors = Set<String>()
         repeat {
             let page: Object?
@@ -398,9 +414,17 @@ extension OpenClawGateway {
                 row["tool_name"] = message["toolName"]
                 let calls = (message["content"]?.array ?? []).compactMap { part -> JSON? in
                     guard let block = part.object, block["type"]?.string == "toolCall",
-                          let name = block["name"]?.string, let id = block["id"]?.string else { return nil }
-                    return .object(["id": .string(id), "function": .object(["name": .string(name),
-                        "arguments": block["arguments"] ?? .object([:])])])
+                          var name = block["name"]?.string, let id = block["id"]?.string else { return nil }
+                    var arguments = block["arguments"] ?? .object([:])
+                    // Tool Search's call for a tool is that tool's step, as it is live.
+                    if name == "dispatch_action", let inner = arguments.object?["id"]?.string, !inner.isEmpty {
+                        dispatched[id] = inner
+                        name = inner
+                        arguments = arguments.object?["args"] ?? .object([:])
+                    }
+                    var call: Object = ["id": .string(id), "function": .object(["name": .string(name), "arguments": arguments])]
+                    call["parent"] = block["parentToolCallId"]
+                    return .object(call)
                 }
                 if !calls.isEmpty { row["tool_calls"] = .array(calls) }
                 rows.append(.object(row))
@@ -414,6 +438,20 @@ extension OpenClawGateway {
             guard cursors.count < 500, cursors.insert(cursor).inserted else { throw DirectHermesError.invalidResponse }
             request["cursor"] = .string(cursor)
         } while true
-        return pages.reversed().flatMap { $0 }
+        // The tool inside a `dispatch_action` call is saved as a call of its own too, and a result can be on
+        // a later page than its call: one step, under the tool's name, as it is live.
+        return pages.reversed().flatMap { $0 }.map { value in
+            guard var row = value.object else { return value }
+            if let inner = row["tool_call_id"]?.string.flatMap({ dispatched[$0] }) { row["tool_name"] = .string(inner) }
+            if let calls = row["tool_calls"]?.array {
+                let own: [JSON] = calls.compactMap { call in
+                    guard var call = call.object else { return nil }
+                    if let outer = call.removeValue(forKey: "parent")?.string, dispatched[outer] != nil { return nil }
+                    return .object(call)
+                }
+                row["tool_calls"] = own.isEmpty ? nil : .array(own)
+            }
+            return .object(row)
+        }
     }
 }

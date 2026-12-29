@@ -120,10 +120,10 @@ extension OpenClawGateway {
     /// `chat.send` into a working chat. The bot can take the message before the Gateway answers, so its
     /// run waits from the moment it is sent.
     func send(_ request: Object, waitingIn session: OpenClawSession?) async throws -> JSON {
-        guard let session, let sent = request["idempotencyKey"]?.string else { return try await call("chat.send", request) }
+        guard let session, let sent = request["idempotencyKey"]?.string else { return try await deliver(request) }
         session.waiting.append(sent)
         do {
-            let receipt = try await call("chat.send", request)
+            let receipt = try await deliver(request)
             if receipt.object?["runId"] != .string(sent) || receipt.object?["status"] == .string("ok") {
                 forget(sent, in: session)
                 if let run = receipt.object?["runId"]?.string, receipt.object?["status"] != .string("ok"),
@@ -136,6 +136,18 @@ extension OpenClawGateway {
             forget(sent, in: session)
             throw error
         }
+    }
+
+    /// A restarted Gateway takes no message in its first seconds (two or three, as seen) and says to ask
+    /// again. It has not taken this one, so asking again is no second send. Messages typed while the
+    /// computer was away go out the moment it is back, which is then.
+    private func deliver(_ request: Object) async throws -> JSON {
+        for _ in 0..<20 {
+            do { return try await call("chat.send", request) } catch DirectHermesError.rpcRejected(code: 4009, _) {
+                try await Task.sleep(for: startupWait)
+            }
+        }
+        return try await call("chat.send", request)
     }
 
     func forget(_ run: String, in session: OpenClawSession, interrupted: Bool = false) {

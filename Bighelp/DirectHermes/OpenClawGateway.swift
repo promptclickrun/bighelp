@@ -34,6 +34,8 @@ final class OpenClawGateway {
     var admitting = Set<String>()
     var admissions: [String: [CheckedContinuation<Void, Never>]] = [:]
     var announcedCheckInterval: Duration = .seconds(5)
+    /// How long a send waits before it asks a starting Gateway again, as the Gateway's refusal says to.
+    var startupWait: Duration = .milliseconds(500)
     var sideTasks: [String: (session: OpenClawSession, child: OpenClawSession, run: String, kind: String, question: String)] = [:]
 
     init(scope: String, call: @escaping OpenClawWorkspace.Call) {
@@ -83,6 +85,8 @@ final class OpenClawGateway {
             switch error?["code"]?.string {
             case "FORBIDDEN": code = 4030
             case "METHOD_NOT_FOUND": code = -32601
+            // A Gateway that is still starting takes nothing and says to ask again: Hermes' "busy".
+            case "UNAVAILABLE" where error?["details"]?.object?["reason"] == .string("startup-sidecars"): code = 4009
             default: code = -32000
             }
             return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]

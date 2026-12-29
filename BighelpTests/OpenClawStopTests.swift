@@ -221,6 +221,43 @@ struct OpenClawStopTests {
             == .string("The model provider rejected your API key. Check or replace the key OpenClaw uses."))
     }
 
+    /// A restarted Gateway takes no message in its first seconds and says to ask again. That was read
+    /// as a lost receipt: "may have been accepted", for a message the Gateway had refused.
+    @Test func aMessageSentWhileTheGatewayStartsGoesOnceItIsUp() async throws {
+        var sends = 0
+        let key = "agent:main:bighelp:chat"
+        var gateway: OpenClawGateway?
+        let made = OpenClawGateway(scope: "fixture") { method, params in
+            guard method == "chat.send", let gateway else { throw DirectHermesError.invalidResponse }
+            sends += 1
+            guard sends > 2 else {
+                // What a real Gateway answered 1.1 s after it began to listen again.
+                let refusal = try gateway.receive(.object(["type": .string("res"), "id": .string("recorded"), "ok": .boolean(false),
+                    "error": .object(["code": .string("UNAVAILABLE"), "message": .string("chat.send unavailable during gateway startup"),
+                        "retryable": .boolean(true), "retryAfterMs": .integer(500),
+                        "details": .object(["reason": .string("startup-sidecars"), "method": .string("chat.send")])])]))
+                guard case .failure(_, let code, _, let message) = refusal.first else { throw DirectHermesError.invalidResponse }
+                throw DirectHermesError.rpcRejected(code: code, message: message)
+            }
+            return .object(["runId": params["idempotencyKey"] ?? .null, "status": .string("started"), "messageSeq": .integer(1)])
+        }
+        gateway = made
+        made.startupWait = .milliseconds(1)
+        try hello(made)
+        try made.remember(["sessionId": .string("physical"), "key": .string(key)], profile: "default").attached = true
+        let answer = try await made.rpc("prompt.submit", ["session_id": .string("physical"), "text": .string("Hello"),
+                                                           "submission_id": .string("submission")])
+        #expect(answer.object?["status"] == .string("streaming"))
+        #expect(sends == 3)
+        // A Gateway that never comes up refuses for good, with Hermes' code for "busy, not sent": the
+        // app's client puts the words back in the box (`isProvenInputRejection`).
+        sends = -100
+        await #expect(throws: DirectHermesError.rpcRejected(code: 4009)) {
+            try await made.rpc("prompt.submit", ["session_id": .string("physical"), "text": .string("Hello again"),
+                                                  "submission_id": .string("second")])
+        }
+    }
+
     // MARK: - Opening a working chat on a new socket
 
     /// Hermes resumes a running turn: the snapshot says it runs, and nothing starts it a second time.

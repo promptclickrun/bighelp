@@ -116,7 +116,7 @@ struct NativeSessionControlsView: View {
                 destructiveAction = nil
             }
         } message: { action in
-            Text(action.explanation)
+            Text(model.hasHermesChatTools ? action.explanation : action.openClawExplanation)
         }
         .accessibilityIdentifier("chat.native-session-controls")
     }
@@ -897,6 +897,15 @@ private enum NativeSessionDestructiveAction {
         case .subgoalRemove: "Remove subgoal"
         case .subgoalClear: "Clear subgoals"
         case .toolset(_, let enabled): enabled ? "Enable toolset" : "Disable toolset"
+        }
+    }
+
+    /// The two of these an OpenClaw computer has. What a rewind takes there is the message and its answer.
+    var openClawExplanation: String {
+        switch self {
+        case .compression: "OpenClaw replaces the older part of this chat with a summary the bot goes on from."
+        case .undo: "Your latest message and everything after it leave the chat. Files the bot changed stay as they are."
+        default: explanation
         }
     }
 

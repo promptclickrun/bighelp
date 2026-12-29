@@ -476,14 +476,16 @@ extension OpenClawGateway {
         guard payload["stream"]?.string == "lifecycle", let data = payload["data"]?.object,
               data["phase"]?.string == "waiting-approval", let approval = data["approvalId"]?.string,
               let tool = data["toolCallId"]?.string, let key = payload["sessionKey"]?.string,
-              let id = keyIndex[key], let session = sessions[id], session.attached,
-              !prompts.offers(approval: approval) else { return }
+              let run = payload["runId"]?.string, let id = keyIndex[key], let session = sessions[id],
+              session.attached, !prompts.offers(approval: approval) else { return }
         let list = approval.hasPrefix("plugin:") ? "plugin.approval.list" : "exec.approval.list"
         Task { @MainActor [weak self] in
             // The request can come after this event. The list holds what this device may answer.
+            // A run that ended meanwhile gets no line: nothing would ever finish that row.
             guard let self, let rows = try? await self.promptLists(list, [:]).array,
                   !rows.contains(where: { $0.object?["id"]?.string == approval }),
-                  !self.prompts.offers(approval: approval), self.sessions[id] === session, session.attached else { return }
+                  !self.prompts.offers(approval: approval), self.sessions[id] === session, session.attached,
+                  session.runs.contains(run) else { return }
             var row: Object = ["tool_id": .string(tool),
                                "context": .string("Waiting for approval on the device that sent this message")]
             if let command = data["command"] {

@@ -169,10 +169,10 @@ extension OpenClawGateway {
         guard request.path == "/api/config", scopes.contains("operator.admin"),
               methods.isSuperset(of: ["config.get", "config.patch"]) else { return nil }
         if request.method == .get {
-            guard var config = try await workspace.http(request)?.object else { return nil }
             let profile = request.query.first { $0.name == "profile" }?.value ?? "default"
             let posture = try await workspace.roster(refresh: true).first { $0.profile == profile }?
                 .row["defaultPermissionMode"]?.string
+            guard var config = try await workspace.http(request)?.object else { return nil }
             if let mode = Self.approvalModes.first(where: { $0.posture == posture }) {
                 config["approvals"] = .object(["mode": .string(mode.hermes)])
             }

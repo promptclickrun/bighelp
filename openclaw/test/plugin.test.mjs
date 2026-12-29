@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { chmod } from "node:fs/promises";
+import { Companion, timing } from "../companion/client.mjs";
 import { primaryAgent, register } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
@@ -41,7 +44,7 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
     registerTool: (factory, options) => Object.assign(plugin, { factory, options }),
     registerService: service => plugin.service = service,
     on: (name, observer) => plugin.hooks[name] = observer,
-    logger: { warn(message) { assert.fail(message); } },
+    logger: { warn(message) { plugin.log ? plugin.log.push(message) : assert.fail(message); } },
   };
   const sdk = {
     authority: () => plugin.authority ?? owner,
@@ -50,6 +53,7 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
     history: () => plugin.history ?? [],
   };
   register(api, sdk);
+  plugin.api = api;
   plugin.request = async (path, data, extraHeaders = {}, method) => {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data ?? {}));
     const req = Readable.from(data === undefined ? [] : [body]);
@@ -110,6 +114,7 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
   await mkdir(workspace);
   await mkdir(join(stateDir, "other"));
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
+  plugin.stateDir = stateDir;
   const config = { gateway: { auth: { mode: "token" } },
     plugins: { entries: { bighelp: { hooks: { allowConversationAccess: true } } } } };
   plugin.service.start({ stateDir, config });
@@ -359,6 +364,85 @@ test("a card comes back once, and one the chat's model can't read whole is refus
   await p.hooks.before_prompt_build({ prompt: "Show the rows", messages: [] }, { ...ctx, contextTokenBudget: 32000 });
   assert.match(JSON.parse(await render(textCard(5, 1900))).display_markdown, /^```loopdy-card\n/);
   assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
+});
+
+// The worker of one test Gateway: its state folder is in its arguments.
+const workerPid = plugin => Number(execFileSync("pgrep", ["-f", "bridge.py .*" + plugin.stateDir]).toString().trim());
+const gone = async pid => {
+  for (let i = 0; i < 100; ++i) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("the worker is still running");
+};
+
+test("a worker that died is started again for the next request, and the Gateway log says why", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  p.log = [];
+  const first = (await p.request("context")).body.runtimeId;
+  const pid = workerPid(p);
+  process.kill(pid, "SIGKILL");
+  await gone(pid);
+  const again = await p.request("context");
+  assert.equal(again.statusCode, 200);
+  assert.notEqual(again.body.runtimeId, first);
+  p.context = again.headers.etag;
+  const idea = await p.tool("bighelp_board", { action: "idea", title: "After", body: "The worker came back." });
+  assert.equal((await p.post("board/list", { agentId: "default" })).items[0].id, idea.id);
+  assert.deepEqual(p.log, ["Bighelp companion worker exited (SIGKILL). The next request starts it again."]);
+});
+
+test("a worker that stopped answering is replaced", real, async t => {
+  const saved = { ...timing };
+  Object.assign(timing, { quietMs: 200, pingMs: 700 });
+  t.after(() => Object.assign(timing, saved));
+  const { plugin: p } = await launch(t, false);
+  p.log = [];
+  const pid = workerPid(p);
+  process.kill(pid, "SIGSTOP");
+  await new Promise(resolve => setTimeout(resolve, 250));
+  assert.equal((await p.request("context")).statusCode, 503);
+  await gone(pid);
+  assert.equal((await p.request("context")).statusCode, 200);
+  assert.match(p.log[0], /^Bighelp companion worker stopped answering\./);
+});
+
+test("a worker that can't start says which error, without the path", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(stateDir, { force: true, recursive: true }));
+  const plugin = setup(stateDir);
+  if (!process.env.PYTHON) return t.skip("set PYTHON to the worker's interpreter");
+  // An existing folder that is no bighelp-plugin checkout.
+  plugin.api.pluginConfig.companionPath = stateDir;
+  plugin.log = [];
+  const failures = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } } },
+    serviceHealth: { reportFailure: error => failures.push(error.message) } });
+  t.after(() => plugin.service.stop());
+  assert.equal((await plugin.request("context")).statusCode, 503);
+  assert.deepEqual(failures, ["Check the Bighelp companion installation."]);
+  assert.deepEqual(plugin.log, ["Bighelp companion stopped: ValueError", "Bighelp companion worker did not start (exit 1)."]);
+});
+
+test("a large worker reply is read in one pass", async t => {
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  // Stands in for the Python worker: answers each request line with 40 MiB in 64 KiB pieces.
+  const python = join(folder, "python");
+  await writeFile(python, `#!${process.execPath}
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const head = '{"id":"' + JSON.parse(line).id + '","result":"', piece = "x".repeat(65536);
+      process.stdout.write(head);
+      for (let i = 0; i < 640; ++i) process.stdout.write(piece);
+      process.stdout.write('"}\\n');
+    });`);
+  await chmod(python, 0o700);
+  const worker = new Companion({ python, companionPath: folder }, folder);
+  t.after(() => worker.close());
+  const started = performance.now();
+  assert.equal((await worker.call({ op: "http" })).length, 640 * 65536);
+  // Searching the whole buffer again for every piece took over five seconds here.
+  assert.ok(performance.now() - started < 3000, String(performance.now() - started));
 });
 
 test("voice is opt-in with API keys, without a Hermes credential source", real, async t => {

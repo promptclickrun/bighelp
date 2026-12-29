@@ -312,6 +312,8 @@ class Host:
                     "capabilities": self.owner.payload()["features"]}
         if op == "http":
             return await self.http(data)
+        if op == "ping":
+            return True
         profile, session = data["profile"], data["sessionId"]
         if profile not in self.homes or not SCOPE.fullmatch(session):
             raise ValueError()

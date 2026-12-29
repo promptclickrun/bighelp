@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Companion } from "./companion/client.mjs";
+import { Worker } from "./companion/client.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("./openclaw.plugin.json", import.meta.url)));
 const prefix = "/api/plugins/loopdy";
@@ -108,18 +108,18 @@ function start(api, sdk, { stateDir, config }) {
     profiles.set(agentId, profile);
     paths[profile] = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   }
-  const worker = new Companion(options, join(stateDir, "bighelp", primary));
-  const runtime = { worker, profiles, config, tools: [], budgets: new Map() };
-  runtime.ready = worker.call({ op: "init", profiles: paths, defaultProfile: "default",
-    gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [], allowWorkspaceWrites: options.allowWorkspaceWrites === true }).then(({ tools }) => {
+  const runtime = { profiles, config, tools: [], budgets: new Map() };
+  const init = { op: "init", profiles: paths, defaultProfile: "default",
+    gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
+    allowWorkspaceWrites: options.allowWorkspaceWrites === true };
+  runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
         manifest.contracts.tools.some(name => !names.has(name))) {
       throw new Error("Unexpected Bighelp plugin tools");
     }
     runtime.tools = tools;
-    return runtime;
-  });
+  }, line => api.logger.warn(line));
   return runtime;
 }
 
@@ -192,7 +192,7 @@ async function http(api, sdk, runtime, req, res) {
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks);
-  await runtime.ready;
+  await runtime.worker.ready();
   await authority.revalidate(authority.requiredGrantPluginId);
   const sessionPost = req.method === "POST" &&
     /\/(?:device-tools\/connect|people\/speaking|attachments\/resolve|voice\/offer|image-drafts\/[^/]+)$/.test(path);
@@ -259,11 +259,9 @@ export function register(api, sdk) {
     start(ctx) {
       key = workerKey(ctx.stateDir);
       owned = start(api, sdk, ctx);
-      const current = owned;
-      workers.set(key, current);
-      current.ready.catch(() => {
-        if (workers.get(key) === current) workers.delete(key);
-        current.worker.close();
+      workers.set(key, owned);
+      // The runtime stays: a later request starts the worker again.
+      owned.worker.ready().catch(() => {
         ctx.serviceHealth?.reportFailure(new Error("Check the Bighelp companion installation."));
       });
     },
@@ -320,7 +318,7 @@ export function register(api, sdk) {
       const binding = scope(ctx, runtime);
       if (!binding || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
       try {
-        await runtime.ready;
+        await runtime.worker.ready();
         if (!await currentSession(api, runtime, ctx) || workers.get(key) !== runtime) return;
         ctx.hookInvocation?.assertActive();
         ctx.assertMemoryAudienceCurrent?.();

@@ -15,6 +15,11 @@ MAX_RESPONSE = 48 * 1024 * 1024
 MAX_PENDING = 64
 
 
+def note(what, name):
+    """One line for the Gateway log: what failed and the error's class, never its message."""
+    print("Bighelp companion " + what + ": " + name, file=sys.stderr, flush=True)
+
+
 def encode(reply):
     return json.dumps(reply, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
 
@@ -33,7 +38,8 @@ async def serve(root, output):
             line = encode({"id": data["id"], "result": result})
             if len(line) > MAX_RESPONSE:
                 raise ValueError()
-        except Exception:
+        except Exception as error:
+            note("request failed", str(data.get("op"))[:16] + " " + type(error).__name__)
             line = encode({"id": data["id"], "error": "companion_request_failed"})
         output.write(line)
         output.flush()
@@ -95,6 +101,7 @@ if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     try:
         main()
-    except Exception:
+    except Exception as error:
         # No paths, request bodies, keys, or untrusted error text on either stream.
-        sys.exit("Bighelp companion unavailable")
+        note("stopped", type(error).__name__)
+        sys.exit(1)

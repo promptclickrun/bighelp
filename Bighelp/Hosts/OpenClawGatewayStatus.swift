@@ -11,6 +11,8 @@ final class OpenClawGatewayStatus {
 
     private(set) var facts: Facts?
     private(set) var toolsNote: String?
+    /// What became of Restart Gateway, until the Gateway answers again.
+    private(set) var note: String?
     @ObservationIgnored var wait: Duration = .seconds(1)
 
     /// A read that failed says nothing about the Gateway, so what was known before stays. A restarted Gateway
@@ -26,6 +28,7 @@ final class OpenClawGatewayStatus {
             guard !Task.isCancelled else { return }
             if !hasFacts, let answer = try? await facts(), !Task.isCancelled {
                 self.facts = answer
+                note = nil
                 hasFacts = true
             }
             if !hasPlugin, !Task.isCancelled {
@@ -37,6 +40,20 @@ final class OpenClawGatewayStatus {
                 } catch {}
             }
             if hasFacts, hasPlugin { return }
+        }
+    }
+
+    /// `send` asks the Gateway to restart. Nil when the computer isn't connected: nothing is sent then.
+    func restart(_ send: (@MainActor () async throws -> Void)?) async {
+        guard let send else {
+            note = "Not connected. Try again when this computer is connected."
+            return
+        }
+        do {
+            try await send()
+            note = "The Gateway is restarting. Bighelp connects again by itself."
+        } catch {
+            note = "The Gateway did not confirm the restart."
         }
     }
 }

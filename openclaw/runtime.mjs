@@ -384,11 +384,11 @@ export function register(api, sdk) {
     id: "bighelp",
     start(ctx) {
       key = workerKey(ctx.stateDir);
-      owned = start(api, sdk, ctx);
+      const runtime = owned = start(api, sdk, ctx);
       workers.set(key, owned);
       // The runtime stays: a later request starts the worker again.
       owned.worker.ready().catch(() => {
-        ctx.serviceHealth?.reportFailure(new Error("Check the Bighelp companion installation."));
+        if (owned === runtime) ctx.serviceHealth?.reportFailure(new Error("Check the Bighelp companion installation."));
       });
     },
     stop() {

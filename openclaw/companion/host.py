@@ -388,8 +388,6 @@ class Host:
                     "capabilities": self.owner.payload()["features"]}
         if op == "http":
             return await self.http(data)
-        if op == "ping":
-            return True
         if op == "tools":
             self.tool_profiles = set(data["profiles"]) & set(self.homes)
             self.owner = self.native_context()

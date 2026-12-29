@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { chmod } from "node:fs/promises";
-import { Companion, timing } from "../companion/client.mjs";
+import { Companion, timing, Worker } from "../companion/client.mjs";
 import { brief, chatBrief, unattendedTools } from "../brief.mjs";
 import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
@@ -769,6 +770,64 @@ test("a worker that stopped answering is replaced", real, async t => {
   await gone(pid);
   assert.equal((await p.request("context")).statusCode, 200);
   assert.match(p.log[0], /^Bighelp companion worker stopped answering\./);
+});
+
+// The workers of one test Gateway that still run, and how many agents' senders each may use: the
+// companion takes a lock for each when it starts, and tries only once.
+async function workers(plugin) {
+  let pids = [];
+  try { pids = execFileSync("pgrep", ["-f", "bridge.py .*" + plugin.stateDir]).toString().trim().split("\n"); } catch {}
+  return Promise.all(pids.map(async pid => {
+    const open = await readdir("/proc/" + pid + "/fd").catch(() => []);
+    const files = await Promise.all(open.map(fd => readlink("/proc/" + pid + "/fd/" + fd).catch(() => "")));
+    return files.filter(file => file.endsWith("worker.lock")).length;
+  }));
+}
+
+test("a plugin stopped while its worker starts leaves none behind, and the next one can send for every agent", {
+  skip: real.skip || (!existsSync("/proc/self/fd") && "reads /proc") }, async t => {
+  const { plugin: p } = await launch(t, false);
+  assert.deepEqual(await workers(p), [2]);
+  const config = { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins };
+  await p.service.stop();
+  // Two edits of openclaw.json within a second: OpenClaw reloads the plugin for each.
+  const health = [];
+  for (const wait of [0, 60, 250]) {
+    p.service.start({ stateDir: p.stateDir, config, serviceHealth: { reportFailure: error => health.push(error.message) } });
+    await new Promise(resolve => setTimeout(resolve, wait));
+    await p.service.stop();
+    assert.deepEqual(await workers(p), [], wait + " ms");
+  }
+  p.service.start({ stateDir: p.stateDir, config });
+  assert.equal((await p.request("context")).statusCode, 200);
+  assert.deepEqual(await workers(p), [2]);
+  // A stop is no failure to report.
+  assert.deepEqual(health, []);
+});
+
+test("a worker busy with a full queue is asked if it answers, never taken for a hung one", async t => {
+  const saved = { ...timing };
+  Object.assign(timing, { quietMs: 100, pingMs: 1000 });
+  t.after(() => Object.assign(timing, saved));
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  // Stands in for the Python worker: a ping is answered at once, anything else after a second.
+  const python = join(folder, "python");
+  await writeFile(python, `#!${process.execPath}
+    require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+      const { id, op } = JSON.parse(line);
+      setTimeout(() => process.stdout.write(JSON.stringify({ id, result: op }) + "\\n"), op === "http" ? 1000 : 0);
+    });`);
+  await chmod(python, 0o700);
+  const log = [];
+  const worker = new Worker({ python, companionPath: folder }, folder, { op: "init" }, () => {}, line => log.push(line));
+  t.after(() => worker.close());
+  await worker.ready();
+  const calls = Array.from({ length: 64 }, () => worker.call({ op: "http" }));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await assert.rejects(worker.call({ op: "http" }));
+  assert.deepEqual(new Set(await Promise.all(calls)), new Set(["http"]));
+  assert.deepEqual(log, []);
 });
 
 test("a worker that can't start says which error, without the path", async t => {

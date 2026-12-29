@@ -91,7 +91,8 @@ export class Companion {
 
   async call(message, timeoutMs = 65000, signal) {
     signal?.throwIfAborted();
-    if (this.#closed || this.#pending.size >= 64) throw unavailable();
+    // A full queue is no answer to "are you still there".
+    if (this.#closed || (this.#pending.size >= 64 && message.op !== "ping")) throw unavailable();
     const id = randomUUID();
     const line = JSON.stringify({ ...message, id }) + "\n";
     if (Buffer.byteLength(line) > maxLine) throw unavailable();
@@ -140,6 +141,7 @@ export class Worker {
   #init;
   #accept;
   #log;
+  // The newest worker: starting, running, or ended and not yet replaced.
   #child;
   #starting;
   #pinging;
@@ -164,37 +166,42 @@ export class Worker {
 
   ready() {
     if (this.#stopped) return Promise.reject(unavailable());
+    if (this.#starting) return this.#starting;
     if (this.#child && !this.#child.closed) return Promise.resolve(this.#child);
     // A worker that can't start isn't started again for every request.
     const wait = [0, 1000, 5000][this.#failures] ?? 30000;
     if (Date.now() - this.#failedAt < wait) return Promise.reject(unavailable());
-    return this.#starting ??= this.#start().finally(() => this.#starting = undefined);
+    return this.#starting = this.#start().finally(() => this.#starting = undefined);
   }
 
   async #start() {
+    // A worker takes its agents' sender locks as it starts, and tries each only once. The one
+    // before it holds them until its process has ended. One that can't be killed isn't waited for.
+    await Promise.race([this.#child?.close(), new Promise(resolve => setTimeout(resolve, 10000).unref())]);
+    if (this.#stopped) throw unavailable();
     let ended;
-    const child = new Companion(this.#options, this.#statePath, {
+    let running = false;
+    const child = this.#child = new Companion(this.#options, this.#statePath, {
       onNote: line => this.#log(line),
       onExit: how => {
         ended = how;
-        if (this.#child === child) this.#log("Bighelp companion worker exited (" + how + "). The next request starts it again.");
+        if (running) this.#log("Bighelp companion worker exited (" + how + "). The next request starts it again.");
       },
     });
     try {
       this.#accept(await child.call(this.#init));
     } catch {
       child.close();
-      ++this.#failures;
-      this.#failedAt = Date.now();
-      this.#log("Bighelp companion worker did not start" + (ended ? " (" + ended + ")." : "."));
+      if (!this.#stopped) {
+        ++this.#failures;
+        this.#failedAt = Date.now();
+        this.#log("Bighelp companion worker did not start" + (ended ? " (" + ended + ")." : "."));
+      }
       throw unavailable();
     }
-    if (this.#stopped) {
-      child.close();
-      throw unavailable();
-    }
+    running = true;
     this.#failures = 0;
-    return this.#child = child;
+    return child;
   }
 
   async call(message, timeoutMs, signal) {
@@ -209,6 +216,7 @@ export class Worker {
     return child.call(message, timeoutMs, signal);
   }
 
+  // Resolves when the process has ended, whether it was running or still starting.
   close() {
     this.#stopped = true;
     return this.#child?.close();

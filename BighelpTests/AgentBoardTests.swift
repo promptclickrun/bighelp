@@ -379,6 +379,32 @@ struct AgentBoardTests {
         #expect(Step.decide(isConnected: false, board: .unknown, reconnects: true) == .wait)
         #expect(Step.decide(isConnected: true, board: .unavailable(.pluginRequired), reconnects: true) == .pluginMissing)
         #expect(Step.decide(isConnected: false, board: .unknown, reconnects: false) == .disconnected)
+        // An OpenClaw computer without the optional plugin has no older one to update. The rest is the same.
+        #expect(Step.decide(isConnected: true, board: .unavailable(.unsupportedHost), reconnects: true, openClaw: true)
+            == .needsOpenClawPlugin)
+        #expect(Step.decide(isConnected: true, board: .available, reconnects: true, openClaw: true) == .connect)
+        #expect(Step.decide(isConnected: true, board: .unavailable(.notConnected), reconnects: true, openClaw: true) == .wait)
+        #expect(Step.decide(isConnected: false, board: .unknown, reconnects: false, openClaw: true) == .disconnected)
+    }
+
+    /// A bot's page makes a store of its own, so the first thing it hears can be that there are no boards. It
+    /// says so then, and never waits for a read that isn't coming.
+    @Test func aComputerWithNoBoardsSaysSoAndKeepsItsWork() async {
+        let store = AgentBoardStore()
+        let gateway = FakeBoardClient(items: [])
+        store.configureWithoutBoards(.init(client: gateway, scope: "gateway"))
+        #expect(store.state == .unavailable && store.logState == .unavailable && !store.isDisconnected)
+        #expect(store.needsOpenClawPlugin && !store.isAvailable && store.followableConnection == nil)
+        #expect(store.gatewayWork?.client === gateway && store.gatewayWork?.scope == "gateway")
+        // A Hermes computer's old plugin, a reconnect and a computer with boards each end it.
+        store.configure(client: nil)
+        #expect(!store.needsOpenClawPlugin)
+        store.configureWithoutBoards(.init(client: gateway, scope: "gateway"))
+        store.waitForConnection()
+        #expect(!store.needsOpenClawPlugin && store.isWaitingForConnection)
+        store.configureWithoutBoards(.init(client: gateway, scope: "gateway"))
+        await store.connect(client: FakeBoardClient(items: []), scope: "lab")
+        #expect(!store.needsOpenClawPlugin && store.isAvailable && store.state == .idle)
     }
 
     @Test func profileHistoryLoadsEvenWithoutIdentityFiles() async {

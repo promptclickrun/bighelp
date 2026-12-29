@@ -241,4 +241,18 @@ struct TodayBoardsStoreTests {
         let entries = TodayBoardsStore.entries(.goal, boards: ["mina": [finished, active, new]])
         #expect(entries.map(\.id) == ["mina/g2", "mina/g3"])
     }
+
+    /// Two computers can each have a bot called "default". One with no boards never shows the other's.
+    @Test func aComputerWithNoBoardsShowsNoneOfTheLastOnes() async {
+        let clock = Clock()
+        let store = TodayBoardsStore(now: { clock.now })
+        let client = Client(["default": [post("m1", minutesAgo: 30, clock: clock)]])
+        await store.refresh(client: client, scope: "mac", botIDs: ["default"])
+        #expect(store.entries(.feed, agentIDs: ["default"]).count == 1)
+        store.showNone(scope: "gateway")
+        #expect(store.entries(.feed, agentIDs: ["default"]).isEmpty && !store.hasRead && !store.isReading)
+        // Back on the first computer its boards show at once, before a read.
+        await store.refresh(client: client, scope: "mac", botIDs: ["default"])
+        #expect(store.entries(.feed).map(\.item.id) == ["m1"] && client.reads == ["default"])
+    }
 }

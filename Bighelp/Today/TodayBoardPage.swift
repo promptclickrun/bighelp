@@ -120,6 +120,8 @@ struct TodayBoardPage: View {
         if let connection = shell.followableConnection {
             await store.connect(client: connection.client, scope: connection.scope)
             if store.agentID != agentID || store.state == .idle { await store.load(agentID: agentID) }
+        } else if let work = shell.gatewayWork {
+            store.configureWithoutBoards(work)
         } else if shell.isWaitingForConnection {
             store.waitForConnection()
             await store.load(agentID: agentID)
@@ -154,7 +156,7 @@ private struct TodayBoardFollowKey: Equatable {
     @MainActor
     init(agentID: String, shell: AgentBoardStore) {
         self.agentID = agentID
-        client = shell.followableConnection.map { ObjectIdentifier($0.client) }
+        client = (shell.followableConnection?.client ?? shell.gatewayWork?.client).map { ObjectIdentifier($0) }
         waiting = shell.isWaitingForConnection
         disconnected = shell.isDisconnected
     }
@@ -170,7 +172,7 @@ private struct TodayBoardAllBots: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: BighelpTokens.space12) {
                 if entries.isEmpty {
-                    Text(context.store.hasRead ? kind.todayEmptyPage : String(localized: "Your computer isn't connected."))
+                    Text(context.store.hasRead ? kind.todayEmptyPage : context.missingLine)
                         .font(.bighelp(.subheadline))
                         .foregroundStyle(theme.secondaryText)
                         .accessibilityIdentifier("today.board-page.empty")

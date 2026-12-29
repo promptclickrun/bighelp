@@ -32,6 +32,18 @@ HEADERS = frozenset({
 })
 
 
+# What each event from the Gateway's hooks is to the companion's observers, by Hermes' hook names.
+OBSERVED = {
+    "start": ("pre_llm_call",), "end": ("post_llm_call", "on_session_end"),
+    "error": ("on_session_end",), "cancel": ("on_session_end",),
+    "tool_start": ("pre_tool_call",), "tool_end": ("post_tool_call",),
+    "approval_request": ("pre_approval_request",), "approval_response": ("post_approval_response",),
+    "helper_start": ("subagent_start",), "helper_end": ("subagent_stop",), "model": ("post_api_request",),
+}
+# OpenClaw's decisions, in the words the board's Approvals list keeps. No decision is a timeout.
+APPROVAL_CHOICES = {"allow-once": "once", "allow-always": "always", "deny": "deny"}
+
+
 def module(name, **members):
     """Provide only the storage contracts imported lazily by the companion."""
     service = ModuleType(name)
@@ -88,12 +100,13 @@ class Host:
         self.chats = OrderedDict()
         self.registries = {}
         self.notifiers = {}
-        self._install_services()
+        # An older parent says nothing, and it called the hooks whenever it started the worker.
+        self._install_services(config.get("observes", True) is True)
         from project_git import ProjectGit
         self.project_git = ProjectGit(config.get("gitRoots", []), config.get("gitPushTargets", []))
         self._install_api()
 
-    def _install_services(self):
+    def _install_services(self, observes):
         # Imports in the plugin ask for homes, never a caller-selected file path.
         module("hermes_constants", get_hermes_home=self.current.get,
                get_default_hermes_root=lambda: self.root,
@@ -136,7 +149,9 @@ class Host:
             try:
                 notifier = managed_notifications.get_managed_notifications()
                 notifier.session_opener = self.open_sessions
-                notifier.producer_loaded(profile)
+                # Without conversation access the Gateway calls none of the plugin's hooks.
+                if observes:
+                    notifier.producer_loaded(profile, approval_hooks_loaded=True, clarification_producer_loaded=True)
                 self.notifiers[profile] = notifier
             finally:
                 self.current.reset(token)
@@ -389,20 +404,36 @@ class Host:
             chat.append("user", text)
         elif name == "end":
             chat.append("assistant", text)
-        payload = dict(platform="bighelp", profile_name=profile, session_id=session,
-                       turn_id=data.get("runId") or chat.turn, user_message=text if name == "start" else "",
-                       assistant_response=text if name == "end" else "", tool_name=data.get("tool", ""),
-                       tool_call_id=data.get("toolCallId", ""), args=data.get("args", {}),
-                       completed=name == "end", interrupted=name == "cancel", failed=name == "error")
-        if name == "error":
-            # The notifier skips a failure that has no words.
-            payload["error"] = text or "The reply could not be finished."
-        hooks = {
-            "start": ("pre_llm_call",), "end": ("post_llm_call", "on_session_end"),
-            "error": ("on_session_end",), "cancel": ("on_session_end",),
-            "tool_start": ("pre_tool_call",), "tool_end": ("post_tool_call",),
-        }
-        for hook in hooks.get(name, ()):
+        turn = data.get("runId") or chat.turn
+        payload = dict(platform="bighelp", profile_name=profile, session_id=session, turn_id=turn)
+        hooks = OBSERVED.get(name, ())
+        if name in ("start", "end", "error", "cancel"):
+            payload.update(user_message=text if name == "start" else "", assistant_response=text if name == "end" else "",
+                           completed=name == "end", interrupted=name == "cancel", failed=name == "error")
+            if name == "error":
+                # The notifier skips a failure that has no words.
+                payload["error"] = text or "The reply could not be finished."
+        elif name in ("tool_start", "tool_end"):
+            payload.update(tool_name=data.get("tool", ""), tool_call_id=data.get("toolCallId", ""), args={})
+            if data.get("tool") == "ask_user":
+                # OpenClaw's question tool, under the name the notifier and the phone know a question by.
+                payload.update(tool_name="clarify", args={"questions": [
+                    {"question": row} for row in data.get("questions", ())[:8] if isinstance(row, str)]})
+        elif name in ("approval_request", "approval_response"):
+            # OpenClaw's own approval wait for a command on the Gateway's host: one request, never coalesced.
+            payload.update(tool_call_id=data.get("toolCallId", ""), surface="gateway", coalesced=False,
+                           command=str(data.get("command") or "")[:2000], description="")
+            if name == "approval_response":
+                payload["choice"] = APPROVAL_CHOICES.get(data.get("decision"), "timeout")
+        elif name in ("helper_start", "helper_end"):
+            # A helper is told for the chat and the turn that asked for it.
+            payload = dict(platform="bighelp", profile_name=profile, parent_session_id=session, parent_turn_id=turn,
+                           child_session_id=data.get("child", ""), child_goal=str(data.get("goal") or "")[:400],
+                           child_status=data.get("status", ""))
+        elif name == "model":
+            payload.update(model=data.get("model", ""), context_length=data.get("window"),
+                           usage={"prompt_tokens": data.get("used")})
+        for hook in hooks:
             for observe in registry.hooks[hook]:
                 if observe.__module__ == "loopdy_plugin.agent_board":
                     observe(**payload)

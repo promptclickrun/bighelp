@@ -153,11 +153,17 @@ function start(api, sdk, { stateDir, config }) {
     }
   }
   const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
-    runs: new Map(), stopped: new Set(), failed: new Map() };
+    runs: new Map(), stopped: new Set(), failed: new Map(), turns: new Map(), models: new Map(), helpers: new Map(),
+    children: new Map(), approvals: new Map() };
   // An alert is titled with the agent's own name. The primary agent's profile is always "default".
   const names = Object.fromEntries([...profiles].map(([agentId, profile]) =>
     [profile, String(config.agents?.entries?.[agentId]?.name ?? "").trim().slice(0, 80) || agentId]));
-  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed], names,
+  const observes = config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess === true;
+  if (!observes) {
+    api.logger.warn("Bighelp can't alert for replies, approvals or questions: hooks.allowConversationAccess " +
+      "is off for the bighelp plugin in openclaw.json.");
+  }
+  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed], names, observes,
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
   runtime.init = init;
@@ -296,6 +302,25 @@ function finalText(messages) {
   return "";
 }
 
+// What one finished model request says about the context: the card's model and context lines.
+function modelFacts(message, ctx) {
+  const used = message.usage?.contextUsage?.promptTokens ?? message.usage?.input;
+  return { model: String(message.model ?? ctx.modelId ?? "").slice(0, 96),
+    window: ctx.contextTokenBudget > 0 ? ctx.contextTokenBudget : undefined,
+    used: Number.isInteger(used) && used > 0 ? used : undefined };
+}
+
+// The only tool arguments an observer is told: what the person is asked, and what a helper is for.
+function asked(params) {
+  const rows = Array.isArray(params?.questions) ? params.questions.map(row => row?.question) :
+    [params?.requiredAction?.instructions ?? params?.requiredAction?.reason];
+  return rows.filter(text => typeof text === "string" && text.trim()).slice(0, 8).map(text => text.slice(0, 400));
+}
+
+function bounded(map, limit = 256) {
+  if (map.size > limit) map.delete(map.keys().next().value);
+}
+
 export function register(api, sdk) {
   // CLI metadata registration has no runtime. Resolve lazily for per-turn
   // registrations, or use the service's authoritative state directory.
@@ -391,8 +416,14 @@ export function register(api, sdk) {
     if (ctx.contextTokenBudget > 0) runtime.budgets.set(binding.sessionId, ctx.contextTokenBudget);
     if (runtime.budgets.size > 256) runtime.budgets.delete(runtime.budgets.keys().next().value);
     const runId = ctx.runId ?? event.runId;
-    if (runId) runtime.runs.set(runId, binding);
-    if (runtime.runs.size > 256) runtime.runs.delete(runtime.runs.keys().next().value);
+    if (runId) {
+      runtime.runs.set(runId, binding);
+      // A helper names the chat that asked for it, never that chat's turn.
+      runtime.turns.delete(ctx.sessionKey);
+      runtime.turns.set(ctx.sessionKey, runId);
+    }
+    bounded(runtime.runs);
+    bounded(runtime.turns);
     // The request is the prompt. The messages hold only the turns before it.
     const text = event.currentUserMessage ?? event.prompt;
     await send("start", { text: typeof text === "string" ? text : "" });
@@ -401,10 +432,20 @@ export function register(api, sdk) {
     return { prependContext: brief };
   });
   for (const [name, action] of [["before_tool_call", "tool_start"], ["after_tool_call", "tool_end"]]) {
-    hook(name, async (event, send) => {
-      await send(action, { tool: event.toolName, toolCallId: event.toolCallId });
+    hook(name, async (event, send, ctx, runtime) => {
+      const fields = { tool: event.toolName, toolCallId: event.toolCallId };
+      // A question waits for the person: its words are what the alert and the Live Activity show.
+      if (event.toolName === "ask_user") fields.questions = asked(event.params);
+      if (event.toolName === "sessions_spawn" && name === "before_tool_call") {
+        // The helper's start names its label only. An unlabelled helper is known by its task.
+        const goal = event.params?.label ?? event.params?.task;
+        if (typeof goal === "string") runtime.helpers.set(ctx.runId ?? event.runId, goal.slice(0, 400));
+        bounded(runtime.helpers);
+      }
+      await send(action, fields);
     });
   }
+
   hook("agent_end", async (event, send, ctx, runtime, binding) => {
     if (!runtime.allowed.has(binding.profile) && ctx.toolNames?.includes(manifest.contracts.tools[0])) {
       runtime.allowed.add(binding.profile);
@@ -416,19 +457,85 @@ export function register(api, sdk) {
     const failure = runtime.failed.get(runId) ?? (event.success ? undefined : String(event.error ?? ""));
     runtime.failed.delete(runId);
     runtime.runs.delete(runId);
+    runtime.models.delete(runId);
+    runtime.helpers.delete(runId);
+    if (runtime.turns.get(ctx.sessionKey) === runId) runtime.turns.delete(ctx.sessionKey);
+    const last = event.messages.findLast(message => message?.role === "assistant");
+    if (last?.usage) await send("model", modelFacts(last, ctx));
     await send(failure === undefined ? "end" : "error",
       { text: failure === undefined ? finalText(event.messages) : failure.slice(0, 300) });
   });
+  // What happens outside a hook of the turn itself (an approval wait, a model request, a helper)
+  // is told for a turn the plugin already checked and follows. Nothing here may fail the run.
+  const tell = (runtime, binding, runId, name, fields) => {
+    if (!binding) return;
+    // A worker started since the turn began doesn't know the chat yet.
+    runtime.worker.call({ op: "session", ...binding }, 3000)
+      .then(() => runtime.worker.call({ op: "event", ...binding, name, runId, ...fields }, 3000))
+      .catch(() => api.logger.warn("Bighelp companion observer unavailable"));
+  };
+  // Each model request of a turn names the model and its context window. How much of the
+  // window the turn used is only known when the turn ends.
+  api.on("model_call_ended", event => {
+    const runtime = current();
+    const said = event.model + " " + event.contextTokenBudget;
+    if (!runtime?.runs.has(event.runId) || runtime.models.get(event.runId) === said) return;
+    runtime.models.set(event.runId, said);
+    bounded(runtime.models);
+    tell(runtime, runtime.runs.get(event.runId), event.runId, "model", modelFacts(event, event));
+  });
+  // OpenClaw names the chat that asked for a helper. That chat's running turn is its parent.
+  api.on("subagent_spawned", (event, ctx) => {
+    const runtime = current();
+    const runId = runtime?.turns.get(ctx?.requesterSessionKey ?? event.requester?.to);
+    const binding = runtime?.runs.get(runId);
+    if (!binding || typeof event.childSessionKey !== "string") return;
+    const goal = typeof event.label === "string" && event.label.trim() ? event.label : runtime.helpers.get(runId);
+    // A helper usually outlives the turn that started it, so it keeps that turn's chat.
+    runtime.children.set(event.childSessionKey, { runId, binding });
+    bounded(runtime.children);
+    tell(runtime, binding, runId, "helper_start", { child: event.childSessionKey, goal: (goal ?? "").slice(0, 400) });
+  });
+  // "subagent_progress" says a helper ended as it ends; "subagent_ended" can come seconds later.
+  const helperEnded = (key, outcome) => {
+    const runtime = current();
+    const parent = runtime?.children.get(key);
+    if (!parent || !runtime.children.delete(key)) return;
+    tell(runtime, parent.binding, parent.runId, "helper_end", { child: key, status: outcome === "ok" ? "completed" : "failed" });
+  };
+  api.on("subagent_progress", event => { if (event.phase === "ended") helperEnded(event.childSessionKey, event.outcome); });
+  api.on("subagent_ended", event => helperEnded(event.targetSessionKey, event.outcome));
   // A run the provider refused still ends "successful" for agent_end, with no reply.
   // Its lifecycle names the error first.
   const unsubscribe = api.runtime.events?.onAgentEvent?.(event => {
     const runtime = current();
-    const error = event?.stream === "lifecycle" && event.data?.aborted !== true && event.data?.error;
-    if (typeof error !== "string" || !error || !runtime?.runs.has(event.runId)) return;
+    if (event?.stream !== "lifecycle" || !runtime?.runs.has(event.runId)) return;
+    const { phase, approvalId, toolCallId, command } = event.data ?? {};
+    // A command waits for the person's yes. OpenClaw says so for commands on the Gateway's own
+    // host, and says when the wait is over however it ended.
+    if (phase === "waiting-approval" || phase === "approval-resolved") {
+      if (typeof toolCallId !== "string") return;
+      const waiting = phase === "waiting-approval";
+      const asked = waiting ? { command: typeof command === "string" ? command.slice(0, 2000) : "" } :
+        runtime.approvals.get(approvalId) ?? {};
+      if (waiting) runtime.approvals.set(approvalId, asked);
+      else runtime.approvals.delete(approvalId);
+      bounded(runtime.approvals);
+      return tell(runtime, runtime.runs.get(event.runId), event.runId,
+        waiting ? "approval_request" : "approval_response", { toolCallId, ...asked });
+    }
+    const error = event.data?.aborted !== true && event.data?.error;
+    if (typeof error !== "string" || !error) return;
     runtime.failed.set(event.runId, error);
     if (runtime.failed.size > 256) runtime.failed.delete(runtime.failed.keys().next().value);
   });
   if (unsubscribe) api.lifecycle?.onDispose?.(unsubscribe);
+  // The person's answer comes before the wait's end. It goes to the worker with that end.
+  const undecide = api.runtime.events?.onApprovalDecision?.(event => {
+    const asked = current()?.approvals.get(event?.data?.approvalId);
+    if (asked && typeof event.data.decision === "string") asked.decision = event.data.decision.slice(0, 40);
+  });
+  if (undecide) api.lifecycle?.onDispose?.(undecide);
   // OpenClaw calls this before the stopped runs end, with no session ID and without
   // waiting. The stopped run's own agent_end is read-only and unsuccessful.
   api.on("run_stopped", event => {

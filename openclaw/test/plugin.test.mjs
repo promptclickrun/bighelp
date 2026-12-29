@@ -27,7 +27,10 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
   const config = { gateway: { auth: { mode: "token" } } };
   const api = {
     config, pluginConfig: { companionPath, allowWorkspaceWrites, liveVoice, python: process.env.PYTHON ?? "python3" },
-    runtime: { state: { resolveStateDir: () => workspace }, events: { onAgentEvent: listener => { plugin.agentEvent = listener; } }, agent: {
+    runtime: { state: { resolveStateDir: () => workspace }, events: {
+      onAgentEvent: listener => { plugin.agentEvent = listener; },
+      onApprovalDecision: listener => { plugin.approvalDecision = listener; },
+    }, agent: {
       resolveAgentWorkspaceDir: (_, id) => join(workspace, id),
       session: {
         resolveStorePath() {},
@@ -110,6 +113,8 @@ test("only Gateway-authorized operator requests enter the companion", async () =
   assert.equal((await plugin.request("context")).statusCode, 503);
 });
 
+// The README's plugin entry: with conversation access, so the Gateway calls the hooks.
+const plugins = { entries: { bighelp: { hooks: { allowConversationAccess: true } } } };
 const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to the pinned bighelp-plugin checkout" };
 async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
@@ -119,8 +124,7 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
   plugin.stateDir = stateDir;
   if (python) plugin.api.pluginConfig.python = python;
-  const config = { gateway: { auth: { mode: "token" } }, tools,
-    plugins: { entries: { bighelp: { hooks: { allowConversationAccess: true } } } } };
+  const config = { gateway: { auth: { mode: "token" } }, tools, plugins };
   if (!tools.alsoAllow) plugin.log = [];
   plugin.service.start({ stateDir, config });
   t.after(async () => {
@@ -493,15 +497,8 @@ test("the bot is told what the tools are for, in OpenClaw's own terms", real, as
 });
 
 test("a turn's request is its own message, and a stopped turn is told as stopped", real, async t => {
-  // Keeps what the plugin sends its worker, between the plugin and the real worker.
-  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
-  t.after(() => rm(folder, { force: true, recursive: true }));
-  const sent = join(folder, "sent.jsonl");
-  await writeFile(join(folder, "python"), `#!/bin/sh\ntee -a "${sent}" | "${process.env.PYTHON ?? "python3"}" "$@"\n`);
-  await chmod(join(folder, "python"), 0o700);
-  const { plugin: p } = await launch(t, false, false, undefined, join(folder, "python"));
-  const events = async () => (await readFile(sent, "utf8")).trim().split("\n").map(line => JSON.parse(line))
-    .filter(message => message.op === "event" && message.name !== "brief");
+  const { python, events } = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, python);
   // OpenClaw 2026.12.22 gives before_prompt_build the prompt and the turns before it, and no currentUserMessage.
   const history = [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" }];
   await p.hooks.before_prompt_build({ prompt: "Second question", messages: history }, ctx);
@@ -527,6 +524,117 @@ test("a turn's request is its own message, and a stopped turn is told as stopped
     ["start", stopped.runId, "A long job"], ["cancel", stopped.runId, undefined],
     ["start", failed.runId, "Another job"], ["error", failed.runId, refusal],
   ]);
+});
+
+// Stands between the plugin and its real worker, and keeps what the plugin sends.
+async function tee(t) {
+  const folder = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  t.after(() => rm(folder, { force: true, recursive: true }));
+  const sent = join(folder, "sent.jsonl");
+  await writeFile(join(folder, "python"), `#!/bin/sh\ntee -a "${sent}" | "${process.env.PYTHON ?? "python3"}" "$@"\n`);
+  await chmod(join(folder, "python"), 0o700);
+  const events = async () => (await readFile(sent, "utf8")).trim().split("\n").map(line => JSON.parse(line))
+    .filter(message => message.op === "event" && message.name !== "brief");
+  // What happens outside a hook is sent without anyone waiting for it.
+  const arrived = async count => {
+    for (let i = 0; i < 100 && (await events()).length < count; ++i) await new Promise(resolve => setTimeout(resolve, 30));
+    return events();
+  };
+  return { python: join(folder, "python"), events, arrived };
+}
+
+test("an approval wait, a question, a helper and the model are told as they happen", real, async t => {
+  const worker = await tee(t);
+  const { plugin: p } = await launch(t, false, false, undefined, worker.python);
+  const run = { ...ctx, runId: randomUUID() };
+  const { runId } = run;
+  const life = data => p.agentEvent({ runId, sessionKey, sessionId, stream: "lifecycle", data });
+  await p.hooks.before_prompt_build({ prompt: "Tidy the folder", messages: [] }, run);
+  // Every event and context below has the fields OpenClaw 2026.12.22 sent this plugin.
+  const call = { runId, sessionKey, sessionId, provider: "fake", model: "fake-model", api: "openai-completions",
+    transport: "auto", contextTokenBudget: 120000, contextWindowSource: "modelsConfig", durationMs: 186, outcome: "completed" };
+  const modelCtx = { runId, agentId, sessionKey, sessionId, modelProviderId: "fake", modelId: "fake-model", contextTokenBudget: 120000 };
+  p.hooks.model_call_ended({ ...call, callId: runId + ":model:1" }, modelCtx);
+  p.hooks.model_call_ended({ ...call, callId: runId + ":model:2" }, modelCtx);
+  await p.hooks.before_tool_call({ toolName: "exec", params: { command: "touch observed-approval.txt", ask: "always" }, toolCallId: "call_fake_5", runId }, run);
+  const approvalId = randomUUID();
+  life({ phase: "waiting-approval", approvalId, toolCallId: "call_fake_5", command: "touch observed-approval.txt", host: "gateway" });
+  p.approvalDecision({ stream: "approval_audit", runId, sessionKey, sessionId, ts: Date.now(), data: { kind: "exec", toolCallId: "call_fake_5",
+    toolName: "exec", phase: "resolved", approvalId, decision: "allow-once", resolvedAtMs: Date.now() } });
+  life({ phase: "approval-resolved", approvalId, toolCallId: "call_fake_5" });
+  // A wait that ends with no answer: the Gateway says only that it ended.
+  const expired = randomUUID();
+  life({ phase: "waiting-approval", approvalId: expired, toolCallId: "call_fake_6", command: "rm -r build", host: "gateway" });
+  life({ phase: "approval-resolved", approvalId: expired, toolCallId: "call_fake_6" });
+  await worker.arrived(7);
+  const question = { toolName: "ask_user", toolCallId: "call_fake_8", runId, params: { questions: [{ id: "color", header: "Color",
+    question: "Which color should the report use?", options: [{ label: "Red" }, { label: "Blue" }] }] } };
+  await p.hooks.before_tool_call(question, run);
+  await p.hooks.after_tool_call({ ...question, result: { status: "answered" } }, run);
+  const child = "agent:main:subagent:" + randomUUID();
+  const childRun = randomUUID();
+  const requester = { channel: "webchat", to: sessionKey };
+  const childCtx = { runId: childRun, childSessionKey: child, requesterSessionKey: sessionKey };
+  await p.hooks.before_tool_call({ toolName: "sessions_spawn", toolCallId: "tool_call:call_fake_9:sessions_spawn:1", runId,
+    params: { task: "Count the files in the folder and say how many there are." } }, run);
+  p.hooks.subagent_spawned({ runId: childRun, childSessionKey: child, agentId, requester, threadRequested: false, mode: "run",
+    resolvedModel: "fake/fake-model", resolvedProvider: "fake" }, childCtx);
+  await worker.arrived(11);
+  const reply = { role: "assistant", content: [{ type: "text", text: "The helper is counting." }], model: "fake-model",
+    usage: { input: 4200, output: 6, contextUsage: { state: "available", promptTokens: 4200, totalTokens: 4206 }, totalTokens: 4206 } };
+  // The run's end names its model and not the context window.
+  await p.hooks.agent_end({ success: true, runId, messages: [{ role: "user", content: "Tidy the folder" }, reply] },
+    { ...run, modelProviderId: "fake", modelId: "fake-model", trigger: "user" });
+  // The helper ends after its parent's turn. OpenClaw says so twice; the worker is told once.
+  p.hooks.subagent_progress({ phase: "ended", runId: childRun, childSessionKey: child, outcome: "ok", requester }, childCtx);
+  p.hooks.subagent_ended({ targetSessionKey: child, targetKind: "subagent", reason: "subagent-complete", sendFarewell: true,
+    runId: childRun, endedAt: Date.now(), outcome: "ok" }, childCtx);
+  // A helper of a chat this plugin doesn't follow is nobody's here.
+  p.hooks.subagent_spawned({ runId: randomUUID(), childSessionKey: "agent:main:subagent:" + randomUUID(), agentId, label: "elsewhere",
+    requester: { channel: "webchat", to: "agent:main:main" }, threadRequested: false, mode: "run" }, { requesterSessionKey: "agent:main:main" });
+  const told = (await worker.arrived(14)).map(({ id, op, profile, sessionId: chat, ...event }) => {
+    assert.deepEqual([profile, chat, event.runId], ["default", sessionId, runId]);
+    delete event.runId;
+    return event;
+  });
+  assert.deepEqual(told, [
+    { name: "start", text: "Tidy the folder" },
+    { name: "model", model: "fake-model", window: 120000 },
+    { name: "tool_start", tool: "exec", toolCallId: "call_fake_5" },
+    { name: "approval_request", toolCallId: "call_fake_5", command: "touch observed-approval.txt" },
+    { name: "approval_response", toolCallId: "call_fake_5", command: "touch observed-approval.txt", decision: "allow-once" },
+    { name: "approval_request", toolCallId: "call_fake_6", command: "rm -r build" },
+    { name: "approval_response", toolCallId: "call_fake_6", command: "rm -r build" },
+    { name: "tool_start", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
+    { name: "tool_end", tool: "ask_user", toolCallId: "call_fake_8", questions: ["Which color should the report use?"] },
+    { name: "tool_start", tool: "sessions_spawn", toolCallId: "tool_call:call_fake_9:sessions_spawn:1" },
+    { name: "helper_start", child, goal: "Count the files in the folder and say how many there are." },
+    { name: "model", model: "fake-model", used: 4200 },
+    { name: "end", text: "The helper is counting." },
+    { name: "helper_end", child, status: "completed" },
+  ]);
+  const capabilities = (await p.request("/api/plugins/loopdy/notifications/capabilities?profile=default")).body;
+  assert.equal(capabilities.producerCapabilities.nativeApproval, true);
+  assert.equal(capabilities.producerCapabilities.nativeClarification, true);
+});
+
+test("with conversation access off, the Gateway log says no turn can alert", real, async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
+  await mkdir(join(stateDir, "main"));
+  await mkdir(join(stateDir, "other"));
+  const plugin = setup(stateDir, false);
+  plugin.log = [];
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  t.after(async () => {
+    await plugin.service.stop();
+    await rm(stateDir, { force: true, recursive: true });
+  });
+  const capabilities = await plugin.request("/api/plugins/loopdy/notifications/capabilities?profile=default");
+  assert.equal(capabilities.statusCode, 200);
+  assert.equal(capabilities.body.producerCapabilities.sessionCompletion, false);
+  assert.equal(capabilities.body.producerCapabilities.nativeApproval, false);
+  assert.deepEqual(plugin.log, ["Bighelp can't alert for replies, approvals or questions: hooks.allowConversationAccess " +
+    "is off for the bighelp plugin in openclaw.json."]);
 });
 
 // The worker of one test Gateway: its state folder is in its arguments.
@@ -579,7 +687,7 @@ test("a worker that can't start says which error, without the path", async t => 
   plugin.api.pluginConfig.companionPath = stateDir;
   plugin.log = [];
   const failures = [];
-  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } },
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins },
     serviceHealth: { reportFailure: error => failures.push(error.message) } });
   t.after(() => plugin.service.stop());
   assert.equal((await plugin.request("context")).statusCode, 503);
@@ -597,7 +705,7 @@ test("a checkout of another plugin release says which release the worker needs",
   await writeFile(join(checkout, "loopdy_plugin", "version.py"), 'PLUGIN_VERSION = "3.58.1"\n');
   plugin.api.pluginConfig.companionPath = checkout;
   plugin.log = [];
-  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } } });
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins } });
   t.after(() => plugin.service.stop());
   assert.equal((await plugin.request("context")).statusCode, 503);
   assert.deepEqual(plugin.log, ["Bighelp companion stopped: needs bighelp-plugin 3.59.0", "Bighelp companion worker did not start (exit 1)."]);

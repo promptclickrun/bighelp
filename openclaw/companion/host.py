@@ -55,6 +55,8 @@ class Host:
     def __init__(self, root, config):
         self.default = config["defaultProfile"]
         self.allow_writes = config.get("allowWorkspaceWrites") is True
+        # Profiles whose agent the Gateway lets have the tools. An older parent sends none.
+        self.tool_profiles = set(config.get("toolProfiles", config["profiles"]))
         if self.default not in config["profiles"] or len(config["profiles"]) > 128:
             raise ValueError()
         if not root.is_absolute() or root.is_symlink() or os.name != "posix":
@@ -162,7 +164,8 @@ class Host:
                 features.append("native-voice-gemini-v1")
         if self.project_git.enabled:
             features.append("bighelp-openclaw-git-v1")
-        self.owner = context.NativeContext(None, None, None, self.default, tuple(features), context.RUNTIME_ID)
+        self.features = tuple(features)
+        self.owner = self.context()
         # Include an explicit subset of the stock plugin. Never mount host administration,
         # process restart, sign-in, or installation routes from the Hermes dashboard.
         app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
@@ -206,7 +209,7 @@ class Host:
             "/native/attachments/", "/native/uploads/", "/native/voice/",
         )
         for route in native_api.router.routes:
-            if route.path.startswith("/native/voice/") and "native-voice-v1" not in features:
+            if route.path.startswith("/native/voice/") and "native-voice-v1" not in self.features:
                 continue
             if route.path.startswith(patterns):
                 endpoint = voice if route.path.startswith("/native/voice/") else route.endpoint
@@ -215,8 +218,18 @@ class Host:
         import wiki
         wiki.mount(app, PREFIX, self)
         app.include_router(managed_notifications_api.router, prefix=PREFIX)
-        self.project_git.mount(app, PREFIX, self.owner)
+        self.project_git.mount(app, PREFIX, self)
         self.app = app
+
+    def context(self):
+        # The routes work without the tools, so the app needs its own word for "the bot
+        # can call them": the Gateway offers them only to an agent its tool lists name.
+        tools = "bighelp-openclaw-tools-v1"
+        if self.default in self.tool_profiles:
+            return context.NativeContext(None, None, None, self.default, (*self.features, tools),
+                                         context.RUNTIME_ID)
+        return context.NativeContext(None, None, None, self.default, self.features, context.RUNTIME_ID,
+                                     ((tools, "tools_not_allowed"),))
 
     def profile_of(self, home):
         return next((p for p, path in self.homes.items() if home == path), None)
@@ -313,6 +326,10 @@ class Host:
         if op == "http":
             return await self.http(data)
         if op == "ping":
+            return True
+        if op == "tools":
+            self.tool_profiles = set(data["profiles"]) & set(self.homes)
+            self.owner = self.context()
             return True
         profile, session = data["profile"], data["sessionId"]
         if profile not in self.homes or not SCOPE.fullmatch(session):

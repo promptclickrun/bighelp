@@ -33,6 +33,33 @@ function scope(ctx, runtime) {
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
 }
 
+// OpenClaw builds a run's tool list without waiting, and a dashboard key can be any
+// chat made in the Control UI. Only a fork already checked gets the tools listed: the
+// app's note before each message checks it, so a fork has them from its first turn.
+function listed(ctx, runtime, binding) {
+  return !ctx.sessionKey.startsWith("agent:" + ctx.agentId + ":dashboard:") || runtime.forks.has(binding.sessionId);
+}
+
+const escaped = text => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+
+// Whether the Gateway's own tool lists let this agent have the optional Bighelp tools.
+// It reads the global and the agent's lists only. A run that gets the tools corrects it.
+export function toolsAllowed(config, agentId, names) {
+  const ours = ["bighelp", "group:plugins", ...names];
+  const lists = [config.tools, config.agents?.entries?.[agentId]?.tools].filter(Boolean);
+  const any = entries => Array.isArray(entries) && entries.some(entry => {
+    const pattern = new RegExp("^" + String(entry).trim().toLowerCase().split("*").map(escaped).join(".*") + "$");
+    return ours.some(name => pattern.test(name));
+  });
+  const all = entries => Array.isArray(entries) && entries.some(entry =>
+    ["*", "bighelp", "group:plugins"].includes(String(entry).trim().toLowerCase()));
+  if (lists.some(list => all(list.deny))) return false;
+  const grants = list => list.profile === "full" || any(list.allow) || any(list.alsoAllow);
+  const own = lists[lists.length - 1];
+  // An agent's own allow list replaces what it inherits.
+  return lists.length > 0 && (Array.isArray(own.allow) && own !== config.tools ? any(own.allow) : lists.some(grants));
+}
+
 // A key survives reset and can be chosen by other Gateway clients. Bind the
 // exact physical chat and its operator before using personal data or tools.
 export function eligible(entry, id) {
@@ -54,6 +81,14 @@ async function currentSession(api, runtime, ctx) {
   const entry = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
   if (!eligible(entry, ctx.sessionId)) return false;
   if (!sessionKey.startsWith("agent:" + agentId + ":dashboard:")) return true;
+  const fork = await bighelpFork(session, storePath, agentId, sessionKey, entry);
+  runtime.forks.delete(ctx.sessionId);
+  if (fork) runtime.forks.set(ctx.sessionId, true);
+  if (runtime.forks.size > 256) runtime.forks.delete(runtime.forks.keys().next().value);
+  return fork;
+}
+
+async function bighelpFork(session, storePath, agentId, sessionKey, entry) {
   // A dashboard chat only inherits Bighelp tools through an intact chain
   // of Gateway-created forks of a private operator chat.
   let parent = entry;
@@ -108,8 +143,16 @@ function start(api, sdk, { stateDir, config }) {
     profiles.set(agentId, profile);
     paths[profile] = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   }
-  const runtime = { profiles, config, tools: [], budgets: new Map() };
-  const init = { op: "init", profiles: paths, defaultProfile: "default",
+  const allowed = new Set([...profiles].filter(([agentId]) =>
+    toolsAllowed(config, agentId, manifest.contracts.tools)).map(([, profile]) => profile));
+  for (const [agentId, profile] of profiles) {
+    if (!allowed.has(profile)) {
+      api.logger.warn("Bighelp tools are off for agent " + agentId + ": the Gateway's tool lists don't name them. " +
+        "Add \"bighelp\" to tools.alsoAllow (or to that agent's tools.allow) in openclaw.json.");
+    }
+  }
+  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed };
+  const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed],
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
   runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {
@@ -287,7 +330,7 @@ export function register(api, sdk) {
   api.registerTool(ctx => {
     const runtime = current();
     const binding = scope(ctx, runtime);
-    if (!binding) return null;
+    if (!binding || !listed(ctx, runtime, binding)) return null;
     const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
     return runtime.tools.map(tool => ({
       ...tool,
@@ -351,7 +394,11 @@ export function register(api, sdk) {
       await send(action, { tool: event.toolName, toolCallId: event.toolCallId });
     });
   }
-  hook("agent_end", async (event, send) => {
+  hook("agent_end", async (event, send, ctx, runtime, binding) => {
+    if (!runtime.allowed.has(binding.profile) && ctx.toolNames?.includes(manifest.contracts.tools[0])) {
+      runtime.allowed.add(binding.profile);
+      await runtime.worker.call({ op: "tools", profiles: [...runtime.allowed] }, 3000);
+    }
     await send(event.success ? "end" : "error", { text: event.success ? finalText(event.messages) : "" });
   });
 }

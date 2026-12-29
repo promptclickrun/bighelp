@@ -8,7 +8,7 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmod } from "node:fs/promises";
 import { Companion, timing } from "../companion/client.mjs";
-import { primaryAgent, register } from "../runtime.mjs";
+import { primaryAgent, register, toolsAllowed } from "../runtime.mjs";
 
 const companionPath = process.env.BIGHELP_PLUGIN_PATH;
 const agentId = "main";
@@ -20,7 +20,7 @@ const guest = { scopes: ["operator.read"] };
 const owner = { scopes: ["operator.write"], assertCurrent() {}, async revalidate() {} };
 
 function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
-  const plugin = { hooks: {}, entry: { sessionId, createdVia: "operator", chatType: "direct",
+  const plugin = { hooks: {}, chats: {}, entry: { sessionId, createdVia: "operator", chatType: "direct",
     participants: [{ identity: { type: "profile", id: "gateway-owner" } }], participantCount: 1,
     createdActor: { type: "human", source: "profile", id: "gateway-owner" } } };
   const config = { gateway: { auth: { mode: "token" } } };
@@ -31,12 +31,14 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
       session: {
         resolveStorePath() {},
         async getSessionEntryByIdAsync(query) {
-          if (query.agentId === agentId && query.sessionId === sessionId) {
-            return { sessionKey, entry: plugin.entry };
-          }
+          if (query.agentId !== agentId) return;
+          if (query.sessionId === sessionId) return { sessionKey, entry: plugin.entry };
+          const other = Object.entries(plugin.chats).find(([, entry]) => entry.sessionId === query.sessionId);
+          if (other) return { sessionKey: other[0], entry: other[1] };
         },
         async getSessionEntryAsync(query) {
-          if (query.agentId === agentId && query.sessionKey === sessionKey) return plugin.entry;
+          if (query.agentId !== agentId) return;
+          return query.sessionKey === sessionKey ? plugin.entry : plugin.chats[query.sessionKey];
         },
       },
     } },
@@ -108,15 +110,16 @@ test("only Gateway-authorized operator requests enter the companion", async () =
 });
 
 const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to the pinned bighelp-plugin checkout" };
-async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
+async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   const workspace = join(stateDir, "main");
   await mkdir(workspace);
   await mkdir(join(stateDir, "other"));
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
   plugin.stateDir = stateDir;
-  const config = { gateway: { auth: { mode: "token" } },
+  const config = { gateway: { auth: { mode: "token" } }, tools,
     plugins: { entries: { bighelp: { hooks: { allowConversationAccess: true } } } } };
+  if (!tools.alsoAllow) plugin.log = [];
   plugin.service.start({ stateDir, config });
   t.after(async () => {
     await plugin.service.stop();
@@ -131,6 +134,7 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false) {
   assert.ok(features.includes("native-device-tools-v1"));
   assert.ok(features.includes("bighelp-openclaw-cards-v1"));
   assert.ok(features.includes("bighelp-openclaw-notifications-v1"));
+  assert.equal(features.includes("bighelp-openclaw-tools-v1"), tools.alsoAllow !== undefined);
   assert.equal(response.body.principal, null);
   assert.ok(!features.includes("native-host-restart-v1"));
   assert.match(response.headers.etag, /^"sha256:[a-f0-9]{64}"$/);
@@ -366,6 +370,66 @@ test("a card comes back once, and one the chat's model can't read whole is refus
   assert.match(JSON.parse(await render(textCard(9, 1900))).error, /16,000 characters/);
 });
 
+test("tools are listed only in a chat where they will run", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  // A chat made in the Control UI has a dashboard key too. Listed there, every call was refused.
+  const plain = { ...ctx, sessionKey: "agent:main:dashboard:" + randomUUID(), sessionId: randomUUID() };
+  p.chats[plain.sessionKey] = { ...p.entry, sessionId: plain.sessionId };
+  assert.equal(p.factory(plain), null);
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, plain), undefined);
+  assert.equal(p.factory(plain), null);
+  // A fork the Gateway made of a Bighelp chat carries its source.
+  const fork = { ...ctx, sessionKey: "agent:main:dashboard:" + randomUUID(), sessionId: randomUUID() };
+  p.chats[fork.sessionKey] = { ...p.entry, sessionId: fork.sessionId,
+    forkSource: { sessionKey, sessionId, entryId: "a1b2c3d4" } };
+  assert.equal(p.factory(fork), null);
+  // The app's note before the first message is what checks it.
+  await p.post("people/speaking", { agentId: "default", sessionId: fork.sessionId, name: "Sam", personId: randomUUID() });
+  assert.equal(p.factory(fork).length, p.options.names.length);
+  assert.match(JSON.stringify(await p.tool("bighelp_people", {}, fork)), /Sam/);
+  // A fork that stops being one loses them at the next check.
+  p.chats[fork.sessionKey] = { ...p.chats[fork.sessionKey], forkSource: undefined };
+  assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, fork), undefined);
+  assert.equal(p.factory(fork), null);
+});
+
+test("the context says whether the Gateway lets the bot have the tools", real, async t => {
+  // The README's openclaw.json without its "tools" block: every route works and no bot has a tool.
+  const { plugin: p } = await launch(t, false, false, {});
+  assert.deepEqual(p.log, ["main", "other"].map(agent => "Bighelp tools are off for agent " + agent +
+    ": the Gateway's tool lists don't name them. Add \"bighelp\" to tools.alsoAllow (or to that agent's " +
+    "tools.allow) in openclaw.json."));
+  const context = (await p.request("context")).body;
+  assert.equal(context.unavailable["bighelp-openclaw-tools-v1"], "tools_not_allowed");
+  assert.ok(context.features.includes("bighelp-openclaw-cards-v1"));
+  // OpenClaw 2026.12.22 listed a run's tools in agent_end's context: proof the lists allow them after all.
+  p.log = [];
+  await p.hooks.agent_end({ success: true, messages: [], runId: ctx.runId }, { ...ctx, toolNames: ["read", ...p.options.names] });
+  const after = await p.request("context");
+  assert.ok(after.body.features.includes("bighelp-openclaw-tools-v1"));
+  assert.equal(after.body.unavailable, undefined);
+  assert.notEqual(after.headers.etag, p.context);
+  assert.deepEqual(p.log, []);
+});
+
+test("the Gateway's tool lists decide which agents can have the tools", () => {
+  const names = ["bighelp_board", "iphone_location"];
+  const allowed = (tools, agent) => toolsAllowed({ tools, agents: { entries: { main: { tools: agent } } } }, "main", names);
+  assert.equal(allowed(undefined), false);
+  assert.equal(allowed({ alsoAllow: [] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }), true);
+  assert.equal(allowed({ allow: ["read", "group:plugins"] }), true);
+  assert.equal(allowed({ alsoAllow: ["bighelp_*"] }), true);
+  assert.equal(allowed({ alsoAllow: ["BigHelp_Board"] }), true);
+  assert.equal(allowed({ profile: "full" }), true);
+  assert.equal(allowed({ profile: "coding" }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"], deny: ["bighelp"] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"], deny: ["iphone_location"] }), true);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }, { allow: ["read"] }), false);
+  assert.equal(allowed({ alsoAllow: ["bighelp"] }, { deny: ["group:plugins"] }), false);
+  assert.equal(allowed(undefined, { alsoAllow: ["bighelp"] }), true);
+});
+
 // The worker of one test Gateway: its state folder is in its arguments.
 const workerPid = plugin => Number(execFileSync("pgrep", ["-f", "bridge.py .*" + plugin.stateDir]).toString().trim());
 const gone = async pid => {
@@ -416,7 +480,7 @@ test("a worker that can't start says which error, without the path", async t => 
   plugin.api.pluginConfig.companionPath = stateDir;
   plugin.log = [];
   const failures = [];
-  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } } },
+  plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] } },
     serviceHealth: { reportFailure: error => failures.push(error.message) } });
   t.after(() => plugin.service.stop());
   assert.equal((await plugin.request("context")).statusCode, 503);

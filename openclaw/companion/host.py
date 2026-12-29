@@ -168,7 +168,7 @@ class Host:
         if self.project_git.enabled:
             features.append("bighelp-openclaw-git-v1")
         self.features = tuple(features)
-        self.owner = self.context()
+        self.owner = self.native_context()
         # Include an explicit subset of the stock plugin. Never mount host administration,
         # process restart, sign-in, or installation routes from the Hermes dashboard.
         app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
@@ -224,7 +224,7 @@ class Host:
         self.project_git.mount(app, PREFIX, self)
         self.app = app
 
-    def context(self):
+    def native_context(self):
         # The routes work without the tools, so the app needs its own word for "the bot
         # can call them": the Gateway offers them only to an agent its tool lists name.
         tools = "bighelp-openclaw-tools-v1"
@@ -332,7 +332,7 @@ class Host:
             return True
         if op == "tools":
             self.tool_profiles = set(data["profiles"]) & set(self.homes)
-            self.owner = self.context()
+            self.owner = self.native_context()
             return True
         profile, session = data["profile"], data["sessionId"]
         if profile not in self.homes or not SCOPE.fullmatch(session):

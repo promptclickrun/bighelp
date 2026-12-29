@@ -160,6 +160,7 @@ function start(api, sdk, { stateDir, config }) {
   const init = { op: "init", profiles: paths, defaultProfile: "default", toolProfiles: [...allowed], names,
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
+  runtime.init = init;
   runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
@@ -407,7 +408,9 @@ export function register(api, sdk) {
   hook("agent_end", async (event, send, ctx, runtime, binding) => {
     if (!runtime.allowed.has(binding.profile) && ctx.toolNames?.includes(manifest.contracts.tools[0])) {
       runtime.allowed.add(binding.profile);
-      await runtime.worker.call({ op: "tools", profiles: [...runtime.allowed] }, 3000);
+      // A worker started later is told the same.
+      runtime.init.toolProfiles = [...runtime.allowed];
+      await runtime.worker.call({ op: "tools", profiles: runtime.init.toolProfiles }, 3000);
     }
     runtime.runs.delete(ctx.runId ?? event.runId);
     await send(event.success ? "end" : "error",

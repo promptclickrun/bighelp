@@ -107,7 +107,7 @@ def delivery(result, limit):
     text = json.dumps({"instruction": CARD_INSTRUCTION, **rest, "display_markdown": value["display_markdown"]},
                       ensure_ascii=False, separators=(",", ":"))
     limit = min(limit, RESULT_LIMIT) if isinstance(limit, int) and limit > 0 else RESULT_LIMIT
-    if len(text) > limit:
+    if len(text) >= limit:
         return json.dumps({"error": f"This card is too large for this chat: its result is {len(text):,} "
                            f"characters and the model reads at most {limit:,} characters of one. Call the tool "
                            "again with a smaller card: fewer rows, points or elements, or shorter text."})

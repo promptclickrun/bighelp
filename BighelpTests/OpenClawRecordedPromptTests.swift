@@ -29,6 +29,13 @@ struct OpenClawRecordedPromptTests {
     static let manualStep = #"""
     {"type":"event","event":"question.requested","payload":{"id":"ask_8fea409fde690e45a3046793c75e6e3b","questions":[{"questionId":"required_action","header":"Manual step","question":"Sign-in needed\n\nSign in to the sample site, then continue.\n\nhttps://example.com/login","url":"https://example.com/login","options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}],"agentId":"main","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","runId":"2b90c504-2cf5-40dc-aabd-dbe76fab7420","createdAtMs":1798509622971,"expiresAtMs":1798510522971,"status":"pending"},"seq":95,"recipientProfileId":"gateway-owner"}
     """#
+    static let pluginRequested = #"""
+    {"type":"event","event":"plugin.approval.requested","payload":{"approvalKind":"plugin","id":"plugin:e23c7b23-5467-4b35-b0b8-3d388b5392c7","request":{"pluginId":"ops-approval","title":"List the chats","description":"Read the list of chats on this Gateway.","scope":null,"detail":null,"severity":"warning","toolName":"sessions_list","toolCallId":"call_fake_4","allowedDecisions":["allow-once","allow-always","deny"],"agentId":"main","sessionKey":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","runId":"af856236-e280-4646-9745-2d5af05132ae","turnSourceChannel":"webchat","turnSourceTo":"agent:main:bighelp:f1d6cd23-2fe2-4c67-a046-c238085fda0f","turnSourceAccountId":null,"turnSourceThreadId":null},"createdAtMs":1798511173707,"expiresAtMs":1798511293707},"seq":41,"recipientProfileId":"gateway-owner"}
+    """#
+    /// Nobody answered in time.
+    static let pluginRanOut = #"""
+    {"type":"event","event":"plugin.approval.resolved","payload":{"id":"plugin:e23c7b23-5467-4b35-b0b8-3d388b5392c7","decision":"deny","resolvedBy":null,"ts":1798511356339},"seq":70,"recipientProfileId":"gateway-owner"}
+    """#
     static let questionExpired = #"""
     {"type":"event","event":"question.resolved","payload":{"id":"ask_ae3e3638c0f9e8846bf4b7923e80a04b","status":"expired"},"seq":70,"recipientProfileId":"gateway-owner"}
     """#
@@ -239,6 +246,58 @@ struct OpenClawRecordedPromptTests {
         let card = try #require(store.waitingPrompts().first)
         task.cancel()
         return card
+    }
+
+    @Test func everyKindOfRealRequestBecomesACardAndSettlesOnce() async throws {
+        let recorded = try Recorded()
+        // An exec approval: this Gateway offers once and deny, and marks always unavailable.
+        let exec = try recorded.request(Self.execRequested)
+        let execCard = try await card(exec)
+        #expect(execCard.approval?.command == "touch ops-allow-once.txt")
+        #expect(execCard.approval?.choices == [.once, .deny])
+        // A plugin's approval, with always offered.
+        let plugin = try recorded.request(Self.pluginRequested)
+        #expect(plugin.params["command"] == .string("List the chats"))
+        #expect(plugin.params["choices"] == .array([.string("once"), .string("always"), .string("deny")]))
+        recorded.replies["plugin.approval.resolve"] = [.ok(.object(["ok": .boolean(true)]))]
+        let always = DirectHermesServerResponse.result(.object(["choice": .string("always"), "all": .boolean(false)]))
+        #expect(await recorded.gateway.answer(plugin, response: always))
+        #expect(recorded.calls.last?.params == ["id": .string("plugin:e23c7b23-5467-4b35-b0b8-3d388b5392c7"),
+                                                "decision": .string("allow-always")])
+        // Stop retires the exec card, with the Gateway's own event.
+        guard case .event(let stopped) = try #require(try recorded.gateway.receive(try Self.event(Self.execClosedByStop)).first) else {
+            throw DirectHermesError.invalidResponse
+        }
+        #expect(try DirectHermesWire.cancellation(in: stopped).id == exec.id)
+
+        // A manual step: two answers, no typing.
+        let step = try recorded.request(Self.manualStep)
+        let stepQuestion = try #require(try await card(step).clarification?.questions.first)
+        #expect(stepQuestion.choices == ["Ready to recheck", "Stop this task"] && !stepQuestion.allowsCustomResponse)
+        #expect(stepQuestion.gatewayInput?["url"] == .string("https://example.com/login"))
+        recorded.replies["question.resolve"] = [.ok(.object(["status": .string("answered")]))]
+        #expect(await recorded.gateway.answer(step, response: .result(.object(["answer": .string("Ready to recheck")]))))
+        #expect(recorded.calls.last?.params["answers"]?.object?["answers"]?.object?["required_action"] == .array([.string("Ready to recheck")]))
+
+        // Two questions at once, and the time running out on them.
+        let batch = try recorded.request(Self.twoQuestions)
+        let questions = try #require(try await card(batch).clarification?.questions)
+        #expect(questions.map(\.choices) == [["Mon", "Tue", "Wed"], ["Small", "Large"]])
+        #expect(questions.map(\.isMultiSelect) == [true, false] && questions.allSatisfy(\.allowsCustomResponse))
+        guard case .event(let expired) = try #require(try recorded.gateway.receive(try Self.event(Self.questionExpired)).first) else {
+            throw DirectHermesError.invalidResponse
+        }
+        #expect(try DirectHermesWire.cancellation(in: expired).id == batch.id)
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
+    }
+
+    @Test func aPluginApprovalNobodyAnsweredLeavesWithItsTimeLimit() throws {
+        let recorded = try Recorded()
+        let plugin = try recorded.request(Self.pluginRequested)
+        guard case .event(let gone) = try #require(try recorded.gateway.receive(try Self.event(Self.pluginRanOut)).first) else {
+            throw DirectHermesError.invalidResponse
+        }
+        #expect(try DirectHermesWire.cancellation(in: gone).id == plugin.id)
     }
 
     @Test func aSecretAskedOverAPlainConnectionShowsACardThatCanOnlySkip() async throws {

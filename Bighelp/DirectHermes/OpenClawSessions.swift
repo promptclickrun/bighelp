@@ -15,6 +15,8 @@ final class OpenClawSession {
     var acceptedRun: String?
     var lastCompletedRun: String?
     var partial: [String: String] = [:]
+    /// A helper's tool calls that were shown, by call ID.
+    var tools = Set<String>()
     var staged: [OpenClawAttachment] = []
     var sequence = 0
     var events: [Object] = []

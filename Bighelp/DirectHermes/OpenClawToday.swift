@@ -93,12 +93,13 @@ extension OpenClawGateway {
             offset = next
         } while true
         var activities: [Activity] = children.compactMap { row in
-            guard let key = row["spawnedBy"]?.string, let current = parents[key],
-                  let physical = row["parentSessionId"]?.string, !physical.isEmpty else { return nil }
-            // After a reset the key points at a new transcript. Only the
-            // Gateway's explicit previousSessionId can establish that prior
-            // parent. This temporary value is never added to the live roster.
+            guard let key = row["spawnedBy"]?.string, let current = parents[key] else { return nil }
+            // A helper's row names its parent by key. Where the Gateway also names the
+            // parent's transcript (a fork) and the key points at a newer one, only its
+            // explicit previousSessionId can establish that prior parent. This
+            // temporary value is never added to the live roster.
             let parent: OpenClawSession
+            let physical = row["parentSessionId"]?.string ?? current.id
             if current.id == physical {
                 parent = current
             } else {

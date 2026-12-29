@@ -344,6 +344,11 @@ struct OpenClawSpeechTests {
         #expect(try gateway().maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
         let huge = try decoded(#"{"maxPayload":4000000000}"#)
         #expect(try gateway(policy: huge).maximumFrameBytes == 32 * 1_024 * 1_024)
+        // The socket opens before the Gateway has said so. It takes the most the app would, and until
+        // hello-ok (and after it) the app refuses a frame over the numbers above.
+        #expect(DirectHermesClient.socketLimit(openClaw: true) == 32 * 1_024 * 1_024)
+        #expect(DirectHermesClient.socketLimit(openClaw: false) == DirectHermesWire.maximumMessageBytes)
+        #expect(OpenClawGateway(scope: "opening", call: { _, _ in .null }).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
         let small = try decoded(#"{"maxPayload":1024}"#)
         #expect(try gateway(policy: small).maximumFrameBytes == DirectHermesWire.maximumMessageBytes)
     }

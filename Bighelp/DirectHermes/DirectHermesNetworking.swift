@@ -700,6 +700,15 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         return method == "profiles.set_asset" ? 2_800_000 : maximumOutboundBytes
     }
 
+    /// The largest message the socket takes. A Gateway says how large its frames get only once the
+    /// socket is open, and URLSession may not take a new limit by then, so its socket starts with the
+    /// most the app takes and the reader refuses a frame over what this Gateway said. A frame the
+    /// socket refuses closes the connection under every chat, and a reply read aloud comes as one past
+    /// Hermes' 4 MiB.
+    static func socketLimit(openClaw: Bool) -> Int {
+        openClaw ? OpenClawGateway.largestFrameBytes : DirectHermesWire.maximumMessageBytes
+    }
+
     private func openSocket() async throws {
         guard !terminallyClosed, socket == nil else { throw DirectHermesError.notConnected }
         let epoch = generation
@@ -707,7 +716,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
         try Task.checkCancellation()
         guard generation == epoch, !terminallyClosed else { throw DirectHermesError.notConnected }
         let socket = authenticator.http.session.webSocketTask(with: request)
-        socket.maximumMessageSize = DirectHermesWire.maximumMessageBytes
+        socket.maximumMessageSize = Self.socketLimit(openClaw: savedConnection.isOpenClaw)
         self.socket = socket
         if savedConnection.isOpenClaw {
             openClaw = OpenClawGateway(scope: savedConnection.workspaceAuthority?.cacheScopeID ?? savedConnection.identity) { [weak self] method, params in
@@ -741,13 +750,14 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
             do {
                 while !Task.isCancelled {
                     let message = try await socket.receive()
+                    let limit = self?.openClaw?.maximumFrameBytes ?? DirectHermesWire.maximumMessageBytes
                     let data: Data
                     switch message {
-                    case .data(let bytes): data = bytes
+                    case .data(let bytes):
+                        guard bytes.count <= limit else { throw DirectHermesError.messageTooLarge }
+                        data = bytes
                     case .string(let text):
-                        guard text.utf8.count <= self?.openClaw?.maximumFrameBytes ?? DirectHermesWire.maximumMessageBytes else {
-                            throw DirectHermesError.messageTooLarge
-                        }
+                        guard text.utf8.count <= limit else { throw DirectHermesError.messageTooLarge }
                         data = Data(text.utf8)
                     @unknown default: throw DirectHermesError.invalidResponse
                     }
@@ -763,12 +773,6 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
                             try await socket.send(.string(connect))
                         } else {
                             owner.accept(try gateway.receive(frame), epoch: epoch)
-                            // hello-ok says how large a frame this Gateway sends: a reply
-                            // read aloud comes as one, past Hermes' 4 MiB. A frame the
-                            // socket refuses closes the connection under every chat.
-                            if socket.maximumMessageSize != gateway.maximumFrameBytes {
-                                socket.maximumMessageSize = gateway.maximumFrameBytes
-                            }
                         }
                         continue
                     }

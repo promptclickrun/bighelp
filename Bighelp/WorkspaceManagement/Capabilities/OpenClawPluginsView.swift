@@ -809,8 +809,16 @@ private struct OpenClawDiscoveryDetailView: View {
                           let id = current.pluginID, model.service.active {
                     NavigationLink("Manage installed plugin") { OpenClawPluginDetail(model: model.plugins, id: id) }
                 } else if current.installed != true {
-                    Text("Installation is unavailable until the Gateway can verify this listing and its permissions.")
-                        .foregroundStyle(.secondary)
+                    if detail.canInstall && !model.service.gateway.scopes.contains("operator.admin") {
+                        Text("To install apps or skills, reconnect with Manage this Gateway enabled.")
+                            .foregroundStyle(.secondary)
+                    } else if detail.canInstall && !model.service.secureTransport {
+                        Text("Installation requires a secure connection to the Gateway.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Installation is unavailable until the Gateway can verify this listing and its permissions.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             if detail == nil, current.installed == true, selection.kind == .plugin,

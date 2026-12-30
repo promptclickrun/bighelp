@@ -243,7 +243,7 @@ extension MarketplaceUITests {
         guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_INSTALL_PROBE"] else {
             throw XCTSkip("Set BIGHELP_OPENCLAW_INSTALL_PROBE to a disposable local OpenClaw Gateway")
         }
-        let app = try openScratchOpenClawCatalog(path: path)
+        let app = try openScratchOpenClawCatalog(path: path, admin: true)
         let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 20)); search.tap(); search.typeText("Obsidian")
         let card = app.buttons["openclaw.discovery.item.ch_QG9ic2lkaWFuL29ic2lkaWFu"].firstMatch
@@ -282,7 +282,7 @@ extension MarketplaceUITests {
     }
 
     @MainActor
-    private func openScratchOpenClawCatalog(path: String) throws -> XCUIApplication {
+    private func openScratchOpenClawCatalog(path: String, admin: Bool = false) throws -> XCUIApplication {
         let probe = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         let address = try XCTUnwrap(probe["address"])
         let token = try XCTUnwrap(probe["token"])
@@ -306,6 +306,14 @@ extension MarketplaceUITests {
         connect.tap()
         let key = app.secureTextFields["direct-hermes.token"]
         XCTAssertTrue(key.waitForExistence(timeout: 30))
+        if admin {
+            // Explicitly grant the stock native admin scope on this disposable
+            // fixture. The real app defaults to chat-only access.
+            let manage = app.switches["host-setup.openclaw-admin"]
+            XCTAssertTrue(manage.waitForExistence(timeout: 10))
+            if manage.value as? String != "1" { manage.tap() }
+            XCTAssertEqual(manage.value as? String, "1")
+        }
         key.tap(); key.typeText(token)
         for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
         connect.tap()

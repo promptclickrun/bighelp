@@ -1,6 +1,52 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "To install apps or skills, reconnect with Manage this Gateway enabled.": {
+      "comment": "OpenClaw verified catalog connection access; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Um Apps oder Skills zu installieren, verbinde dich erneut mit aktiviertem „Dieses Gateway verwalten“."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To install apps or skills, reconnect with Manage this Gateway enabled."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "如需安装应用或技能，请启用“管理此 Gateway”后重新连接。"
+          }
+        }
+      }
+    },
+    "Installation requires a secure connection to the Gateway.": {
+      "comment": "OpenClaw verified catalog connection access; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Installation erfordert eine sichere Verbindung zum Gateway."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installation requires a secure connection to the Gateway."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装需要与 Gateway 建立安全连接。"
+          }
+        }
+      }
+    },
     "ClawHub didn’t return the listing’s details. Retry when the registry is available.": {
       "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
       "localizations": {

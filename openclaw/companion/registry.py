@@ -3,11 +3,19 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
+from pathlib import Path
 import re
 
 from loopdy_plugin import (agent_board, device_tools, html_apps, image_drafts, notify_tool, people,
                            template_tools, tools)
 from loopdy_plugin.store import BighelpStore
+
+
+# Only tools reviewed for this Gateway may be registered, regardless of how
+# many new tools the reusable library adds in future releases.
+EXPOSED_TOOLS = frozenset(json.loads(
+    (Path(__file__).resolve().parent.parent / "openclaw.plugin.json").read_text(encoding="utf-8")
+)["contracts"]["tools"])
 
 
 # How Hermes reaches a tool it disclosed late, and a Hermes skill. OpenClaw's own
@@ -41,7 +49,7 @@ class Registry:
             approve=lambda *_: {"approved": False}, unattended=lambda: "approvals_unavailable", profiles=None))
 
     def register_tool(self, *, name, schema, handler, **kwargs):
-        if name == template_tools.CREATE_TOOL:
+        if name not in EXPOSED_TOOLS:
             return
         description = schema["description"]
         for pattern in HERMES_WORDING:

@@ -85,7 +85,7 @@ private struct OpenClawProviderAccountView: View {
     let onSaved: @MainActor () async -> Void
     @State private var inventory: Accounts.Inventory?
     @State private var models: [Accounts.BotModels] = []
-    @State private var selected: Accounts.Choice?
+    @State private var selected: OpenClawProviderSignInLaunch?
     @State private var keySheet = false
     @State private var secret = ""
     @State private var busy = false
@@ -155,14 +155,12 @@ private struct OpenClawProviderAccountView: View {
                 Task { await load(refresh: true); await onSaved() }
             }
         }
-        .bighelpSheet(item: $selected) { choice in
-            if let inventory {
-                OpenClawProviderWizardView(service: service, choice: choice, reviewed: inventory) {
-                    await load(refresh: true)
-                    await onSaved()
-                }
-                .bighelpSheetSize(.large)
+        .bighelpSheet(item: $selected) { launch in
+            OpenClawProviderWizardView(launch: launch) {
+                await load(refresh: true)
+                await onSaved()
             }
+            .bighelpSheetSize(.large)
         }
         .bighelpSheet(isPresented: $keySheet) {
             NavigationStack {
@@ -243,7 +241,10 @@ private struct OpenClawProviderAccountView: View {
         } else {
             if inventory?.canLogin == true {
                 ForEach(account.choices) { choice in
-                    Button(choice.label) { selected = choice }.disabled(busy)
+                    Button(choice.label) {
+                        guard let inventory else { return }
+                        selected = OpenClawProviderSignInLaunch(service: service, choice: choice, reviewed: inventory)
+                    }.disabled(busy)
                 }
             }
             if inventory?.canSaveKey == true, account.canAddKey {
@@ -308,13 +309,13 @@ private struct OpenClawProviderAccountView: View {
 @MainActor
 struct OpenClawProviderWizardView: View {
     typealias Accounts = OpenClawProviderAccounts
-    let service: OpenClawAdministration
-    let choice: Accounts.Choice
-    let reviewed: Accounts.Inventory
+    let launch: OpenClawProviderSignInLaunch
     let onSaved: @MainActor () async -> Void
+    private var service: OpenClawAdministration { launch.service }
+    private var choice: Accounts.Choice { launch.choice }
+    private var session: String { launch.id }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var session = UUID().uuidString
     @State private var progress: Accounts.Progress?
     @State private var input = ""
     @State private var chosen = Set<Int>()
@@ -378,11 +379,19 @@ struct OpenClawProviderWizardView: View {
             }
         }
         .task {
-            guard progress == nil, !busy, !ended else { return }
+            guard progress == nil, !busy, !ended, let startup = launch.begin() else { return }
             busy = true
             do {
-                let state = try await service.signInProvider(choice, reviewed: reviewed, session: session)
+                let state = try await startup.value
                 try await process(state)
+            } catch OpenClawProviderAccounts.LoginStartError.setupBusy {
+                ended = true
+                launch.finish()
+                problem = String(localized: "Another setup is in progress on this computer. Finish or close it, then try connecting again.")
+            } catch OpenClawProviderAccounts.LoginStartError.notAdmitted {
+                ended = true
+                launch.finish()
+                problem = String(localized: "This computer did not start sign-in. Refresh the provider account and try again.")
             } catch { fail() }
             busy = false
         }
@@ -395,7 +404,7 @@ struct OpenClawProviderWizardView: View {
             lastCode = nil
             if !ended {
                 ended = true
-                Task { try? await service.cancelProviderSignIn(session: session) }
+                Task { await launch.cancelIfAdmitted() }
             }
         }
     }
@@ -471,6 +480,7 @@ struct OpenClawProviderWizardView: View {
                 browser.finish()
                 browserNotice = nil
                 ended = true
+                launch.finish()
                 if next.succeeded {
                     await onSaved()
                     dismiss()
@@ -551,7 +561,7 @@ struct OpenClawProviderWizardView: View {
         lastCode = nil
         lastLink = nil
         Task {
-            try? await service.cancelProviderSignIn(session: session)
+            await launch.cancelIfAdmitted()
             await onSaved()
             dismiss()
         }

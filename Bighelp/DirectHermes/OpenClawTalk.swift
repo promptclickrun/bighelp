@@ -148,7 +148,7 @@ extension OpenClawGateway {
 
     /// Readiness comes from the selected account/model, not Talk's saved
     /// default. No configuration write or provider call is needed for this.
-    func liveReadiness(_ key: String?, model: String) async throws -> LiveReadiness {
+    func liveReadiness(_ key: String?, model: String, recheckAccount: Bool = true) async throws -> LiveReadiness {
         var params: Object = [:]
         if let key { params["sessionKey"] = .string(key) }
         var explicit = params
@@ -168,16 +168,28 @@ extension OpenClawGateway {
             return .providerMissing
         }
         guard provider["models"]?.array?.contains(.string(model)) == true else { return .modelUnavailable }
-        guard provider["configured"] == .boolean(true) else { return .accountNeeded }
         guard provider["transports"]?.array?.contains(.string("webrtc")) == true else { return .modelUnavailable }
         // A generic older catalog answers for its default, not this selected
         // model. Do not accept a different route (especially a billed API key)
         // as proof that this subscription can start.
         let expectedAuth = model == "gpt-live-1.1-codex" ? "chatgpt-sign-in" : "api-key"
-        if let auth = provider["authRoute"]?.string, auth != expectedAuth { return .accountNeeded }
-        guard !legacy || provider["defaultModel"] == .string(model)
-                  || provider["authRoute"] == .string(expectedAuth) else { return .accountNeeded }
-        return .ready
+        let routeMatches = provider["authRoute"]?.string.map { $0 == expectedAuth } ?? true
+        let legacyMatches = !legacy || provider["defaultModel"] == .string(model)
+                  || provider["authRoute"] == .string(expectedAuth)
+        if provider["configured"] == .boolean(true), routeMatches, legacyMatches { return .ready }
+        // A newly saved subscription can be missing from the Gateway's cold
+        // realtime catalog until its provider auth status has been read. Read
+        // only the selected agent's status, then retry the EXACT voice model
+        // once. A text model or account status alone never proves voice ready.
+        if recheckAccount, model == "gpt-live-1.1-codex", methods.contains("models.authStatus"),
+           let parts = key?.split(separator: ":", maxSplits: 2), parts.count == 3,
+           parts[0] == "agent", let agent = OpenClawProviderAccounts.identifier(String(parts[1])) {
+            if (try? await call("models.authStatus", ["agentId": .string(agent)])) != nil {
+                try Task.checkCancellation()
+                return try await liveReadiness(key, model: model, recheckAccount: false)
+            }
+        }
+        return .accountNeeded
     }
 
     private func talkAvailable(_ key: String, model: String) async throws -> Bool {

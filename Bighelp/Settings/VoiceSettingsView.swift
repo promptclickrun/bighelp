@@ -989,7 +989,7 @@ struct OpenClawLiveVoiceSection: View {
     @State private var codexLogin: OpenClawProviderAccounts.Choice?
     @State private var codexInventory: OpenClawProviderAccounts.Inventory?
     @State private var loginIdentity: String?
-    @State private var signingIn: OpenClawProviderAccounts.Choice?
+    @State private var signingIn: OpenClawProviderSignInLaunch?
 
     private var service: OpenClawAdministration? {
         guard let computer, connections?.owner?.cacheScopeID == computer else { return nil }
@@ -1016,13 +1016,25 @@ struct OpenClawLiveVoiceSection: View {
                     Label("Ready for live voice", systemImage: "checkmark.circle")
                 case .accountNeeded:
                     if provider == .codexSubscription {
-                        if let codexLogin, loginIdentity == identity {
-                            Button("Connect Codex subscription") { signingIn = codexLogin }
-                                .accessibilityIdentifier("voice.openclaw.codex-sign-in")
+                        if let codexLogin, let codexInventory, let service, loginIdentity == identity {
+                            Button("Connect Codex subscription") {
+                                signingIn = OpenClawProviderSignInLaunch(service: service, choice: codexLogin,
+                                                                         reviewed: codexInventory)
+                            }
+                            .accessibilityIdentifier("voice.openclaw.codex-sign-in")
+                            // A Form Section can render its modifiers once per row.
+                            // Attach the sheet to this single button, and capture
+                            // one launch/host/identity before presenting it.
+                            .bighelpSheet(item: $signingIn, onDismiss: {
+                                if loginIdentity == identity { refresh += 1 }
+                            }) { launch in
+                                OpenClawProviderWizardView(launch: launch) {}
+                                    .bighelpSheetSize(.large)
+                            }
                         } else {
                             Text("This bot needs a Codex sign-in. To connect it here, use a secure administrator connection to this computer.")
                         }
-                        Text("Live voice uses the Codex subscription on this computer. No separate voice configuration or API key is needed.")
+                        Text("Codex text chats can use a native Codex login. Live voice needs the same subscription saved in OpenClaw’s provider accounts, not a separate Talk setup or API key.")
                     } else if provider == .apiKey, let service, service.capabilities.contains(.keysEdit), service.secureTransport {
                         NavigationLink("Connect an API key") {
                             OpenClawAdministrationView(service: service, page: .providers,
@@ -1058,17 +1070,6 @@ struct OpenClawLiveVoiceSection: View {
         }
         .task(id: identity) { await check() }
         .onChange(of: identity) { _, _ in signingIn = nil }
-        .bighelpSheet(item: $signingIn, onDismiss: {
-            if loginIdentity == identity { refresh += 1 }
-        }) { choice in
-            if let service, let codexInventory, loginIdentity == identity {
-                OpenClawProviderWizardView(service: service, choice: choice, reviewed: codexInventory) {
-                    // Dismissing the wizard reruns the exact selected bot/model catalog.
-                    // A completed account wizard alone is not proof of live voice readiness.
-                }
-                .bighelpSheetSize(.large)
-            }
-        }
         .confirmationDialog("Enable live voice on this computer?", isPresented: $review, titleVisibility: .visible) {
             Button("Enable") {
                 guard let service, let plan, planIdentity == identity else { return }

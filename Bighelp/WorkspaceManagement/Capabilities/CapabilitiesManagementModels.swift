@@ -565,17 +565,21 @@ struct CapabilitiesManagementDependencies {
     let mcp: any MCPManagementClient
     let plugins: any PluginLifecycleManagementClient
     let toolsets: any ToolsetManagementClient
+    /// Resolves a new socket only for the same computer sign-in and bot.
+    let reconnectCatalog: @MainActor () -> OpenClawAdministration?
 
     init(
         skills: any SkillsHubManagementClient,
         mcp: any MCPManagementClient,
         plugins: any PluginLifecycleManagementClient,
-        toolsets: any ToolsetManagementClient
+        toolsets: any ToolsetManagementClient,
+        reconnectCatalog: @escaping @MainActor () -> OpenClawAdministration? = { nil }
     ) {
         self.skills = skills
         self.mcp = mcp
         self.plugins = plugins
         self.toolsets = toolsets
+        self.reconnectCatalog = reconnectCatalog
     }
 }
 

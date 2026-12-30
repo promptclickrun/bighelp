@@ -190,7 +190,15 @@ extension RootShellView {
                             marketplace: DirectHermesPluginMarketplaceClient { [weak workspaceConnections] in
                                 workspaceConnections?.workspace
                             }),
-                        toolsets: DirectHermesToolsetClient(http: direct, owner: owner, profileID: profileID, currentOwner: current, actionStatusClient: actionStatusClient)
+                        toolsets: DirectHermesToolsetClient(http: direct, owner: owner, profileID: profileID, currentOwner: current, actionStatusClient: actionStatusClient),
+                        reconnectCatalog: {
+                            guard workspaceAgentID == profileID, let selected = currentWorkspaceOwner,
+                                  selected.signIn == owner.signIn,
+                                  let client = workspaceConnections?.hosts.selectedWorkspace?.nativeClient else { return nil }
+                            return client.gatewayAdministration(profile: profileID) {
+                                workspaceAgentID == profileID && currentWorkspaceOwner == selected
+                            }
+                        }
                     )
                 )
             } else if reattaching {

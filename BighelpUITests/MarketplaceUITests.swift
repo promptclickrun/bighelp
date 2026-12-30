@@ -204,37 +204,7 @@ extension MarketplaceUITests {
         guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_CATALOG_PROBE"] else {
             throw XCTSkip("Set BIGHELP_OPENCLAW_CATALOG_PROBE to a disposable local OpenClaw probe")
         }
-        let probe = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-        let address = try XCTUnwrap(probe["address"])
-        let token = try XCTUnwrap(probe["token"])
-        guard address.hasPrefix("http://127.0.0.1:") else { throw XCTSkip("Only run against a local scratch Gateway") }
-        let app = makeApp()
-        app.launchArguments += ["-test-no-configured-hosts", "-force-signed-out-onboarding"]
-        app.launch()
-        startHostSetupIfNeeded(app)
-        let software = app.buttons["host-setup.openclaw"]
-        if software.waitForExistence(timeout: 5) { software.tap() }
-        else if app.buttons["host-setup.change-software"].exists {
-            app.buttons["host-setup.change-software"].tap()
-            XCTAssertTrue(software.waitForExistence(timeout: 5)); software.tap()
-        }
-        let field = app.textFields["host-setup.address"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
-        field.tap(); field.typeText(address)
-        let connect = app.buttons.matching(NSPredicate(format: "identifier IN %@ AND label IN %@",
-            ["host-setup.connect-host", "host-setup.screen"], ["Continue", "Connect"])).firstMatch
-        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
-        connect.tap()
-        let key = app.secureTextFields["direct-hermes.token"]
-        XCTAssertTrue(key.waitForExistence(timeout: 30))
-        key.tap(); key.typeText(token)
-        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
-        connect.tap()
-        XCTAssertTrue(continueAfterConnecting(app, timeout: 60))
-        openSettings(in: app)
-        settingsRow("settings.apps", in: app).tap()
-        let plugins = app.buttons["marketplace.plugins"]
-        XCTAssertTrue(plugins.waitForExistence(timeout: 15)); plugins.tap()
+        let app = try openScratchOpenClawCatalog(path: path)
         let category = app.buttons["openclaw.discovery.categories"]
         XCTAssertTrue(category.waitForExistence(timeout: 45))
         category.tap()
@@ -265,4 +235,107 @@ extension MarketplaceUITests {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
         app.terminate()
     }
+
+    /// Opt-in real Gateway install of the official Obsidian skill bundle.
+    /// The disposable fixture must have no existing installation or user vault.
+    @MainActor
+    func testOpenClawPluginInstallRefreshesTheOpenDetailAndCatalogWithoutManualRefresh() throws {
+        guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_INSTALL_PROBE"] else {
+            throw XCTSkip("Set BIGHELP_OPENCLAW_INSTALL_PROBE to a disposable local OpenClaw Gateway")
+        }
+        let app = try openScratchOpenClawCatalog(path: path, admin: true)
+        let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 20)); search.tap(); search.typeText("Obsidian")
+        let card = app.buttons["openclaw.discovery.item.ch_QG9ic2lkaWFuL29ic2lkaWFu"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 45)); card.tap()
+        let security = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Security scan", "clean")).firstMatch
+        XCTAssertTrue(security.waitForExistence(timeout: 45), "The real official listing verifies")
+        evidence("openclaw-obsidian-verified-listing", app)
+        let install = app.buttons["openclaw.discovery.install"]
+        for _ in 0..<4 where !(install.exists && install.isHittable) { app.swipeUp() }
+        XCTAssertTrue(install.waitForExistence(timeout: 10) && install.isHittable, "The install action follows the actual security/release review")
+        evidence("openclaw-obsidian-install-action", app)
+        install.tap()
+        XCTAssertTrue(app.staticTexts["Install this listing?"].waitForExistence(timeout: 10))
+        // UIKit's dialog action has the same label as the underlying SwiftUI
+        // row. Target the dialog's actual button, never the covered row.
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+            "Install & enable", "openclaw.discovery.install")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10) && confirm.isHittable)
+        confirm.tap()
+        let manage = app.buttons["Manage installed plugin"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 180), "The open detail reconciles the installed manifest")
+        for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
+        XCTAssertFalse(install.exists, "Do not present another install after acceptance")
+        XCTAssertTrue(app.staticTexts["Installed and enabled on this computer."].waitForExistence(timeout: 60))
+        evidence("openclaw-obsidian-enabled-detail", app)
+        goBack(in: app)
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        XCTAssertTrue(card.label.localizedCaseInsensitiveContains("Enabled"), "Discovery card shows the confirmed state without a refresh")
+        let tabs = app.segmentedControls["openclaw.discovery.tabs"]
+        tabs.buttons["Installed"].tap()
+        let installed = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Obsidian", "Enabled")).firstMatch
+        XCTAssertTrue(installed.waitForExistence(timeout: 30), "Installed includes the actual manifest")
+        evidence("openclaw-obsidian-installed", app)
+        app.segmentedControls["openclaw.discovery.kind"].buttons["Skills"].tap()
+        let skill = app.staticTexts["obsidian-markdown"]
+        for _ in 0..<6 where !skill.exists { app.swipeUp() }
+        XCTAssertTrue(skill.waitForExistence(timeout: 30), "The same bot's installed skill inventory is refreshed")
+        tabs.buttons["My bot’s tools"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+    }
+
+    @MainActor
+    private func openScratchOpenClawCatalog(path: String, admin: Bool = false) throws -> XCUIApplication {
+        let probe = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let address = try XCTUnwrap(probe["address"])
+        let token = try XCTUnwrap(probe["token"])
+        guard address.hasPrefix("http://127.0.0.1:") else { throw XCTSkip("Only run against a local scratch Gateway") }
+        let app = makeApp()
+        app.launchArguments += ["-test-no-configured-hosts", "-force-signed-out-onboarding"]
+        app.launch()
+        startHostSetupIfNeeded(app)
+        let software = app.buttons["host-setup.openclaw"]
+        if software.waitForExistence(timeout: 5) { software.tap() }
+        else if app.buttons["host-setup.change-software"].exists {
+            app.buttons["host-setup.change-software"].tap()
+            XCTAssertTrue(software.waitForExistence(timeout: 5)); software.tap()
+        }
+        let field = app.textFields["host-setup.address"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap(); field.typeText(address)
+        let connect = app.buttons.matching(NSPredicate(format: "identifier IN %@ AND label IN %@",
+            ["host-setup.connect-host", "host-setup.screen"], ["Continue", "Connect"])).firstMatch
+        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
+        connect.tap()
+        let key = app.secureTextFields["direct-hermes.token"]
+        XCTAssertTrue(key.waitForExistence(timeout: 30))
+        if admin {
+            // Explicitly grant the stock native admin scope on this disposable
+            // fixture. The real app defaults to chat-only access.
+            let manage = app.switches["host-setup.openclaw-admin"]
+            XCTAssertTrue(manage.waitForExistence(timeout: 10))
+            // On the Duo the accessibility Switch spans the whole row;
+            // its center is the label, not the physical switch control.
+            if manage.value as? String != "1" {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            }
+            guard waitUntil({ manage.value as? String == "1" }) else {
+                evidence("openclaw-admin-toggle-not-enabled", app)
+                throw NSError(domain: "Disposable catalog fixture did not enable native admin access", code: 1)
+            }
+            evidence("openclaw-admin-toggle-enabled", app)
+        }
+        key.tap(); key.typeText(token)
+        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
+        connect.tap()
+        XCTAssertTrue(continueAfterConnecting(app, timeout: 60))
+        openSettings(in: app)
+        settingsRow("settings.apps", in: app).tap()
+        let plugins = app.buttons["marketplace.plugins"]
+        XCTAssertTrue(plugins.waitForExistence(timeout: 15)); plugins.tap()
+        return app
+    }
+
 }

@@ -515,8 +515,9 @@ enum OpenClawDiscovery {
         let kind: Kind, registry: String, ref: String, name: String
         let summary: String, author: String?, package: String?, version: String?, icon: String?, image: URL?
         let categories: [String], official: Bool, verification: String?, downloads: Int?, installs: Int?
-        let installed: Bool?, enabled: Bool?, eligible: Bool?, state: String?, pluginID: String?, skillKey: String?
-        let installSource: String?, installID: String?, installOnly: Bool
+        private(set) var installed: Bool?, enabled: Bool?, eligible: Bool?, state: String?, pluginID: String?, skillKey: String?
+        private(set) var installSource: String?, installID: String?
+        let installOnly: Bool
         var id: String { "\(kind.rawValue):\(registry):\(ref)" }
         var status: String {
             if let state { return state == "needs-setup" ? "Needs setup" : state == "not-installed" ? "Available" : state.capitalized }
@@ -526,6 +527,23 @@ enum OpenClawDiscovery {
             return enabled == true ? "Enabled" : "Installed"
         }
         var installable: Bool { installed == false && !installOnly && (kind == .skill || installSource != nil) }
+        func reconciled(with entry: OpenClawPlugins.Entry) -> Item? {
+            guard kind == .plugin, entry.catalogID == ref || (entry.catalogID == nil && entry.package == package && package != nil)
+            else { return nil }
+            var result = self
+            result.installed = entry.installed
+            result.enabled = entry.enabled
+            result.state = entry.failed ? "error" : entry.installed ? (entry.enabled ? "enabled" : "disabled") : "not-installed"
+            result.pluginID = entry.id
+            if entry.installed { result.installSource = nil; result.installID = nil }
+            return result
+        }
+
+        /// A catalog listing is identified by its registry, ID, publisher
+        /// and package, not by its mutable local action or installed ID.
+        func sameListing(as other: Item) -> Bool {
+            id == other.id && package == other.package && author == other.author && official == other.official
+        }
         init(_ row: Object, query: Query, agent: String?) throws {
             kind = query.kind
             if query.categorizedSkills {
@@ -592,7 +610,7 @@ enum OpenClawDiscovery {
             }.filter { seen.insert($0.id).inserted }
             categories = try OpenClawDiscovery.categories(payload)
             cursor = string(payload["nextCursor"], max: 4096)
-            remoteError = payload["remoteError"] != nil
+            remoteError = payload["remoteError"].map { $0 != .null } == true
         }
     }
 }
@@ -613,7 +631,7 @@ extension OpenClawDiscovery {
         let requirements: [String]
 
         func matchesReview(_ prior: Detail) -> Bool {
-            item.id == prior.item.id && item.package == prior.item.package && item.official == prior.item.official
+            item.sameListing(as: prior.item)
                 && item.installID == prior.item.installID && item.installSource == prior.item.installSource
                 && item.installed == prior.item.installed && version == prior.version && source == prior.source
                 && scanVerdict == prior.scanVerdict && securityStatus == prior.securityStatus
@@ -622,17 +640,21 @@ extension OpenClawDiscovery {
                 && downloadability == prior.downloadability && canInstall && prior.canInstall
         }
 
-        init(item: Item, payload: Object) throws {
-            self.item = item
-            let detail = item.kind == .plugin ? payload["detail"]?.object ?? [:] : payload
-            if item.kind == .plugin {
-                guard payload["plugin"]?.object?["id"] == .string(item.ref),
-                      let current = payload["plugin"]?.object,
-                      try Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil) == item
+        init(item selection: Item, payload: Object) throws {
+            var item = selection
+            let detail = selection.kind == .plugin ? payload["detail"]?.object ?? [:] : payload
+            if selection.kind == .plugin {
+                guard payload["plugin"]?.object?["id"] == .string(selection.ref),
+                      let current = payload["plugin"]?.object else { throw WorkspaceClientError.invalidResponse }
+                let fresh = try Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil)
+                guard fresh.sameListing(as: selection),
+                      (detail["packageName"]?.string).map({ $0 == fresh.package }) != false
                 else { throw WorkspaceClientError.conflict }
+                item = fresh
             } else {
                 guard payload["installRef"] == .string(item.ref) else { throw WorkspaceClientError.invalidResponse }
             }
+            self.item = item
             version = string(detail["selectedRelease"]?.object?["version"], max: 128)
             source = string(detail["origin"]) ?? string(detail["source"]) ?? item.registry
             let security = detail["security"]?.object, moderation = detail["moderation"]?.object
@@ -641,7 +663,7 @@ extension OpenClawDiscovery {
             scanVerdict = string(security?["verdict"]) ?? string(moderation?["verdict"])
             downloadability = string(detail["downloadability"]?.object?["status"])
             card = item.kind == .plugin ? string(detail["readme"], max: 128_000) : string(detail["card"]?.object?["content"], max: 128_000)
-            remoteError = payload["remoteError"] != nil || detail["remoteError"] != nil
+            remoteError = payload["remoteError"].map { $0 != .null } == true || detail["remoteError"].map { $0 != .null } == true
             integrity = string(detail["verification"]?.object?["integrity"], max: 512)
             let metadata = item.kind == .plugin ? detail["configuration"]?.array : detail["requirements"]?.object?["setup"]?.array
             requirements = (metadata ?? []).prefix(100).compactMap { value in
@@ -650,13 +672,16 @@ extension OpenClawDiscovery {
             }
             // Never override an install-policy warning or unscanned third-party
             // listing. Gateway still performs the authoritative install scan.
+            let blocked = ["blocked", "malicious", "suspicious", "unsafe"]
             let prohibited = moderation?["isSuspicious"] == .boolean(true) || moderation?["isMalwareBlocked"] == .boolean(true)
-                || ["blocked", "malicious", "suspicious"].contains(string(security?["status"]) ?? "")
+                || [securityStatus, scanVerdict, string(security?["status"])].compactMap { $0 }.contains(where: blocked.contains)
             let safeVersion = version.flatMap { v in v.range(of: "^[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}$", options: .regularExpression) != nil ? v : nil }
             canInstall = item.installable && !remoteError && !prohibited && safeVersion != nil &&
+                (item.version == nil || version == item.version) &&
                 downloadability != "unavailable" &&
-                (item.kind == .plugin ? item.official && item.installSource == "official" &&
-                    (securityStatus == "clean" || scanVerdict == "benign") :
+                (item.kind == .plugin ? item.official && ["official", "clawhub"].contains(item.installSource ?? "") &&
+                    detail["packageName"]?.string == item.package && item.package != nil &&
+                    securityStatus == "clean" && (scanVerdict == nil || scanVerdict == "benign") :
                     security?["status"] == .string("available") && security?["hasScanResult"] == .boolean(true) &&
                     security?["scanStatus"] == .string("clean") && ["clawhub", "https://clawhub.ai"].contains(item.registry))
         }
@@ -687,9 +712,9 @@ extension OpenClawAdministration {
 
     func discoveryDetail(_ selection: OpenClawDiscovery.Item) async throws -> OpenClawDiscovery.Detail {
         var item = selection
-        if item.kind == .skill, item.installed == nil {
-            // Category search has no local workspace facts. Resolve the exact
-            // publisher-qualified listing in the actual agent's catalog.
+        if item.kind == .skill {
+            // Browse/category rows are snapshots. Resolve the exact publisher-
+            // qualified listing and its current installed state for this bot.
             let query = OpenClawDiscovery.Query(kind: .skill, feed: .all, term: item.name.prefix(200).description, category: nil)
             let page = try await discoveryPage(query, cursor: nil)
             guard let matching = page.items.first(where: { $0.id == item.id }), !page.remoteError else {
@@ -701,14 +726,8 @@ extension OpenClawAdministration {
         var params: Object = [item.kind == .plugin ? "id" : "slug": .string(item.ref)]
         if let version = item.version { params["version"] = .string(version) }
         let reply = try await request(item.kind == .plugin ? "plugins.catalog.get" : "skills.detail", params)
-        // Browse summaries can differ from detail (e.g. a newer download
-        // count); preserve security identity and current local state only.
-        if item.kind == .plugin, let current = reply["plugin"]?.object {
-            let fresh = try OpenClawDiscovery.Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil)
-            guard fresh.id == item.id, fresh.package == item.package, fresh.official == item.official,
-                  fresh.installID == item.installID, fresh.installSource == item.installSource else { throw WorkspaceClientError.conflict }
-            item = fresh
-        }
+        // Detail validates the listing's identity and uses its current local
+        // state, even if the browse row predates an install or activation.
         return try .init(item: item, payload: reply)
     }
 
@@ -749,7 +768,8 @@ extension OpenClawAdministration {
         }
     }
 
-    func installDiscoverySkill(_ reviewed: OpenClawDiscovery.Detail) async throws {
+    @discardableResult
+    func installDiscoverySkill(_ reviewed: OpenClawDiscovery.Detail) async throws -> OpenClawDiscovery.Item {
         guard secureTransport, gateway.scopes.contains("operator.admin"), gateway.methods.contains("skills.install"),
               reviewed.item.kind == .skill, reviewed.canInstall, let version = reviewed.version else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
@@ -765,21 +785,104 @@ extension OpenClawAdministration {
         guard receipt["ok"] == .boolean(true), try await agentID() == agent else { throw WorkspaceClientError.outcomeUnknown }
         let query = OpenClawDiscovery.Query(kind: .skill, feed: .all, term: reviewed.item.name.prefix(200).description, category: nil)
         let page = try await discoveryPage(query, cursor: nil)
-        guard page.items.contains(where: { $0.id == reviewed.item.id && $0.installed == true }) else {
-            throw WorkspaceClientError.outcomeUnknown
-        }
+        guard let installed = page.items.first(where: { $0.sameListing(as: reviewed.item) && $0.installed == true }),
+              !page.remoteError else { throw WorkspaceClientError.outcomeUnknown }
+        return installed
     }
 
-    func prepareDiscoveryPlugin(_ reviewed: OpenClawDiscovery.Detail) async throws -> Bool {
+    struct DiscoveryPluginInstallation {
+        let entry: OpenClawPlugins.Entry
+        let inventory: OpenClawPlugins.Inventory
+        let restartRequired: Bool
+    }
+
+    /// The official catalog ID is stable, even when an install suggestion's ID
+    /// (e.g. @obsidian/obsidian) becomes the manifest ID (obsidian).
+    func prepareDiscoveryPlugin(_ reviewed: OpenClawDiscovery.Detail) async throws -> DiscoveryPluginInstallation {
         guard secureTransport, reviewed.item.kind == .plugin, reviewed.canInstall,
-              let id = reviewed.item.installID, reviewed.item.installSource == "official" else {
+              let package = reviewed.item.package, let version = reviewed.version,
+              gateway.methods.isSuperset(of: ["plugins.install", "plugins.setEnabled", "plugins.list"]) else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         let fresh = try await discoveryDetail(reviewed.item)
         guard fresh.matchesReview(reviewed) else { throw WorkspaceClientError.conflict }
-        let inventory = try await pluginInventory()
-        guard let target = inventory.entries.first(where: { $0.id == id && $0.package == reviewed.item.package && $0.officialInstall }),
-              !target.installed else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
-        return try await prepareOfficialCatalogPlugin(target, from: inventory)
+        if reviewed.source != "clawhub" {
+            guard reviewed.item.installSource == "official", let id = reviewed.item.installID else {
+                throw WorkspaceClientError.unavailable(.unsupportedOperation)
+            }
+            let inventory = try await pluginInventory()
+            guard let target = inventory.entries.first(where: { $0.id == id && $0.package == package && $0.officialInstall &&
+                $0.version == version }), !target.installed else { throw WorkspaceClientError.conflict }
+            let restart = try await prepareOfficialCatalogPlugin(target, from: inventory)
+            let final = try await pluginInventory()
+            guard let entry = final.entries.first(where: { $0.id == target.id && $0.version == version && $0.installed && $0.enabled }) else {
+                throw WorkspaceClientError.outcomeUnknown
+            }
+            return .init(entry: entry, inventory: final, restartRequired: restart)
+        }
+        guard ["clawhub", "https://clawhub.ai"].contains(reviewed.item.registry) else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        try begin(.configEdit)
+        defer { end() }
+
+        func policyAllows(_ ids: [String]) async throws {
+            let configuration = try await request("config.get", [:])
+            guard configuration["valid"] == .boolean(true), let source = configuration["sourceConfig"]?.object else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            guard source["plugins"] == nil || source["plugins"]?.object != nil else { throw WorkspaceClientError.invalidResponse }
+            let policy = source["plugins"]?.object ?? [:]
+            guard policy["deny"] == nil || policy["deny"]?.array?.allSatisfy({ $0.string != nil }) == true else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            if policy["enabled"] == .boolean(false) || (policy["deny"]?.array ?? []).contains(where: { entry in
+                ids.contains(entry.string ?? "")
+            }) { throw WorkspaceClientError.unavailable(.policyRestricted) }
+        }
+
+        func installedEntry(in inventory: OpenClawPlugins.Inventory, id: String? = nil) -> OpenClawPlugins.Entry? {
+            inventory.entries.first { row in
+                row.installed && row.version == version && (id == nil || row.id == id) &&
+                    (row.catalogID == reviewed.item.ref || (row.catalogID == nil && row.package == package))
+            }
+        }
+
+        guard package.range(of: "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$", options: .regularExpression) != nil
+        else { throw WorkspaceClientError.invalidRequest }
+        let initial = try await pluginInventory()
+        guard initial.canChange, !initial.entries.contains(where: { row in
+            row.installed && (row.catalogID == reviewed.item.ref || row.package == package ||
+                                row.id == reviewed.item.pluginID)
+        }) else { throw WorkspaceClientError.conflict }
+        try await policyAllows([package, reviewed.item.pluginID].compactMap { $0 })
+        // The exact reviewed registry package/version is authoritative. The
+        // Gateway verifies compatibility and integrity and refuses unsafe
+        // consent/policy requirements; never auto-acknowledge them here.
+        var params: Object = ["source": .string("clawhub"), "packageName": .string(package),
+                              "version": .string(version), "enable": .boolean(false)]
+        if let integrity = reviewed.integrity { params["expectedIntegrity"] = .string(integrity) }
+        let receipt = try await request("plugins.install", params, mutation: true)
+        guard receipt["ok"] == .boolean(true), let id = receipt["plugin"]?.object?["id"]?.string,
+              !id.isEmpty, id.utf8.count <= 256,
+              receipt["plugin"]?.object?["enabled"] == .boolean(false) else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        var restart = receipt["restartRequired"] == .boolean(true)
+        let staged = try await pluginInventory()
+        guard staged.canChange, let target = installedEntry(in: staged, id: id), !target.enabled else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        try await policyAllows([package, target.id, reviewed.item.pluginID].compactMap { $0 })
+        let activation = try await request("plugins.setEnabled", ["pluginId": .string(target.id), "enabled": .boolean(true)], mutation: true)
+        guard activation["ok"] == .boolean(true), activation["plugin"]?.object?["id"] == .string(target.id),
+              activation["plugin"]?.object?["enabled"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
+        restart = restart || activation["restartRequired"] == .boolean(true)
+        let final = try await pluginInventory()
+        guard let installed = installedEntry(in: final, id: target.id), installed.enabled else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        gateway.invalidateModelCatalog()
+        return .init(entry: installed, inventory: final, restartRequired: restart)
     }
 }

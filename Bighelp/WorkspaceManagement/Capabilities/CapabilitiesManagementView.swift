@@ -13,6 +13,18 @@ struct CapabilitiesManagementView: View {
     private let mcpAdministration: OpenClawAdministration?
     @State private var mcpModel: MCPManagementModel
     private let pluginAdministration: OpenClawAdministration?
+    private let reconnectCatalog: @MainActor () -> OpenClawAdministration?
+    private let catalogSignIn: WorkspaceSignIn?
+    private let catalogProfile: String?
+    private struct CatalogScope: Hashable {
+        let signIn: WorkspaceSignIn?
+        let profile: String?
+        let socket: String?
+    }
+    private func catalogScope(_ service: OpenClawAdministration) -> CatalogScope {
+        .init(signIn: catalogSignIn, profile: catalogProfile ?? service.profile,
+              socket: catalogSignIn == nil ? service.gateway.connectID : nil)
+    }
     @State private var pluginModel: PluginLifecycleManagementModel
     @State private var toolsetModel: ToolsetManagementModel
 
@@ -25,6 +37,10 @@ struct CapabilitiesManagementView: View {
         self.kind = kind
         self.hostName = hostName
         self.profileName = profileName
+        reconnectCatalog = dependencies.reconnectCatalog
+        catalogSignIn = (dependencies.skills as? DirectHermesSkillsHubClient)?.owner.signIn ??
+            (dependencies.plugins as? DirectHermesPluginLifecycleClient)?.owner.signIn
+        catalogProfile = (dependencies.skills as? DirectHermesSkillsHubClient)?.profileID
         skillsAdministration = (dependencies.skills as? DirectHermesSkillsHubClient)?.gatewayAdministration
         _skillsModel = State(initialValue: SkillsHubManagementModel(client: dependencies.skills, keptCopies: .shared))
         mcpAdministration = (dependencies.mcp as? DirectHermesMCPClient)?.gatewayAdministration
@@ -49,8 +65,8 @@ struct CapabilitiesManagementView: View {
             switch kind {
             case .skills:
                 if let service = skillsAdministration {
-                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .skill, skillsModel: skillsModel)
-                        .id(service.gateway.connectID)
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .skill, skillsModel: skillsModel, reconnect: reconnectCatalog)
+                        .id(catalogScope(service))
                 } else {
                     SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
                 }
@@ -63,8 +79,8 @@ struct CapabilitiesManagementView: View {
                 }
             case .plugins:
                 if let service = skillsAdministration ?? pluginAdministration {
-                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .plugin, skillsModel: skillsModel)
-                        .id(service.gateway.connectID)
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .plugin, skillsModel: skillsModel, reconnect: reconnectCatalog)
+                        .id(catalogScope(service))
                 } else {
                     PluginLifecycleManagementView(model: pluginModel, hostName: hostName)
                 }

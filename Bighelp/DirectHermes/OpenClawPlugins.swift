@@ -178,7 +178,58 @@ enum OpenClawBighelpSetup {
     static let id = "bighelp"
     static let package = "@bighelp/openclaw"
     static let source = "git:https://github.com/promptclickrun/bighelp.git@main"
-    static let methods: Set<String> = ["plugins.list", "plugins.install", "plugins.setEnabled", "config.get", "config.patch"]
+    static let methods: Set<String> = ["plugins.list", "plugins.inspect", "plugins.install", "plugins.setEnabled", "config.get", "config.patch"]
+
+    // Capability names are a permission contract, not a package-version pin.
+    // A later release with the same (or a narrower) declaration is accepted;
+    // new capabilities require an explicit separate review.
+    static let reviewedTools: Set<String> = [
+        "bighelp_render_summary", "bighelp_render_metrics", "bighelp_render_list", "bighelp_render_timeline",
+        "bighelp_board", "bighelp_people", "bighelp_send_notification", "bighelp_render_weather_forecast",
+        "bighelp_render_sports_game", "bighelp_render_stock_quote", "bighelp_render_chart", "bighelp_render_dashboard",
+        "bighelp_render_form", "bighelp_render_checklist", "bighelp_render_selection", "bighelp_render_automation",
+        "bighelp_render_card", "bighelp_await_form_response", "bighelp_search_card_templates", "bighelp_get_card_template",
+        "bighelp_render_card_template", "bighelp_save_ui_template", "iphone_health", "iphone_calendar",
+        "iphone_reminders", "iphone_location", "iphone_appearance", "iphone_contacts",
+        "iphone_photos", "iphone_geofences", "iphone_alarms", "iphone_music",
+        "iphone_focus", "iphone_shortcuts", "iphone_navigation", "bighelp_show_app",
+        "bighelp_update_app_data", "bighelp_draft_contact", "bighelp_draft_event", "bighelp_offer_photo_action",
+        "bighelp_templates_search", "bighelp_templates_get", "bighelp_templates_fill"
+    ]
+
+    static func reviewedSurface(_ response: Object) throws -> String? {
+        guard response["ok"] == .boolean(true), response["plugin"]?.object?["id"] == .string(id),
+              response["plugin"]?.object?["installed"] == .boolean(true),
+              response["declaredSurfaceStatus"] == nil, let declared = response["declared"]?.object else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        let keys: Set<String> = ["channels", "providers", "tools", "contracts", "hooks", "mcpServers",
+                                 "cliCommands", "cliBackends", "skills", "dangerousConfigFlags"]
+        guard Set(declared.keys) == keys else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+        func names(_ key: String) throws -> Set<String> {
+            guard let array = declared[key]?.array, array.count <= 256 else { throw WorkspaceClientError.invalidResponse }
+            let strings = array.compactMap(\.string)
+            guard strings.count == array.count, strings.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }),
+                  Set(strings).count == strings.count else { throw WorkspaceClientError.invalidResponse }
+            return Set(strings)
+        }
+        let tools = try names("tools")
+        let contracts = try names("contracts")
+        let allowedContracts = Set(["gatewayMethodDispatch: authenticated-request", "conversationAccess: read"])
+            .union(reviewedTools.map { "tools: " + $0 })
+        guard !tools.isEmpty, tools.isSubset(of: reviewedTools), contracts.isSubset(of: allowedContracts),
+              contracts.contains("conversationAccess: read"), contracts.contains("gatewayMethodDispatch: authenticated-request"),
+              try names("skills").isSubset(of: ["skills", "openclaw/skills"]) else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        for key in keys.subtracting(["tools", "contracts", "skills"]) {
+            guard try names(key).isEmpty else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
+        }
+        guard let value = response["reviewToken"] else { return nil }
+        guard let token = value.string, token.utf8.count == 64,
+              token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw WorkspaceClientError.invalidResponse }
+        return token
+    }
 
     struct Plan: Equatable {
         var patch: Object
@@ -302,29 +353,6 @@ extension OpenClawAdministration {
                      gateway.methods.isSuperset(of: OpenClawBighelpSetup.methods), plan: plan)
     }
 
-    private func bighelpLifecycle(_ method: String, parameters: Object) async throws -> Object {
-        let review = try await bighelpSetupReview()
-        guard review.canChange, !review.plan.blocked else { throw WorkspaceClientError.conflict }
-        do {
-            let value = try await gateway.call(method, parameters)
-            try check()
-            guard let result = value.object else { throw WorkspaceClientError.outcomeUnknown }
-            return result
-        } catch {
-            // The user already reviewed this exact package and its declared
-            // tools/conversation access. Only a structured first-install
-            // capability-consent refusal may be retried with its review token.
-            // Other policy warnings and widened capabilities remain refused.
-            guard let token = HermesRefusalMessage.refusal(in: error)?.bighelpCapabilityReviewToken else {
-                throw WorkspaceClientError.outcomeUnknown
-            }
-            guard try await bighelpSetupReview() == review else { throw WorkspaceClientError.conflict }
-            var approved = parameters
-            approved["acknowledgeCapabilities"] = .object(["reviewToken": .string(token)])
-            return try await request(method, approved, mutation: true)
-        }
-    }
-
     /// One reviewed action; the Gateway still owns installation/activation and
     /// every policy check. Verify the actual result, never resend an unknown write.
     func installAndEnableBighelp(review: OpenClawBighelpSetup.Review) async throws {
@@ -334,20 +362,27 @@ extension OpenClawAdministration {
               try await bighelpSetupReview() == review else { throw WorkspaceClientError.conflict }
         let id = OpenClawBighelpSetup.id
         if !review.installed {
-            let receipt = try await bighelpLifecycle("plugins.install", parameters: ["source": .string("git"),
+            let receipt = try await request("plugins.install", ["source": .string("git"),
                 // Stage the package disabled: native install otherwise clears a
                 // matching deny entry. Only setEnabled may activate it, which
                 // rechecks the current administrator policy before writing.
-                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
+                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)], mutation: true)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
         }
         var state = try await bighelpSetupReview()
         guard state.installed, !state.plan.blocked, state.canChange else { throw WorkspaceClientError.outcomeUnknown }
+        // Inspect the staged, non-executing package. Do not acknowledge an
+        // unknown or widened surface solely because its plugin ID matches.
+        let inspection = try await request("plugins.inspect", ["pluginId": .string(id)])
+        let token = try OpenClawBighelpSetup.reviewedSurface(inspection)
         // The reviewed action allows adding only Bighelp to existing allowlists.
         // The Gateway's native enable operation preserves explicit deny rules.
         if !state.enabled {
-            let receipt = try await bighelpLifecycle("plugins.setEnabled", parameters: ["pluginId": .string(id), "enabled": .boolean(true)])
+            var params: Object = ["pluginId": .string(id), "enabled": .boolean(true)]
+            if let token { params["acknowledgeCapabilities"] = .object(["reviewToken": .string(token)]) }
+            guard try await bighelpSetupReview() == state else { throw WorkspaceClientError.conflict }
+            let receipt = try await request("plugins.setEnabled", params, mutation: true)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
             state = try await bighelpSetupReview()

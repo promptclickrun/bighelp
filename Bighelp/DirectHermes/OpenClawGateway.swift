@@ -114,20 +114,7 @@ final class OpenClawGateway {
             case "UNAVAILABLE" where error?["details"]?.object?["reason"] == .string("startup-sidecars"): code = 4009
             default: code = -32000
             }
-            // Keep only the exact token for the Bighelp package's initial
-            // capability review. Never propagate arbitrary RPC error details or
-            // acknowledge a widened declaration or an install-policy warning.
-            let details = error?["details"]?.object
-            var reviewToken: String?
-            if details?["capabilityConsentCode"] == .string("PLUGIN_CAPABILITY_CONSENT_REQUIRED"),
-               details?["pluginId"] == .string("bighelp"), details?["widened"] == nil,
-               details?["persistence"] == nil, details?["acceptedAt"] == nil,
-               details?["installPolicyCode"] == nil, let token = details?["reviewToken"]?.string,
-               token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
-                reviewToken = token
-            }
-            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string,
-                openClaw: true, bighelpCapabilityReviewToken: reviewToken))]
+            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]
         }
         guard ready, row["type"]?.string == "event", let name = row["event"]?.string else {
             throw DirectHermesError.invalidResponse

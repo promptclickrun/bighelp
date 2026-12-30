@@ -170,9 +170,8 @@ struct OpenClawPluginsTests {
         var source: Object = ["plugins": .object(["allow": .array([.string("openai")])]),
             "tools": .object(["alsoAllow": .array([.string("web_fetch")])])]
         var writes: [(String, Object)] = []
-        var tokenRequested = false
         let token = String(repeating: "a", count: 64)
-        var stale = false
+        var unexpectedCapability = false
 
         static func merge(_ change: Object, into source: inout Object) {
             for (key, value) in change {
@@ -200,13 +199,18 @@ struct OpenClawPluginsTests {
                     #expect(params["enable"] == .boolean(false))
                     installed = true; revision += 1
                     return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
+                case "plugins.inspect":
+                    let tools = OpenClawBighelpSetup.reviewedTools.sorted().map(JSON.string)
+                    let contracts = ["conversationAccess: read", "gatewayMethodDispatch: authenticated-request"] +
+                        OpenClawBighelpSetup.reviewedTools.sorted().map { "tools: " + $0 }
+                    let declared: Object = ["channels": .array([]), "providers": .array(unexpectedCapability ? [.string("unexpected")] : []), "tools": .array(tools),
+                        "contracts": .array(contracts.map(JSON.string)), "hooks": .array([]), "mcpServers": .array([]),
+                        "cliCommands": .array([]), "cliBackends": .array([]), "skills": .array([.string("openclaw/skills")]),
+                        "dangerousConfigFlags": .array([])]
+                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp"), "installed": .boolean(true)]),
+                                    "reviewToken": .string(token), "declared": .object(declared)])
                 case "plugins.setEnabled":
                     writes.append((method, params))
-                    if !tokenRequested {
-                        tokenRequested = true
-                        throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
-                            "Capability review required", openClaw: true, bighelpCapabilityReviewToken: token))
-                    }
                     #expect(params["acknowledgeCapabilities"] == .object(["reviewToken": .string(token)]))
                     enabled = true; revision += 1
                     Self.merge(["plugins": .object(["allow": .array([.string("openai"), .string("bighelp")])])], into: &source)
@@ -236,12 +240,24 @@ struct OpenClawPluginsTests {
         let review = try await service.bighelpSetupReview()
         #expect(review.canChange && review.needsChange && !review.installed)
         try await service.installAndEnableBighelp(review: review)
-        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "plugins.setEnabled", "config.patch"])
+        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "config.patch"])
         #expect(fixture.writes.first?.1 == ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
         #expect(fixture.source["tools"]?.object?["alsoAllow"] == .array([.string("web_fetch"), .string("bighelp")]))
         #expect(fixture.source["plugins"]?.object?["allow"] == .array([.string("openai"), .string("bighelp")]))
         let after = try await service.bighelpSetupReview()
         #expect(after.installed && after.enabled && !after.needsChange)
+    }
+
+    @Test func aChangedDeclaredSurfaceStaysDisabled() async throws {
+        let fixture = SetupFixture()
+        fixture.unexpectedCapability = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await service.installAndEnableBighelp(review: review)
+        }
+        #expect(fixture.installed && !fixture.enabled)
+        #expect(fixture.writes.map(\.0) == ["plugins.install"])
     }
 
     @Test func staleOrExplicitlyDeniedSetupDoesNotChangeTheGateway() async throws {

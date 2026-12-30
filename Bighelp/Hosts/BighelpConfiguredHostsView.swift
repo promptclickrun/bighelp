@@ -209,6 +209,10 @@ private struct OpenClawGatewayRows: View {
         do {
             try await service.installAndEnableBighelp(review: reviewed)
             setupNote = String(localized: "Installed and enabled. Checking the Bighelp tools…")
+        } catch WorkspaceClientError.unavailable(.unsupportedOperation) {
+            setupNote = String(localized: "Bighelp was not enabled because the Gateway could not confirm its reviewed capabilities.")
+            await readSetup()
+            return
         } catch {
             setupNote = String(localized: "The Gateway did not confirm setup. Checking the installed plugin before trying again.")
         }
@@ -227,7 +231,7 @@ private struct OpenClawGatewayRows: View {
             try? await Task.sleep(for: .seconds(2))
         }
         if setupReview?.installed == true && setupReview?.enabled == true && setupReview?.needsChange == false {
-            setupNote = String(localized: "Bighelp is enabled. The companion hasn’t confirmed its tools yet. Check again when setup finishes.")
+            setupNote = String(localized: "Bighelp is enabled, but its companion has not answered. Check that this computer has Git, Python with venv support, and access to GitHub and PyPI. Then check again.")
         }
     }
 

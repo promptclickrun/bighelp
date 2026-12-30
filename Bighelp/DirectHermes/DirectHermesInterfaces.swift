@@ -322,12 +322,9 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     /// The refusal came from an OpenClaw computer, or from the adapter in front of it.
     let openClaw: Bool
-    // Structured, scoped pre-mutation review token from OpenClaw, never rendered.
-    let bighelpCapabilityReviewToken: String?
 
-    init(_ raw: String?, openClaw: Bool = false, bighelpCapabilityReviewToken: String? = nil) {
+    init(_ raw: String?, openClaw: Bool = false) {
         self.openClaw = openClaw
-        self.bighelpCapabilityReviewToken = bighelpCapabilityReviewToken
         // Line breaks, control and invisible format characters (bidi overrides) become spaces.
         let words = (raw ?? "").split { character in
             character.isWhitespace || character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)

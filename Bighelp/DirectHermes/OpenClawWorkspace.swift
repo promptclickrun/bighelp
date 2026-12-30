@@ -448,7 +448,9 @@ final class OpenClawWorkspace {
                 throw deletionRefusal("The Gateway could not verify the other bots' workspaces.")
             }
             let directory = URL(fileURLWithPath: path).standardizedFileURL.path
-            guard directory != root, !directory.hasPrefix(root + "/"), !root.hasPrefix(directory + "/") else {
+            // Native agents.create normally allocates a distinct child directory
+            // of the default workspace. Config-only removal leaves both intact.
+            guard directory != root else {
                 throw deletionRefusal("This bot shares a workspace with another bot. Separate their workspaces before deleting it.")
             }
         }

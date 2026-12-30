@@ -165,7 +165,7 @@ struct OpenClawComputerOperationsTests {
 
     /// A custom workspace or a guessed disposable suffix is never moved or
     /// deleted: only the exact reviewed config entry is removed.
-    @Test(arguments: ["sibling", "suffix", "ordinary"])
+    @Test(arguments: ["sibling", "suffix", "ordinary", "nested"])
     func safeRemovalPreservesEveryWorkspace(_ scenario: String) async throws {
         let folders = Folders()
         let sibling = "/home/sample/thesis-bighelp-deleted-tidy"
@@ -175,6 +175,11 @@ struct OpenClawComputerOperationsTests {
         let (scripted, client) = try bots(folders: folders)
         var row = try #require(scripted.agents[2].object)
         if scenario == "suffix" { row["workspace"] = .string(sibling) }
+        if scenario == "nested" {
+            let parent = try #require(scripted.agents[0].object?["workspace"]?.string)
+            row["workspace"] = .string(parent + "/tidy")
+            folders.files[parent + "/tidy"] = ["keep.md": 1_798_514_600_000]
+        }
         scripted.agents[2] = .object(row)
         let original = folders.files
         let roster = scripted.agents
@@ -191,7 +196,7 @@ struct OpenClawComputerOperationsTests {
         #expect(folders.trash.isEmpty)
     }
 
-    @Test(arguments: ["missing", "shared", "nested", "job", "session", "binding", "stale", "failed"])
+    @Test(arguments: ["missing", "shared", "job", "session", "binding", "stale", "failed"])
     func unsafeRemovalDoesNotChangeConfigurationOrWorkspace(_ scenario: String) async throws {
         let folders = Folders()
         var rev = "first"
@@ -203,7 +208,6 @@ struct OpenClawComputerOperationsTests {
         var row = try #require(scripted.agents[2].object)
         if scenario == "missing" { row["workspace"] = nil }
         if scenario == "shared" { row["workspace"] = scripted.agents[1].object?["workspace"] }
-        if scenario == "nested" { row["workspace"] = .string("/home/sample/workspace/spare/subdirectory") }
         scripted.agents[2] = .object(row)
         let original = folders.files
         let roster = scripted.agents

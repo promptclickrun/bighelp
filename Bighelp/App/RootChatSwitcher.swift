@@ -32,7 +32,13 @@ extension RootShellView {
         }
         let context = simpleBotsContext
         guard SimpleBotsSwitcher.top(context).count > 1 else { return nil }
-        return AnyView(SimpleBotsSwitcher(context: context, currentAgentID: agentID))
+        return AnyView(SimpleBotsSwitcher(context: context, currentAgentID: agentID, beforeOpen: {
+            // A side-switch is a replacement, not another push. Keep the
+            // list/project that opened this chat as the native Back target.
+            if appState.path.last == .chat(conversationID: conversationID) {
+                appState.path.removeLast()
+            }
+        }))
     }
 }
 
@@ -83,14 +89,14 @@ private struct WorkingChatToolbarItem: ToolbarContent {
                     BighelpKeyboard.dismiss()
                     pill.open(activity)
                 } label: {
-                    Label {
-                        Text("\(activity.name), \(activity.kind.label)")
-                    } icon: {
-                        SimpleBotFace(agentID: activity.agentID, name: activity.name, imageURL: activity.imageURL,
-                                      size: 32, activity: activity.kind == .waiting ? .waiting : .working(tool: nil))
-                    }
-                    .labelStyle(.iconOnly)
+                    // The native bottom bar projects Label titles into a text
+                    // button even with iconOnly. Supply a bounded view alone.
+                    SimpleBotFace(agentID: activity.agentID, name: activity.name, imageURL: activity.imageURL,
+                                  size: 32, activity: activity.kind == .waiting ? .waiting : .working(tool: nil))
+                        .frame(width: 32, height: 32)
+                        .accessibilityHidden(true)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("\(activity.name), \(activity.kind.label)")
                 .accessibilityHint("Opens the chat where it works")
                 .accessibilityIdentifier("chat.working-elsewhere")

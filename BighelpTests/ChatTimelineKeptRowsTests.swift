@@ -162,8 +162,7 @@ struct ChatTimelineKeptRowsTests {
         #expect(probe() == "divider:Row 29 moving")
     }
 
-    /// A chat screen whose scene phase and card actions a test changes, the way returning to the
-    /// app and the host connection closing and opening again change them.
+    /// A chat screen whose scene phase, card actions and posture a test can change.
     private static func returningScreen(_ values: ChatScreenValues, rows: [ChatCanvasRow], owner: NSObject) async throws
         -> (UIWindow, ChatTimelineTableView, (Int) -> UIButton?) {
         let root = UIHostingController(rootView: ChatScreen(values: values, owner: owner, rows: rows))
@@ -234,6 +233,24 @@ struct ChatTimelineKeptRowsTests {
         #expect(button(39) === shown)
         #expect(shown.title(for: .normal) == "divider:Row 39 active second")
         #expect(button(25) === ahead, "A reconnect must not build the rows above again.")
+    }
+
+    @Test func aKeptRowOpensPhotosForTheCurrentPosture() async throws {
+        let values = ChatScreenValues()
+        values.screen = BighelpScreenGeometry(posture: .cover)
+        let owner = NSObject()
+        let (window, _, button) = try await Self.returningScreen(values, rows: [.divider("Row 0")], owner: owner)
+        defer { window.isHidden = true }
+        let shown = try #require(button(0))
+        #expect(shown.accessibilityValue == "full-screen")
+
+        values.screen = BighelpScreenGeometry(posture: .openUpright)
+        for _ in 0..<50 {
+            if shown.accessibilityValue == "sheet" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(shown.accessibilityValue == "sheet")
+        #expect(button(0) === shown, "Changing how to open a photo keeps the original row.")
     }
 
     /// iOS changing from Light to Dark with a chat open (#855): the rows kept their Light look until
@@ -309,9 +326,10 @@ private struct ColorSchemeProbe: View {
 @MainActor @Observable private final class ChatScreenValues {
     var scenePhase = ScenePhase.active
     var cards: ChatCardInteractionHandler?
+    var screen = BighelpScreenGeometry()
 }
 
-/// A timeline under the scene phase and card actions in `values`.
+/// A timeline under the scene phase, card actions and posture in `values`.
 private struct ChatScreen: View {
     let values: ChatScreenValues
     let owner: NSObject
@@ -324,6 +342,7 @@ private struct ChatScreen: View {
         }
         .environment(\.scenePhase, values.scenePhase)
         .environment(\.chatCardInteractions, values.cards)
+        .environment(\.bighelpScreen, values.screen)
     }
 }
 
@@ -339,5 +358,9 @@ private struct ReturnProbe: View {
 private struct ProbeTitle: UIViewRepresentable {
     let title: String
     func makeUIView(context: Context) -> UIButton { UIButton(type: .system) }
-    func updateUIView(_ button: UIButton, context: Context) { button.setTitle(title, for: .normal) }
+    func updateUIView(_ button: UIButton, context: Context) {
+        button.setTitle(title, for: .normal)
+        button.accessibilityValue = ChatImageStackContent.isFullBleed(context.environment.bighelpScreen)
+            ? "full-screen" : "sheet"
+    }
 }

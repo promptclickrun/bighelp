@@ -116,6 +116,29 @@
         }
       }
     },
+    "Check Claude sign-in": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Claude-Anmeldung prüfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Claude sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "检查 Claude 登录"
+          }
+        }
+      }
+    },
     "Check authorization": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -158,6 +181,52 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "检查登录"
+          }
+        }
+      }
+    },
+    "Check the value and try again.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Prüfe den Wert und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the value and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请检查输入值并重试。"
+          }
+        }
+      }
+    },
+    "Checking account and models": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Konto und Modelle werden geprüft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking account and models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在检查账户和模型"
           }
         }
       }
@@ -254,6 +323,52 @@
         }
       }
     },
+    "Claude Code handles its own account sign-in. Run this command on your Gateway computer, open the URL it displays in your phone or tablet browser, and paste the one-time code directly back into Claude Code.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Claude Code verwaltet die eigene Kontoanmeldung. Führe diesen Befehl auf dem Gateway-Computer aus, öffne die angezeigte URL im Browser deines Smartphones oder Tablets und füge den Einmalcode direkt in Claude Code ein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude Code handles its own account sign-in. Run this command on your Gateway computer, open the URL it displays in your phone or tablet browser, and paste the one-time code directly back into Claude Code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Claude Code 自行管理账户登录。在网关电脑上运行此命令，在手机或平板电脑浏览器中打开显示的网址，并将一次性代码直接粘贴回 Claude Code。"
+          }
+        }
+      }
+    },
+    "Claude subscription": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Claude-Abonnement"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude subscription"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Claude 订阅"
+          }
+        }
+      }
+    },
     "Close sign-in": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -296,6 +411,75 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "完成登录"
+          }
+        }
+      }
+    },
+    "Copy code": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Code kopieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "复制代码"
+          }
+        }
+      }
+    },
+    "Copy code & open sign-in": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Code kopieren und Anmeldung öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy code & open sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "复制代码并打开登录页面"
+          }
+        }
+      }
+    },
+    "Copy command": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Befehl kopieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy command"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "复制命令"
           }
         }
       }
@@ -461,6 +645,29 @@
         }
       }
     },
+    "Device code copied": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gerätecode kopiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device code copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "设备代码已复制"
+          }
+        }
+      }
+    },
     "Enable provider": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -507,6 +714,29 @@
         }
       }
     },
+    "Enter the copied code on the provider’s page. Bighelp will check when sign-in finishes.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gib den kopierten Code auf der Anbieterseite ein. Bighelp prüft, wann die Anmeldung abgeschlossen ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the copied code on the provider’s page. Bighelp will check when sign-in finishes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在提供商页面输入复制的代码。Bighelp 会检查登录是否完成。"
+          }
+        }
+      }
+    },
     "Enter value": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -526,6 +756,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "输入值"
+          }
+        }
+      }
+    },
+    "Finish sign-in": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldung abschließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "完成登录"
           }
         }
       }
@@ -595,6 +848,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "如果授权后浏览器无法加载页面，请复制完整地址并粘贴在此处。"
+          }
+        }
+      }
+    },
+    "If the browser can’t reach the callback, copy the full redirect address and return here.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wenn der Browser den Rückruf nicht erreicht, kopiere die vollständige Weiterleitungsadresse und kehre hierher zurück."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the browser can’t reach the callback, copy the full redirect address and return here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "如果浏览器无法访问回调地址，请复制完整的重定向网址并返回这里。"
           }
         }
       }
@@ -967,6 +1243,29 @@
         }
       }
     },
+    "Open Gateway terminal": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gateway-Terminal öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Gateway terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "打开网关终端"
+          }
+        }
+      }
+    },
     "Open in browser": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -986,6 +1285,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "在浏览器中打开"
+          }
+        }
+      }
+    },
+    "Open secure sign-in": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Sichere Anmeldung öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open secure sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "打开安全登录"
           }
         }
       }
@@ -1032,6 +1354,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "粘贴重定向网址"
+          }
+        }
+      }
+    },
+    "Paste redirect URL or code": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Weiterleitungs-URL oder Code einfügen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste redirect URL or code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "粘贴重定向网址或代码"
           }
         }
       }
@@ -1358,6 +1703,29 @@
         }
       }
     },
+    "Sign in to the Gateway in your browser if asked. Bighelp never receives your Claude sign-in code.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Melde dich bei Aufforderung im Browser am Gateway an. Bighelp erhält deinen Claude-Anmeldecode nicht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to the Gateway in your browser if asked. Bighelp never receives your Claude sign-in code."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "如有提示，请在浏览器中登录网关。Bighelp 不会收到你的 Claude 登录代码。"
+          }
+        }
+      }
+    },
     "Sign-in timed out. Try again.": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -1561,6 +1929,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "此网关不支持应用内 MCP 登录。请检查电脑更新。"
+          }
+        }
+      }
+    },
+    "This Gateway doesn’t expose a secure administrator terminal to this connection. Open Claude Code on the computer itself.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Gateway stellt für diese Verbindung kein sicheres Administrator-Terminal bereit. Öffne Claude Code direkt auf dem Computer."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway doesn’t expose a secure administrator terminal to this connection. Open Claude Code on the computer itself."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关未向当前连接提供安全的管理员终端。请直接在电脑上打开 Claude Code。"
           }
         }
       }
@@ -15647,6 +16038,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "请使用 HTTPS 或加密隧道安全登录。"
+          }
+        }
+      }
+    },
+    "Use the redirect address or code with state from this sign-in.": {
+      "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nutze die Weiterleitungsadresse oder den Code mit Statuswert aus dieser Anmeldung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the redirect address or code with state from this sign-in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请使用本次登录的重定向网址或包含 state 的代码。"
           }
         }
       }

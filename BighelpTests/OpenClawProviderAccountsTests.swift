@@ -64,6 +64,61 @@ struct OpenClawProviderAccountsTests {
             session: session, initial: false).succeeded))
     }
 
+    @Test func browserReturnRequiresTheOriginalRedirectAndState() throws {
+        var authorization = URLComponents(string: "https://auth.openai.com/oauth/authorize")!
+        authorization.queryItems = [.init(name: "redirect_uri", value: "http://localhost:1455/auth/callback"),
+                                    .init(name: "state", value: "attempt-one")]
+        let handoff = try #require(Accounts.BrowserReturn(authorization.url!))
+        #expect(handoff.loopback)
+        #expect(handoff.validates("http://localhost:1455/auth/callback?code=fictional&state=attempt-one"))
+        #expect(handoff.validates("fictional#attempt-one"))
+        for wrong in ["http://localhost:1456/auth/callback?code=fictional&state=attempt-one",
+            "https://bad.example/auth/callback?code=fictional&state=attempt-one",
+            "http://localhost:1455/other?code=fictional&state=attempt-one",
+            "http://localhost:1455/auth/callback?code=fictional&state=attempt-two",
+            "http://localhost:1455/auth/callback?code=fictional&state=attempt-one&state=attempt-one",
+            "http://localhost:1455/auth/callback?code=fictional&state=attempt-one&error=access_denied",
+            "fictional", "fictional#attempt-two"] {
+            #expect(!handoff.validates(wrong))
+        }
+        authorization.queryItems?.append(.init(name: "state", value: "attempt-two"))
+        #expect(Accounts.BrowserReturn.advertisesCallback(authorization.url!))
+        #expect(Accounts.BrowserReturn(authorization.url!) == nil)
+    }
+
+    @Test func manualBrowserAnswerIsBoundBeforeAnyNativeWizardMutation() async throws {
+        var answers: [Object] = []
+        let gateway = OpenClawGateway(scope: "browser") { method, params in
+            guard method == "wizard.next" else { throw DirectHermesError.invalidResponse }
+            answers.append(params)
+            return .object(["done": .boolean(true), "status": .string("done")])
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "models.authStatus", "models.authLogin", "wizard.next",
+                       "wizard.cancel", "terminal.open"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let service = OpenClawAdministration(gateway: gateway, profile: "default", secureTransport: true,
+            baseURL: URL(string: "https://gateway.example/prefix")) { true }
+        #expect(service.claudeCodeTerminalURL?.absoluteString == "https://gateway.example/prefix/terminal")
+        let untrustedTransport = OpenClawAdministration(gateway: gateway, profile: "default", secureTransport: false,
+            baseURL: URL(string: "http://gateway.example/prefix")) { true }
+        #expect(untrustedTransport.claudeCodeTerminalURL == nil)
+        let link = try #require(URL(string: "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=attempt-one"))
+        let session = UUID().uuidString
+        let step = try #require(Accounts.progress(["done": .boolean(false), "step": .object(["id": .string("paste"),
+            "type": .string("text"), "externalUrl": .string(link.absoluteString)])], session: session, initial: false).step)
+        await #expect(throws: WorkspaceClientError.invalidRequest) {
+            _ = try await service.advanceProviderSignIn(session: session, step: step, answer: .string("fictional#attempt-two"))
+        }
+        #expect(answers.isEmpty)
+        #expect(try await service.advanceProviderSignIn(session: session, step: step,
+            answer: .string("fictional#attempt-one")).succeeded)
+        #expect(answers == [["sessionId": .string(session), "answer": .object([
+            "stepId": .string("paste"), "value": .string("fictional#attempt-one")])]])
+    }
+
     @Test func officialProviderActivationDoesNotRemoveOtherPluginsOrOverrideDenies() async throws {
         var denied = true
         var enabled = false

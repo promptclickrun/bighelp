@@ -3,6 +3,14 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.106
+
+### Fixed
+
+- **Live voice sign-in:** Open the native subscription sign-in from Voice settings. If another setup is running on your computer, Bighelp tells you what happened and lets you try again. It checks the selected voice account again after you connect. Some computers use a separate authorization for live voice.
+- **Apps and skills:** Open official plugin listings even when the installed plugin ID differs from the catalog name. After a successful installation, the open details, catalog, Installed tab and your bot's tools refresh automatically. The install action appears just after the security and release details.
+- **Management access:** The plugin detail tells you when the connection does not have permission to install or manage a plugin.
+
 ## 2.6.105
 
 ### New

@@ -9,6 +9,7 @@ struct CapabilitiesManagementView: View {
     let profileName: String
 
     @State private var skillsModel: SkillsHubManagementModel
+    private let skillsAdministration: OpenClawAdministration?
     private let mcpAdministration: OpenClawAdministration?
     @State private var mcpModel: MCPManagementModel
     private let pluginAdministration: OpenClawAdministration?
@@ -24,6 +25,7 @@ struct CapabilitiesManagementView: View {
         self.kind = kind
         self.hostName = hostName
         self.profileName = profileName
+        skillsAdministration = (dependencies.skills as? DirectHermesSkillsHubClient)?.gatewayAdministration
         _skillsModel = State(initialValue: SkillsHubManagementModel(client: dependencies.skills, keptCopies: .shared))
         mcpAdministration = (dependencies.mcp as? DirectHermesMCPClient)?.gatewayAdministration
         _mcpModel = State(initialValue: MCPManagementModel(client: dependencies.mcp))
@@ -46,7 +48,12 @@ struct CapabilitiesManagementView: View {
         Group {
             switch kind {
             case .skills:
-                SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
+                if let service = skillsAdministration {
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .skill, skillsModel: skillsModel)
+                        .id(service.gateway.connectID)
+                } else {
+                    SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
+                }
             case .mcp:
                 if let service = mcpAdministration {
                     OpenClawMCPView(service: service, host: hostName)
@@ -55,8 +62,8 @@ struct CapabilitiesManagementView: View {
                     MCPManagementView(model: mcpModel, hostName: hostName, profileName: profileName)
                 }
             case .plugins:
-                if let service = pluginAdministration {
-                    OpenClawPluginsView(service: service, host: hostName)
+                if let service = skillsAdministration ?? pluginAdministration {
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .plugin, skillsModel: skillsModel)
                         .id(service.gateway.connectID)
                 } else {
                     PluginLifecycleManagementView(model: pluginModel, hostName: hostName)

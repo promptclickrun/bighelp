@@ -116,6 +116,121 @@
         }
       }
     },
+    "All categories": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Alle Kategorien"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All categories"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "所有类别"
+          }
+        }
+      }
+    },
+    "Back to Discover": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Zurück zu Entdecken"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to Discover"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "返回发现"
+          }
+        }
+      }
+    },
+    "Browse all": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Alle durchsuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse all"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "浏览全部"
+          }
+        }
+      }
+    },
+    "Browse by category": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nach Kategorie durchsuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse by category"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "按类别浏览"
+          }
+        }
+      }
+    },
+    "Catalog order": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Katalogreihenfolge"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catalog order"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "目录顺序"
+          }
+        }
+      }
+    },
     "Check Claude sign-in": {
       "comment": "OpenClaw provider browser setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -204,6 +319,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "请检查输入值并重试。"
+          }
+        }
+      }
+    },
+    "Checking OpenClaw": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "OpenClaw wird geprüft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking OpenClaw"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在检查 OpenClaw"
           }
         }
       }
@@ -507,6 +645,29 @@
         }
       }
     },
+    "Couldn’t confirm the change. Refresh the installed list before trying again.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Änderung konnte nicht bestätigt werden. Aktualisiere die Installationsliste vor einem erneuten Versuch."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t confirm the change. Refresh the installed list before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法确认更改。请刷新已安装列表后重试。"
+          }
+        }
+      }
+    },
     "Couldn’t confirm the provider account. Refresh to check its current state.": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -553,6 +714,29 @@
         }
       }
     },
+    "Couldn’t load installed items. Retry": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installierte Einträge konnten nicht geladen werden. Erneut versuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load installed items. Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法加载已安装条目。重试"
+          }
+        }
+      }
+    },
     "Couldn’t load provider sign-ins. Refresh or check this computer’s connection.": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -572,6 +756,52 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "无法加载服务商登录信息。请刷新或检查此电脑的连接。"
+          }
+        }
+      }
+    },
+    "Couldn’t load tools. Retry": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Werkzeuge konnten nicht geladen werden. Erneut versuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load tools. Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法加载工具。重试"
+          }
+        }
+      }
+    },
+    "Couldn’t reach the catalog. Try again.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Katalog nicht erreichbar. Versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t reach the catalog. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法访问目录。请重试。"
           }
         }
       }
@@ -618,6 +848,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "无法验证可用模型。"
+          }
+        }
+      }
+    },
+    "Couldn’t verify listing. Retry": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Eintrag konnte nicht verifiziert werden. Erneut versuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t verify listing. Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法验证条目。重试"
           }
         }
       }
@@ -875,6 +1128,29 @@
         }
       }
     },
+    "Install & enable": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installieren und aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install & enable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装并启用"
+          }
+        }
+      }
+    },
     "Install & enable Bighelp plugin": {
       "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
       "localizations": {
@@ -967,6 +1243,29 @@
         }
       }
     },
+    "Install for %@": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Für %@ installieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install for %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "为 %@ 安装"
+          }
+        }
+      }
+    },
     "Install or enable this official provider plugin on %@. The Gateway may restart. Other plugins and existing permissions are kept.": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -1013,6 +1312,213 @@
         }
       }
     },
+    "Install this exact skill version for this bot. Review the security report and skill content first.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiere genau diese Skill-Version für diesen Bot. Prüfe zuerst den Sicherheitsbericht und die Skill-Inhalte."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install this exact skill version for this bot. Review the security report and skill content first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "为此机器人安装确切的技能版本。请先审阅安全报告和技能内容。"
+          }
+        }
+      }
+    },
+    "Install this listing?": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Diesen Eintrag installieren?"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install this listing?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装此条目？"
+          }
+        }
+      }
+    },
+    "Installation is unavailable until the Gateway can verify this listing and its permissions.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Installation ist erst möglich, wenn das Gateway diesen Eintrag und seine Berechtigungen bestätigen kann."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installation is unavailable until the Gateway can verify this listing and its permissions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关验证此条目及其权限后才能安装。"
+          }
+        }
+      }
+    },
+    "Installed and enabled on this computer.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Auf diesem Computer installiert und aktiviert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled on this computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已在此电脑上安装并启用。"
+          }
+        }
+      }
+    },
+    "Installed and enabled. Restart the Gateway to apply.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert und aktiviert. Starte das Gateway neu, um die Änderung anzuwenden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled. Restart the Gateway to apply."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装并启用。请重启网关以应用更改。"
+          }
+        }
+      }
+    },
+    "Installed and enabled. The Gateway is restarting.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert und aktiviert. Das Gateway wird neu gestartet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled. The Gateway is restarting."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装并启用。网关正在重新启动。"
+          }
+        }
+      }
+    },
+    "Installed for this bot. Check its eligibility under Installed.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Für diesen Bot installiert. Prüfe die Nutzbarkeit unter Installiert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed for this bot. Check its eligibility under Installed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已为此机器人安装。请在已安装中查看可用性。"
+          }
+        }
+      }
+    },
+    "Installs the official compatible release on this computer. Existing tool policies remain in force.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert die kompatible offizielle Version auf diesem Computer. Bestehende Werkzeugrichtlinien gelten weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installs the official compatible release on this computer. Existing tool policies remain in force."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在此电脑上安装兼容的官方版本。现有工具策略仍然有效。"
+          }
+        }
+      }
+    },
+    "Installs the reviewed release in this bot’s workspace. Shared workspaces may be visible to other bots. Existing permissions stay in force.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert die geprüfte Version im Arbeitsbereich dieses Bots. Gemeinsame Arbeitsbereiche können für andere Bots sichtbar sein. Bestehende Berechtigungen gelten weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installs the reviewed release in this bot’s workspace. Shared workspaces may be visible to other bots. Existing permissions stay in force."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在此机器人的工作区中安装已审阅版本。共享工作区可能对其他机器人可见。现有权限仍然有效。"
+          }
+        }
+      }
+    },
     "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again.": {
       "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
       "localizations": {
@@ -1032,6 +1538,52 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "实时语音需要你电脑上的 OpenClaw 设置好 Talk，并且配对允许发送消息。请在电脑上检查这两项，然后重试。"
+          }
+        }
+      }
+    },
+    "Load more": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Mehr laden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "加载更多"
+          }
+        }
+      }
+    },
+    "Loading catalog": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Katalog wird geladen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading catalog"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在加载目录"
           }
         }
       }
@@ -1082,6 +1634,29 @@
         }
       }
     },
+    "Manage installed plugin": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiertes Plugin verwalten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage installed plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "管理已安装的插件"
+          }
+        }
+      }
+    },
     "Manage saved API keys": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -1101,6 +1676,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "管理已保存的 API 密钥"
+          }
+        }
+      }
+    },
+    "Manage skills": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Skills verwalten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage skills"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "管理技能"
           }
         }
       }
@@ -1128,6 +1726,29 @@
         }
       }
     },
+    "My bot’s tools": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Werkzeuge meines Bots"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "My bot’s tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "我的机器人工具"
+          }
+        }
+      }
+    },
     "No": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -1147,6 +1768,98 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "否"
+          }
+        }
+      }
+    },
+    "No matches on this page. More results are available.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Keine Treffer auf dieser Seite. Weitere Ergebnisse sind verfügbar."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matches on this page. More results are available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此页没有匹配项。还有更多结果。"
+          }
+        }
+      }
+    },
+    "No matching installed plugins.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Keine passenden installierten Plugins."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching installed plugins."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "没有匹配的已安装插件。"
+          }
+        }
+      }
+    },
+    "No matching installed skills.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Keine passenden installierten Skills."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching installed skills."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "没有匹配的已安装技能。"
+          }
+        }
+      }
+    },
+    "No matching listings.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Keine passenden Einträge."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching listings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "没有匹配的条目。"
           }
         }
       }
@@ -1193,6 +1906,75 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "没有可选模型"
+          }
+        }
+      }
+    },
+    "Not installed": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nicht installiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "未安装"
+          }
+        }
+      }
+    },
+    "Not reported": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nicht gemeldet"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not reported"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "未报告"
+          }
+        }
+      }
+    },
+    "Official only": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nur offiziell"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Official only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "仅官方"
           }
         }
       }
@@ -1446,6 +2228,121 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "服务商不可用"
+          }
+        }
+      }
+    },
+    "Reconnect to this computer and reopen Apps & skills.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verbinde diesen Computer erneut und öffne Apps & Skills wieder."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect to this computer and reopen Apps & skills."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "重新连接此电脑并重新打开应用与技能。"
+          }
+        }
+      }
+    },
+    "Required setup": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Erforderliche Einrichtung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "所需设置"
+          }
+        }
+      }
+    },
+    "Search apps & skills": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Apps & Skills suchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search apps & skills"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "搜索应用和技能"
+          }
+        }
+      }
+    },
+    "Security and release": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Sicherheit und Version"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Security and release"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安全与版本"
+          }
+        }
+      }
+    },
+    "Security scan": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Sicherheitsprüfung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Security scan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安全扫描"
           }
         }
       }
@@ -1795,6 +2692,29 @@
         }
       }
     },
+    "Sort and filters apply to loaded results. Load more to extend the list.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Sortierung und Filter gelten für geladene Ergebnisse. Lade weitere, um die Liste zu erweitern."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sort and filters apply to loaded results. Load more to extend the list."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "排序和筛选适用于已加载的结果。加载更多以扩展列表。"
+          }
+        }
+      }
+    },
     "The Gateway didn’t confirm this key. Refresh before trying again.": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -1929,6 +2849,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "此网关不支持应用内 MCP 登录。请检查电脑更新。"
+          }
+        }
+      }
+    },
+    "This Gateway does not offer this catalog.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Gateway bietet diesen Katalog nicht an."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway does not offer this catalog."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关不提供该目录。"
           }
         }
       }
@@ -16088,6 +17031,52 @@
         }
       }
     },
+    "This plugin runs code on your Gateway. The official compatible package will be enabled for this computer; other plugins and tool permissions stay in place.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Plugin führt Code auf deinem Gateway aus. Das kompatible offizielle Paket wird für diesen Computer aktiviert; andere Plugins und Werkzeugberechtigungen bleiben erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin runs code on your Gateway. The official compatible package will be enabled for this computer; other plugins and tool permissions stay in place."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此插件在网关上运行代码。将在此电脑启用兼容的官方软件包；其他插件和工具权限保持不变。"
+          }
+        }
+      }
+    },
+    "Tools reported for %@. Each chat’s tool policy still applies.": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gemeldete Werkzeuge für %@. Die Werkzeugrichtlinie jedes Chats gilt weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tools reported for %@. Each chat’s tool policy still applies."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "为 %@ 报告的工具。各聊天的工具策略仍然适用。"
+          }
+        }
+      }
+    },
     "Use HTTPS or an encrypted tunnel to sign in securely.": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {
@@ -16130,6 +17119,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "请使用本次登录的重定向网址或包含 state 的代码。"
+          }
+        }
+      }
+    },
+    "View installed": {
+      "comment": "Native OpenClaw catalog; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installierte anzeigen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View installed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "查看已安装"
           }
         }
       }

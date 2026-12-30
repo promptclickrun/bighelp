@@ -97,3 +97,9 @@ Use disposable hosts and fixture models. Keep tokens outside the repository, tes
 
 * Pair a Watch, refresh on the first computer, then switch on the phone. Confirm that stale Watch replies cannot act on the second computer. Refresh the Watch and send again.
 * Verify [group chat recovery and approval](../../openclaw/ROOMS.md), Wiki conflict handling and Git edits on a disposable checkout only. Remove the plugin and verify ordinary chat and management still work.
+
+### Browse apps and skills
+
+Open **Settings → Apps & skills → Plugins or Skills**, or the same Marketplace on a bot's profile. Discover uses the Gateway's native ClawHub feeds, real listing icons, and its category taxonomy; Featured, Trending and Official appear only when the Gateway reports those lists. Search and plugin category browsing are native; a skill category is searched with the native skills category endpoint, then the exact publisher-qualified listing is resolved against the selected bot's catalog before showing its installed state. Sorts and status filters apply to loaded results; use Load more even if a page has no matching rows. Installed and My bot's tools use the connected host's local inventory. A tool listed in the catalog isn't a promise that a particular chat's policy permits it.
+
+Open a listing to review its source, selected release, security report, requirements and availability. Official plugin setup stages the Gateway's compatible package disabled, enables the exact plugin, and preserves existing allowlist entries and tool policies; explicit denies and capability warnings are not overridden. Skills use the reviewed registry version and selected bot workspace only, without force or a global enable switch. A shared workspace may be visible to other bots; existing eligibility rules remain in force. Listings without a verified install route or reviewable security information stay browsable. Older Gateways without catalog methods retain installed management.

@@ -339,4 +339,98 @@ struct OpenClawTalkTests {
         // No call was made, so there is none to close on the Gateway.
         #expect(closed == 0)
     }
+
+    @Test func selectingVoiceChecksTheAccountAndCanEnableOnlyTheBlockedBundledProvider() async throws {
+        var allow: [JSON] = [.string("bighelp"), .string("memory-core"), .string("skill-workshop")]
+        var changed = false
+        var writes: [Object] = []
+        var calls: [String] = []
+        let row: Object = ["key": .string(Self.key), "sessionId": .string(Self.stored), "agentId": .string("main")]
+        let gateway = OpenClawGateway(scope: UUID().uuidString) { method, params in
+            calls.append(method)
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "sessions.describe": return .object(["session": .object(row)])
+            case "talk.catalog":
+                #expect(params["sessionKey"] == .string(Self.key))
+                #expect(params["model"] == .string("gpt-live-1"))
+                return changed ? try Self.catalog(configured: true)
+                    : .object(["realtime": .object(["providers": .array([])])])
+            case "plugins.list":
+                return .object(["mutationAllowed": .boolean(true), "plugins": .array([.object(["id": .string("openai"),
+                    "installed": .boolean(true), "enabled": .boolean(changed), "origin": .string("bundled")])])])
+            case "config.get":
+                return .object(["valid": .boolean(true), "hash": .string(changed ? "after" : "before"),
+                    "sourceConfig": .object(["plugins": .object(["allow": .array(allow)]),
+                        "talk": .object(["realtime": .object(["model": .string("a-different-default")])])])])
+            case "config.patch":
+                #expect(params["baseHash"] == .string("before"))
+                let patch = try Self.decoded(try #require(params["raw"]?.string)).object ?? [:]
+                writes.append(patch)
+                try #require(patch.count == 1)
+                allow = try #require(patch["plugins"]?.object?["allow"]?.array)
+                changed = true
+                return .object(["ok": .boolean(true)])
+            case "talk.client.create":
+                #expect(params["provider"] == .string("openai"))
+                #expect(params["model"] == .string("gpt-live-1"))
+                #expect(params["voice"] == .string("marin"))
+                #expect(params["sessionKey"] == .string(Self.key))
+                return try Self.decoded(Self.created)
+            case "talk.client.close": return .object(["ok": .boolean(true)])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "sessions.describe", "chat.history", "chat.send",
+            "talk.catalog", "talk.client.create", "talk.client.close", "config.get", "config.patch", "plugins.list"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array(["operator.read", "operator.write", "operator.admin"].map(JSON.string))]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        try gateway.remember(row, profile: "default").attached = true
+        gateway.exchangeTalkOffer = { _, _ in "answer" }
+        let service = OpenClawAdministration(gateway: gateway, profile: "default", isCurrent: { true })
+
+        #expect(try await gateway.liveVoiceReadiness(profile: "default", provider: .apiKey) == .providerMissing)
+        let plan = try #require(try await service.liveVoiceEnablePlan())
+        #expect(writes.isEmpty) // Selecting, reading and showing the plan don't change the host.
+        try await service.enableLiveVoice(plan) // Explicit in-app confirmation.
+        #expect(writes == [["plugins": .object(["allow": .array([
+            .string("bighelp"), .string("memory-core"), .string("skill-workshop"), .string("openai")])])]])
+        #expect(try await gateway.liveVoiceReadiness(profile: "default", provider: .apiKey) == .ready)
+        let offer = try await gateway.talk("native.voice.offer", [
+            "agentId": .string("default"), "sessionId": .string(Self.stored),
+            "provider": .string("api_key"), "voice": .string("marin"), "voiceId": .string("local"), "sdp": .string("audio")])
+        #expect(offer["sdp"] == .string("answer"))
+        #expect(!calls.contains("talk.config"))
+        #expect(writes.count == 1)
+        _ = try await gateway.talk("native.voice.close", ["voiceId": .string("local"),
+            "agentId": .string("default"), "sessionId": .string(Self.stored)])
+    }
+
+    @Test func enablingVoiceNeverCreatesAnAllowlistOrOverridesADeny() {
+        func plan(_ plugins: Object) -> OpenClawAdministration.LiveVoiceEnablePlan? {
+            OpenClawAdministration.LiveVoiceEnablePlan.from(["valid": .boolean(true), "hash": .string("before"),
+                "sourceConfig": .object(["plugins": .object(plugins)])])
+        }
+        #expect(plan([:]) == nil)
+        #expect(plan(["allow": .array([])]) == nil)
+        #expect(plan(["enabled": .boolean(false), "allow": .array([.string("bighelp")])]) == nil)
+        #expect(plan(["allow": .array([.string("bighelp")]), "deny": .array([.string("openai")])]) == nil)
+        #expect(plan(["allow": .array([.string("bighelp"), .string("openai")])]) == nil)
+        let disabled = plan(["entries": .object(["openai": .object(["enabled": .boolean(false)])])])
+        #expect(disabled?.allow == nil)
+        #expect(disabled?.enableEntry == true)
+    }
+
+    @Test func subscriptionNeverFallsIntoTheAPIMediaCompanion() async throws {
+        let computer = try Computer()
+        #expect(try await computer.gateway.handlesTalk("native.voice.status", computer.fields([
+            "provider": .string("codex_subscription")]), hasCompanion: true))
+        // The optional companion cannot open subscription voice, so readiness
+        // and errors must always come from the selected Gateway account.
+        #expect(!computer.calls.contains("talk.catalog"))
+    }
+
 }

@@ -73,7 +73,7 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
         case .voiceNotOffered:
             String(localized: "The Hermes on your computer doesn't offer live voice. Update Hermes and the Bighelp plugin in Settings, on your computer's page, then try again.")
         case .talkNotSetUp:
-            String(localized: "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again.")
+            String(localized: "This OpenClaw connection cannot start live calls. Check its live voice availability in Bighelp Settings › Voice and make sure the pairing can send messages.")
         case .demo:
             String(localized: "Demo mode has no computer for live voice.")
         }
@@ -88,7 +88,11 @@ enum LiveVoiceUnavailable: String, Error, Equatable, Sendable {
         case "openclaw_use_subscription":
             String(localized: "OpenClaw on your computer has no OpenAI API key for GPT-Live. Add one there, or pick GPT-Live, Codex subscription in Settings › Voice.")
         case "openclaw_not_set_up":
-            String(localized: "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead.")
+            String(localized: "No GPT-Live account is ready on your OpenClaw computer. Check the selected account in Bighelp Settings › Voice.")
+        case "openclaw_voice_provider_missing":
+            String(localized: "The OpenClaw voice provider is not enabled. Open Bighelp Settings › Voice to enable live voice on this computer.")
+        case "openclaw_voice_model_unavailable":
+            String(localized: "This OpenClaw version does not offer the selected live voice model. Check for a computer update in Bighelp Settings.")
         case "openclaw_needs_plugin": OpenClawPlugin.explanation(for: .geminiLive)
         default: nil
         }

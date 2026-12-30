@@ -453,9 +453,16 @@ struct OpenClawSpeechTests {
             #expect(OpenClawGateway.secondsToAnswer(method) == 45)
             #expect(OpenClawGateway.expiresAlone(method))
         }
+        // Native plugin setup and config application can wait for package work and a Gateway reload.
+        for method in ["plugins.install", "plugins.setEnabled"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 300)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
+        #expect(OpenClawGateway.secondsToAnswer("config.patch") == 300)
+        #expect(!OpenClawGateway.expiresAlone("config.patch"))
         // The heartbeat has to end a dead connection. A chat's own calls are settled by a fresh one, as before.
         for method in ["health", "chat.send", "chat.abort", "chat.history", "sessions.describe", "sessions.list",
-                       "sessions.create", "tts.setProvider", "config.patch", "talk.client.create", "a.method.nobody.knows"] {
+                       "sessions.create", "tts.setProvider", "talk.client.create", "a.method.nobody.knows"] {
             #expect(OpenClawGateway.secondsToAnswer(method) == 45)
             #expect(!OpenClawGateway.expiresAlone(method))
         }
@@ -895,8 +902,10 @@ struct OpenClawSpeechTests {
             return try catalog(configured: true)
         }
         let status = try await voiceStatus(gateway, provider: "codex_subscription")
-        #expect(status["available"] == .boolean(true))
-        #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"]])
+        #expect(status["available"] == .boolean(false))
+        #expect(status["reason"] == .string("openclaw_use_api_key"))
+        #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"],
+                          ["sessionKey", "provider", "model"], ["sessionKey"]])
     }
 
     // MARK: What Voice settings can read and change

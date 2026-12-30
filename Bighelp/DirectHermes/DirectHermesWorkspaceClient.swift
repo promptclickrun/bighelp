@@ -223,6 +223,17 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                 throw WorkspaceClientError.rejected(code: "voice_provider_openclaw_needs_plugin")
             }
             try check(expectedOwner)
+            if operation == .nativeVoiceStatus, payload["provider"] == .string("api_key"),
+               result["available"] != .boolean(true),
+               let client = rpc as? DirectHermesClient, let gateway = client.openClaw, gateway.supportsTalk {
+                // The optional companion can advertise voice because Gemini is
+                // configured. It does not make an unavailable GPT-Live account
+                // ready. Return the selected Gateway model's actionable reason.
+                let status = try await gateway.talk(operation.rawValue, payload)
+                try check(expectedOwner)
+                guard client.openClaw === gateway else { throw WorkspaceClientError.ownerChanged }
+                return status
+            }
             return result
         }
         let route = try Self.route(operation, payload: payload, openClaw: usesOpenClaw)

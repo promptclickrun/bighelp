@@ -150,7 +150,7 @@ export class Worker {
   #stopped = false;
 
   constructor(options, statePath, init, accept, log) {
-    if (!options?.companionPath || !isAbsolute(options.companionPath)) throw unavailable();
+    if (!options || (!options.prepare && (!options.companionPath || !isAbsolute(options.companionPath)))) throw unavailable();
     this.#options = options;
     this.#statePath = statePath;
     this.#init = init;
@@ -181,7 +181,9 @@ export class Worker {
     if (this.#stopped) throw unavailable();
     let ended;
     let running = false;
-    const child = this.#child = new Companion(this.#options, this.#statePath, {
+    const prepared = this.#options.prepare ? await this.#options.prepare() : this.#options;
+    if (this.#stopped) throw unavailable();
+    const child = this.#child = new Companion(prepared, this.#statePath, {
       onNote: line => this.#log(line),
       onExit: how => {
         ended = how;

@@ -28,7 +28,7 @@ extension OpenClawGateway {
             }
             if let key = botChat?["key"]?.string {
                 // A bot that asks has a run that waits, so the four lists are read only now.
-                if waiting == nil { waiting = await waitingChats() }
+                if waiting == nil { waiting = await waitingChats(active: active) }
                 if waiting?.contains(key) == true {
                     row["state"] = .string("waiting")
                 } else {
@@ -57,7 +57,7 @@ extension OpenClawGateway {
     }
 
     /// The chats where an approval or a question this device may answer waits, by key.
-    private func waitingChats() async -> Set<String> {
+    private func waitingChats(active: [Object]) async -> Set<String> {
         var keys = Set<String>()
         for list in ["exec.approval.list", "plugin.approval.list", "openclaw.approval.list", "question.list"] {
             guard let reply = try? await promptLists(list, [:]) else { continue }
@@ -65,6 +65,15 @@ extension OpenClawGateway {
                 let source = list == "question.list" ? row.object : row.object?["request"]?.object
                 guard let key = source?["sessionKey"]?.string,
                       row.object?["status"] == nil || row.object?["status"] == .string("pending") else { continue }
+                if list == "openclaw.approval.list" {
+                    // System-agent inventory names the private delegation session. Only the
+                    // exact originating chat and active run can be shown as needing its owner.
+                    guard let run = source?["runId"]?.string,
+                          let expires = row.object?["expiresAtMs"]?.integer,
+                          expires > Int(Date.now.timeIntervalSince1970 * 1_000),
+                          row.object?["canDecide"] != .boolean(false),
+                          active.contains(where: { $0["key"] == .string(key) && $0["activeRunIds"]?.array?.contains(.string(run)) == true }) else { continue }
+                }
                 keys.insert(key)
             }
         }

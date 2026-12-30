@@ -198,7 +198,7 @@ private struct OpenClawGatewayRows: View {
         let context = try? await workspace.openClawPluginContext(for: host, generation: generation)
         guard generation == registry.generation, service.active, !Task.isCancelled else { return }
         setupReview = check
-        pluginReady = context?.features.contains("bighelp-openclaw-tools-v1") == true && check?.needsChange == false
+        pluginReady = context?.features.contains("bighelp-openclaw-tools-v1") == true && check?.needsChange != true
     }
 
     private func setup(_ reviewed: OpenClawBighelpSetup.Review) async {
@@ -270,6 +270,12 @@ private struct OpenClawGatewayRows: View {
             } else if review.canChange && review.needsChange {
                 Button(review.installed ? "Enable Bighelp plugin" : "Install & enable Bighelp plugin") { showsSetup = true }
                     .accessibilityIdentifier("hosts.openclaw.plugin.install")
+                    .confirmationDialog("Set up Bighelp on this computer?", isPresented: $showsSetup, titleVisibility: .visible) {
+                        Button(review.installed ? "Enable Bighelp" : "Install & enable Bighelp") { Task { await setup(review) } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.")
+                    }
             } else if review.canChange {
                 Button("Check Bighelp plugin") { Task { await readSetup() } }
             } else {
@@ -283,15 +289,6 @@ private struct OpenClawGatewayRows: View {
         if let toolsNote = status.toolsNote, !pluginReady, !settingUp {
             Label(toolsNote, systemImage: "exclamationmark.triangle")
                 .accessibilityIdentifier("hosts.openclaw.tools")
-        }
-        if let review = setupReview, review.canChange {
-            Color.clear.frame(height: 0)
-                .confirmationDialog("Set up Bighelp on this computer?", isPresented: $showsSetup, titleVisibility: .visible) {
-                    Button(review.installed ? "Enable Bighelp" : "Install & enable Bighelp") { Task { await setup(review) } }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.")
-                }
         }
         if status.facts?.canRestart == true, connection != nil {
             Button("Restart Gateway") { showsRestart = true }

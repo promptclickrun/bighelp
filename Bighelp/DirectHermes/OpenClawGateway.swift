@@ -114,7 +114,15 @@ final class OpenClawGateway {
             case "UNAVAILABLE" where error?["details"]?.object?["reason"] == .string("startup-sidecars"): code = 4009
             default: code = -32000
             }
-            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]
+            let details = error?["details"]?.object
+            var retry: Int?
+            if error?["code"] == .string("UNAVAILABLE"), error?["retryable"] == .boolean(true),
+               details?["mutationAccepted"] == .boolean(false), let delay = error?["retryAfterMs"]?.integer,
+               (1...10_000).contains(delay) {
+                retry = delay
+            }
+            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string,
+                openClaw: true, unacceptedMutationRetryMilliseconds: retry))]
         }
         guard ready, row["type"]?.string == "event", let name = row["event"]?.string else {
             throw DirectHermesError.invalidResponse
@@ -462,11 +470,11 @@ extension OpenClawGateway {
     ]
 
     /// Puts a whole checkout back on the computer. The Gateway gives it five minutes.
-    private static let checkouts: Set<String> = ["worktrees.restore"]
+    private static let checkouts: Set<String> = ["worktrees.restore", "plugins.install", "plugins.setEnabled"]
 
     /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
     static func secondsToAnswer(_ method: String) -> TimeInterval {
-        checkouts.contains(method) ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
+        (checkouts.contains(method) || method == "config.patch") ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
     }
 
     /// Whether a call that ran out of time fails by itself. Any other ends the connection, so that a

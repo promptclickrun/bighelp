@@ -131,6 +131,164 @@ struct OpenClawPluginsTests {
         #expect(fixture.writes.count == 1)
     }
 
+    @Test func bighelpSetupDoesNotTurnAnOpenPolicyIntoAnAllowlist() throws {
+        let empty = try OpenClawBighelpSetup.plan([:])
+        #expect(empty.patch["plugins"]?.object?["allow"] == nil)
+        #expect(empty.patch["tools"]?.object?["allow"] == nil)
+        #expect(empty.patch["tools"]?.object?["alsoAllow"] == .array([.string("bighelp")]))
+        #expect(empty.patch["plugins"]?.object?["entries"]?.object?["bighelp"]?.object?["hooks"]?.object?["allowConversationAccess"] == .boolean(true))
+        #expect(!empty.blocked)
+
+        let existing: Object = [
+            "plugins": .object(["allow": .array([.string("openai"), .string("talk-voice")]),
+                "deny": .array([.string("untrusted")])]),
+            "tools": .object(["alsoAllow": .array([.string("exec"), .string("web_fetch")]),
+                "deny": .array([.string("iphone_photos")])]),
+            "agents": .object(["entries": .object(["restricted": .object(["tools": .object([
+                "allow": .array([.string("read_file")]), "deny": .array([.string("iphone_health")])])]),
+                "ordinary": .object(["name": .string("ordinary")])])])
+        ]
+        let plan = try OpenClawBighelpSetup.plan(existing)
+        #expect(plan.patch["plugins"]?.object?["allow"] == .array([.string("openai"), .string("talk-voice"), .string("bighelp")]))
+        #expect(plan.patch["plugins"]?.object?["deny"] == nil)
+        #expect(plan.patch["tools"]?.object?["alsoAllow"] == .array([.string("exec"), .string("web_fetch"), .string("bighelp")]))
+        #expect(plan.patch["tools"]?.object?["deny"] == nil)
+        let agents = plan.patch["agents"]?.object?["entries"]?.object
+        #expect(agents?["ordinary"] == nil)
+        #expect(agents?["restricted"]?.object?["tools"]?.object?["allow"] == .array([.string("read_file"), .string("bighelp")]))
+        #expect(agents?["restricted"]?.object?["tools"]?.object?["deny"] == nil)
+        #expect(plan.retainedRestrictions)
+        #expect(try OpenClawBighelpSetup.plan(["plugins": .object(["deny": .array([.string("bighelp")])])]).blocked)
+        #expect(try OpenClawBighelpSetup.plan(["plugins": .object(["enabled": .boolean(false)])]).blocked)
+    }
+
+    @MainActor
+    private final class SetupFixture {
+        var installed = false
+        var enabled = false
+        var revision = 1
+        var source: Object = ["plugins": .object(["allow": .array([.string("openai")])]),
+            "tools": .object(["alsoAllow": .array([.string("web_fetch")])])]
+        var writes: [(String, Object)] = []
+        let token = String(repeating: "a", count: 64)
+        var unexpectedCapability = false
+        var enableBusy = false
+
+        static func merge(_ change: Object, into source: inout Object) {
+            for (key, value) in change {
+                if let objects = value.object {
+                    var previous = source[key]?.object ?? [:]
+                    merge(objects, into: &previous)
+                    source[key] = .object(previous)
+                } else { source[key] = value }
+            }
+        }
+
+        func service() throws -> OpenClawAdministration {
+            let gateway = OpenClawGateway(scope: "bighelp-setup") { [self] method, params in
+                switch method {
+                case "plugins.list":
+                    let row: Object = ["id": .string("bighelp"), "name": .string("Bighelp"),
+                        "packageName": .string("@bighelp/openclaw"), "installed": .boolean(installed),
+                        "enabled": .boolean(enabled)]
+                    return .object(["plugins": .array(installed ? [.object(row)] : []),
+                                    "generation": .integer(revision), "mutationAllowed": .boolean(true)])
+                case "config.get":
+                    return .object(["valid": .boolean(true), "hash": .string(String(revision)), "sourceConfig": .object(source)])
+                case "plugins.install":
+                    writes.append((method, params))
+                    #expect(params["enable"] == .boolean(false))
+                    installed = true; revision += 1
+                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
+                case "plugins.inspect":
+                    let tools = OpenClawBighelpSetup.reviewedTools.sorted().map(JSON.string)
+                    let contracts = ["conversationAccess: read", "gatewayMethodDispatch: authenticated-request"] +
+                        OpenClawBighelpSetup.reviewedTools.sorted().map { "tools: " + $0 }
+                    let declared: Object = ["channels": .array([]), "providers": .array(unexpectedCapability ? [.string("unexpected")] : []), "tools": .array(tools),
+                        "contracts": .array(contracts.map(JSON.string)), "hooks": .array([]), "mcpServers": .array([]),
+                        "cliCommands": .array([]), "cliBackends": .array([]), "skills": .array([.string("openclaw/skills")]),
+                        "dangerousConfigFlags": .array([])]
+                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp"), "installed": .boolean(true)]),
+                                    "reviewToken": .string(token), "declared": .object(declared)])
+                case "plugins.setEnabled":
+                    writes.append((method, params))
+                    #expect(params["acknowledgeCapabilities"] == .object(["reviewToken": .string(token)]))
+                    if enableBusy {
+                        enableBusy = false
+                        throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                            "Another plugin operation is running", openClaw: true, unacceptedMutationRetryMilliseconds: 1))
+                    }
+                    enabled = true; revision += 1
+                    Self.merge(["plugins": .object(["allow": .array([.string("openai"), .string("bighelp")])])], into: &source)
+                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
+                case "config.patch":
+                    writes.append((method, params))
+                    #expect(params["baseHash"] == .string(String(revision)))
+                    let raw = try #require(params["raw"]?.string)
+                    let change = try JSONDecoder().decode(Object.self, from: Data(raw.utf8))
+                    Self.merge(change, into: &source); revision += 1
+                    return .object(["ok": .boolean(true)])
+                default: throw DirectHermesError.invalidResponse
+                }
+            }
+            _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+                "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                    "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                    "features": .object(["methods": .array((Array(OpenClawBighelpSetup.methods) + ["agents.list",
+                        "sessions.list", "chat.history"]).map(JSON.string))])])]))
+            return .init(gateway: gateway, profile: "default") { true }
+        }
+    }
+
+    @Test func oneReviewedActionInstallsAndEnablesOnlyBighelp() async throws {
+        let fixture = SetupFixture()
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        #expect(review.canChange && review.needsChange && !review.installed)
+        try await service.installAndEnableBighelp(review: review)
+        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "config.patch"])
+        #expect(fixture.writes.first?.1 == ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
+        #expect(fixture.source["tools"]?.object?["alsoAllow"] == .array([.string("web_fetch"), .string("bighelp")]))
+        #expect(fixture.source["plugins"]?.object?["allow"] == .array([.string("openai"), .string("bighelp")]))
+        let after = try await service.bighelpSetupReview()
+        #expect(after.installed && after.enabled && !after.needsChange)
+    }
+
+    @Test func onlyAnExplicitlyUnacceptedActivationIsRetried() async throws {
+        let fixture = SetupFixture()
+        fixture.enableBusy = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        try await service.installAndEnableBighelp(review: review)
+        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "plugins.setEnabled", "config.patch"])
+        #expect(fixture.enabled)
+    }
+
+    @Test func aChangedDeclaredSurfaceStaysDisabled() async throws {
+        let fixture = SetupFixture()
+        fixture.unexpectedCapability = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await service.installAndEnableBighelp(review: review)
+        }
+        #expect(fixture.installed && !fixture.enabled)
+        #expect(fixture.writes.map(\.0) == ["plugins.install"])
+    }
+
+    @Test func staleOrExplicitlyDeniedSetupDoesNotChangeTheGateway() async throws {
+        let fixture = SetupFixture()
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        fixture.revision += 1
+        await #expect(throws: WorkspaceClientError.conflict) { try await service.installAndEnableBighelp(review: review) }
+        SetupFixture.merge(["plugins": .object(["deny": .array([.string("bighelp")])])], into: &fixture.source)
+        let denied = try await service.bighelpSetupReview()
+        #expect(denied.plan.blocked)
+        await #expect(throws: WorkspaceClientError.conflict) { try await service.installAndEnableBighelp(review: denied) }
+        #expect(fixture.writes.isEmpty)
+    }
+
     // MARK: The Bighelp plugin's own tools
 
     /// `native/context` as the plugin answered it on a real Gateway, cut to the features this reads.
@@ -151,8 +309,8 @@ struct OpenClawPluginsTests {
     @Test func aGatewayThatKeepsThePluginsToolsFromTheBotsSaysWhatToChange() throws {
         let off = #","unavailable":{"bighelp-openclaw-tools-v1":"tools_not_allowed"}"#
         #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: off).openClawToolsNote
-            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device. On the computer, "
-            + "add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.")
+            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device. "
+            + "Choose Enable Bighelp plugin on this computer’s page.")
         // A reason this build doesn't know names no step that may be the wrong one.
         let other = #","unavailable":{"bighelp-openclaw-tools-v1":"something_else"}"#
         #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: other).openClawToolsNote

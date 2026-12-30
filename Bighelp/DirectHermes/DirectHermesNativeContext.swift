@@ -147,7 +147,7 @@ struct DirectHermesNativeContext: Equatable, Sendable {
               let reason = unavailable[feature] else { return nil }
         let missing = String(localized: "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device.")
         guard reason == "tools_not_allowed" else { return missing }
-        return missing + " " + String(localized: "On the computer, add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.")
+        return missing + " " + String(localized: "Choose Enable Bighelp plugin on this computer’s page.")
     }
 
     var projection: [String: BighelpJSONValue] {

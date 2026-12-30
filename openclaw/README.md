@@ -4,6 +4,10 @@ Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this
 
 ## Install
 
+In Bighelp, open Settings → Your computers → the connected OpenClaw computer and choose **Install & enable Bighelp plugin**. An administrator pairing is required. Bighelp uses the Gateway's plugin installer to install the package from this repository, then adds just Bighelp to existing tool and plugin permissions. Explicit deny rules and other plugin settings stay in place. The Gateway installs the companion into its own private Python environment and keeps it between restarts; no separate Hermes setup is needed. Python 3.11–3.14 with venv support, Git, POSIX file permissions, and access to GitHub and PyPI are required on the Gateway computer. A policy-managed computer can refuse installation. Bighelp reports readiness only when the authenticated context offers the tools; use Check Bighelp plugin if the installation is still being provisioned.
+
+### Manual setup
+
 OpenClaw 2026.12.21 or later, Node 24 or newer and Python 3.12 or 3.13 are required. The adapter uses the Gateway SDK rather than requiring a particular OpenClaw release. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.
 
 ```sh

@@ -1,0 +1,42 @@
+{
+  "name": "@bighelp/openclaw",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test openclaw/test"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.12.21"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "openclaw": {
+    "extensions": [
+      "./openclaw/index.mjs"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.12.21",
+      "minGatewayVersion": "2026.12.21"
+    }
+  },
+  "description": "Bighelp tools and features for OpenClaw",
+  "files": [
+    "openclaw.plugin.json",
+    "openclaw/*.mjs",
+    "openclaw/openclaw.plugin.json",
+    "openclaw/companion/*.mjs",
+    "openclaw/companion/*.py",
+    "openclaw/companion/requirements.txt",
+    "openclaw/skills",
+    "openclaw/README.md",
+    "openclaw/ROOMS.md"
+  ]
+}

@@ -453,9 +453,14 @@ struct OpenClawSpeechTests {
             #expect(OpenClawGateway.secondsToAnswer(method) == 45)
             #expect(OpenClawGateway.expiresAlone(method))
         }
+        // Native plugin setup and config application can wait for package work and a Gateway reload.
+        for method in ["plugins.install", "plugins.setEnabled", "config.patch"] {
+            #expect(OpenClawGateway.secondsToAnswer(method) == 300)
+            #expect(OpenClawGateway.expiresAlone(method))
+        }
         // The heartbeat has to end a dead connection. A chat's own calls are settled by a fresh one, as before.
         for method in ["health", "chat.send", "chat.abort", "chat.history", "sessions.describe", "sessions.list",
-                       "sessions.create", "tts.setProvider", "config.patch", "talk.client.create", "a.method.nobody.knows"] {
+                       "sessions.create", "tts.setProvider", "talk.client.create", "a.method.nobody.knows"] {
             #expect(OpenClawGateway.secondsToAnswer(method) == 45)
             #expect(!OpenClawGateway.expiresAlone(method))
         }

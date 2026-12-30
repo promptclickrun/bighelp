@@ -1095,7 +1095,14 @@ struct OpenClawLiveVoiceSection: View {
         readiness = nil
         error = false
         do { try await service.enableLiveVoice(plan) }
-        catch { if identity == current { error = true } }
+        catch {
+            if identity == current {
+                busy = false
+                pending = false
+                error = true
+            }
+            return
+        }
         guard identity == current else { return }
         busy = false
         // Read the provider's readiness after the host applied the change;

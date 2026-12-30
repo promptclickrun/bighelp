@@ -358,7 +358,7 @@ struct OpenClawTalkTests {
                 return changed ? try Self.catalog(configured: true)
                     : .object(["realtime": .object(["providers": .array([])])])
             case "plugins.list":
-                return .object(["plugins": .array([.object(["id": .string("openai"),
+                return .object(["mutationAllowed": .boolean(true), "plugins": .array([.object(["id": .string("openai"),
                     "installed": .boolean(true), "enabled": .boolean(changed), "origin": .string("bundled")])])])
             case "config.get":
                 return .object(["valid": .boolean(true), "hash": .string(changed ? "after" : "before"),

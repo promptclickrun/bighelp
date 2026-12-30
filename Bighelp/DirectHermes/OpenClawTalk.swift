@@ -167,15 +167,15 @@ extension OpenClawGateway {
         guard let provider = providers.first(where: { $0["id"] == .string("openai") }) else {
             return .providerMissing
         }
-        guard provider["models"]?.array?.contains(.string(model)) == true,
-              provider["transports"]?.array?.contains(.string("webrtc")) == true else { return .modelUnavailable }
+        guard provider["models"]?.array?.contains(.string(model)) == true else { return .modelUnavailable }
+        guard provider["configured"] == .boolean(true) else { return .accountNeeded }
+        guard provider["transports"]?.array?.contains(.string("webrtc")) == true else { return .modelUnavailable }
         // A generic older catalog answers for its default, not this selected
         // model. Do not accept a different route (especially a billed API key)
         // as proof that this subscription can start.
         let expectedAuth = model == "gpt-live-1.1-codex" ? "chatgpt-sign-in" : "api-key"
         if let auth = provider["authRoute"]?.string, auth != expectedAuth { return .accountNeeded }
-        guard provider["configured"] == .boolean(true),
-              !legacy || provider["defaultModel"] == .string(model)
+        guard !legacy || provider["defaultModel"] == .string(model)
                   || provider["authRoute"] == .string(expectedAuth) else { return .accountNeeded }
         return .ready
     }
@@ -388,7 +388,7 @@ extension OpenClawAdministration {
     func liveVoiceEnablePlan() async throws -> LiveVoiceEnablePlan? {
         guard capabilities.contains(.configEdit), gateway.methods.contains("plugins.list") else { return nil }
         let inventory = try await pluginInventory()
-        guard inventory.entries.contains(where: {
+        guard inventory.canChange, inventory.entries.contains(where: {
             $0.id == "openai" && $0.installed && $0.origin == "bundled" && !$0.failed && !$0.enabled
         }) else { return nil }
         return LiveVoiceEnablePlan.from(try await request("config.get", [:]))

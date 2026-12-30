@@ -105,7 +105,9 @@ extension OpenClawGateway {
             return talks[id] != nil || pastTalks[id] != nil
         }
         guard supportsTalk, fields["provider"] != .string("gemini") else { return false }
-        guard hasCompanion else { return true }
+        // The companion cannot open a subscription call; routing a missing
+        // Gateway subscription to it only replaces a useful account error.
+        guard hasCompanion, fields["provider"] == .string("api_key") else { return true }
         let profile = try OpenClawWorkspace.required(fields["agentId"])
         let stored = try OpenClawWorkspace.required(fields["sessionId"])
         let session = try await resolve(id: stored, profile: profile)
@@ -140,24 +142,67 @@ extension OpenClawGateway {
         return try await call("talk.catalog", params)
     }
 
-    private func talkAvailable(_ key: String, model: String) async throws -> Bool {
-        // Asked without a model, the catalog answers for the Gateway's own
-        // default and lists every model there is: a Gateway with only an API
-        // key then looked ready for the subscription model, and the call failed.
+    enum LiveReadiness: Equatable {
+        case ready, accountNeeded, providerMissing, modelUnavailable, unsupported
+    }
+
+    /// Readiness comes from the selected account/model, not Talk's saved
+    /// default. No configuration write or provider call is needed for this.
+    func liveReadiness(_ key: String?, model: String) async throws -> LiveReadiness {
+        var params: Object = [:]
+        if let key { params["sessionKey"] = .string(key) }
+        var explicit = params
+        explicit["provider"] = .string("openai")
+        explicit["model"] = .string(model)
         let result: JSON
+        var legacy = false
         do {
-            result = try await talkCatalog(["sessionKey": .string(key), "provider": .string("openai"), "model": .string(model)])
+            result = try await talkCatalog(explicit)
         } catch DirectHermesError.rpcRejected(_, let message) where
             message.text?.hasPrefix("invalid talk.catalog params") == true {
-            // An older Gateway's catalog takes only the session.
-            result = try await talkCatalog(["sessionKey": .string(key)])
+            result = try await talkCatalog(params)
+            legacy = true
         }
         let providers = try OpenClawWorkspace.rows(result.object?["realtime"]?.object?["providers"])
-        return providers.contains { provider in
-            provider["id"] == .string("openai") && provider["configured"] == .boolean(true) &&
-                provider["models"]?.array?.contains(.string(model)) == true &&
-                provider["transports"]?.array?.contains(.string("webrtc")) == true
+        guard let provider = providers.first(where: { $0["id"] == .string("openai") }) else {
+            return .providerMissing
         }
+        guard provider["models"]?.array?.contains(.string(model)) == true else { return .modelUnavailable }
+        guard provider["configured"] == .boolean(true) else { return .accountNeeded }
+        guard provider["transports"]?.array?.contains(.string("webrtc")) == true else { return .modelUnavailable }
+        // A generic older catalog answers for its default, not this selected
+        // model. Do not accept a different route (especially a billed API key)
+        // as proof that this subscription can start.
+        let expectedAuth = model == "gpt-live-1.1-codex" ? "chatgpt-sign-in" : "api-key"
+        if let auth = provider["authRoute"]?.string, auth != expectedAuth { return .accountNeeded }
+        guard !legacy || provider["defaultModel"] == .string(model)
+                  || provider["authRoute"] == .string(expectedAuth) else { return .accountNeeded }
+        return .ready
+    }
+
+    private func talkAvailable(_ key: String, model: String) async throws -> Bool {
+        try await liveReadiness(key, model: model) == .ready
+    }
+
+    /// Settings can check the bot without creating a chat or changing a
+    /// computer-wide Talk mode. Use the current chat when it exists; otherwise
+    /// the Gateway's canonical main session, which it can resolve before use.
+    func liveVoiceReadiness(profile: String, provider: LiveVoiceProvider) async throws -> LiveReadiness {
+        guard supportsTalk, provider != .gemini else { return .unsupported }
+        let model = try Self.talkModel(["provider": .string(provider.rawValue)])
+        let agent = try await workspace.agentID(profile)
+        let key: String
+        if let session = sessions.values.first(where: { $0.profile == profile && $0.attached }) {
+            key = session.key
+        } else {
+            let config = methods.contains("talk.config") ? try await call("talk.config", [:]) : .null
+            let main = config.object?["config"]?.object?["session"]?.object?["mainKey"]?.string ?? "main"
+            guard main.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else {
+                throw WorkspaceClientError.invalidResponse
+            }
+            key = "agent:\(agent):\(main)"
+        }
+        return try await liveReadiness(key, model: model)
     }
 
     /// The Gateway saves a call's lines in its chat itself, as each one ends, and tells a client
@@ -232,15 +277,22 @@ extension OpenClawGateway {
         let key = JSON.string(session.key)
         let model = try Self.talkModel(fields)
         if op == "native.voice.status" {
-            let available = try await talkAvailable(session.key, model: model)
+            let readiness = try await liveReadiness(session.key, model: model)
+            let available = readiness == .ready
             var status: Object = ["enabled": .boolean(true), "available": .boolean(available),
                                   "interruptSupported": .boolean(false)]
             if !available {
                 // The two GPT-Live choices need different sign-ins on the Gateway. Say which one
                 // it could start, so the call screen can name the way out.
                 let other = model == "gpt-live-1" ? "gpt-live-1.1-codex" : "gpt-live-1"
-                let reason = (try? await talkAvailable(session.key, model: other)) != true ? "openclaw_not_set_up"
-                    : other == "gpt-live-1" ? "openclaw_use_api_key" : "openclaw_use_subscription"
+                let reason: String
+                switch readiness {
+                case .providerMissing: reason = "openclaw_voice_provider_missing"
+                case .modelUnavailable, .unsupported: reason = "openclaw_voice_model_unavailable"
+                default:
+                    reason = (try? await talkAvailable(session.key, model: other)) != true ? "openclaw_not_set_up"
+                        : other == "gpt-live-1" ? "openclaw_use_api_key" : "openclaw_use_subscription"
+                }
                 status["reason"] = .string(reason)
             }
             return status
@@ -273,6 +325,7 @@ extension OpenClawGateway {
             guard response?["clientControl"]?.object?["owner"] == .string("gateway"),
                   response?["transport"] == .string("webrtc"), response?["provider"] == .string("openai"),
                   response?["model"] == .string(model),
+                  response?["voice"] == nil || response?["voice"] == .string(voice),
                   response?["offerUrl"] == .string("/plugins/openai/realtime/calls"),
                   let ticket = response?["clientSecret"]?.string, (16...512).contains(ticket.utf8.count),
                   ticket.utf8.allSatisfy({ (33...126).contains($0) }) else { throw WorkspaceClientError.invalidResponse }
@@ -288,6 +341,77 @@ extension OpenClawGateway {
         } catch {
             await closeTalk(current)
             throw error
+        }
+    }
+}
+
+extension OpenClawAdministration {
+    /// A reviewed, narrow repair for the stock bundled provider. The user's
+    /// OpenClaw-wide Talk defaults, chosen model and every other plugin remain
+    /// untouched. An explicit deny or global plugin shutdown is not bypassed.
+    struct LiveVoiceEnablePlan: Equatable {
+        let baseHash: String
+        let allow: [String]?
+        let enableEntry: Bool
+
+        var patch: JSON {
+            var plugins: Object = [:]
+            if let allow { plugins["allow"] = .array(allow.map(JSON.string)) }
+            if enableEntry { plugins["entries"] = .object(["openai": .object(["enabled": .boolean(true)])]) }
+            return .object(["plugins": .object(plugins)])
+        }
+
+        static func from(_ config: Object) -> Self? {
+            guard config["valid"] == .boolean(true), let hash = config["hash"]?.string, !hash.isEmpty,
+                  config["applyFailed"] != .boolean(true),
+                  config["appliedConfigHash"] == nil || config["appliedConfigHash"] == config["configRevisionHash"],
+                  let source = config["sourceConfig"]?.object else { return nil }
+            let plugins = source["plugins"]?.object ?? [:]
+            guard plugins["enabled"] != .boolean(false),
+                  plugins["deny"]?.array?.contains(.string("openai")) != true else { return nil }
+            var expanded: [String]?
+            if let value = plugins["allow"] {
+                guard let allow = value.array, allow.count <= 1_024,
+                      allow.allSatisfy({ $0.string != nil }) else { return nil }
+                // An absent or empty list does not restrict plugins. Creating
+                // an allowlist would silently turn other plugins off.
+                if !allow.isEmpty && !allow.contains(.string("openai")) {
+                    expanded = allow.compactMap(\.string) + ["openai"]
+                }
+            }
+            let enableEntry = plugins["entries"]?.object?["openai"]?.object?["enabled"] == .boolean(false)
+            guard expanded != nil || enableEntry else { return nil }
+            return .init(baseHash: hash, allow: expanded, enableEntry: enableEntry)
+        }
+    }
+
+    func liveVoiceEnablePlan() async throws -> LiveVoiceEnablePlan? {
+        guard capabilities.contains(.configEdit), gateway.methods.contains("plugins.list") else { return nil }
+        let inventory = try await pluginInventory()
+        guard inventory.canChange, inventory.entries.contains(where: {
+            $0.id == "openai" && $0.installed && $0.origin == "bundled" && !$0.failed && !$0.enabled
+        }) else { return nil }
+        return LiveVoiceEnablePlan.from(try await request("config.get", [:]))
+    }
+
+    /// Only the in-app confirmation can call this. Re-read the same plan and
+    /// use the Gateway's base hash; never retry an ambiguous mutation.
+    func enableLiveVoice(_ reviewed: LiveVoiceEnablePlan) async throws {
+        try begin(.configEdit)
+        defer { end() }
+        guard try await liveVoiceEnablePlan() == reviewed else { throw WorkspaceClientError.conflict }
+        let raw = String(decoding: try JSONEncoder().encode(reviewed.patch), as: UTF8.self)
+        let receipt = try await request("config.patch", [
+            "baseHash": .string(reviewed.baseHash), "raw": .string(raw), "response": .string("summary")
+        ], mutation: true)
+        guard receipt["ok"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
+        if receipt["restartPending"] == .boolean(true) { return }
+        let config = try await request("config.get", [:])
+        guard config["valid"] == .boolean(true),
+              let plugins = config["sourceConfig"]?.object?["plugins"]?.object,
+              reviewed.allow.map({ plugins["allow"]?.array?.compactMap(\.string) == $0 }) ?? true,
+              !reviewed.enableEntry || plugins["entries"]?.object?["openai"]?.object?["enabled"] == .boolean(true) else {
+            throw WorkspaceClientError.outcomeUnknown
         }
     }
 }

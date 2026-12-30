@@ -168,3 +168,200 @@ extension OpenClawAdministration {
         return (after, receipt["restartRequired"] == .boolean(true))
     }
 }
+
+// The app's own plugin is not an OpenClaw official-catalog entry. It is a
+// third-party package from our repository, installed by the same Gateway RPC.
+@MainActor
+enum OpenClawBighelpSetup {
+    typealias JSON = BighelpJSONValue
+    typealias Object = [String: JSON]
+    static let id = "bighelp"
+    static let package = "@bighelp/openclaw"
+    static let source = "git:https://github.com/promptclickrun/bighelp.git@main"
+    static let methods: Set<String> = ["plugins.list", "plugins.install", "plugins.setEnabled", "config.get", "config.patch"]
+
+    struct Plan: Equatable {
+        var patch: Object
+        var retainedRestrictions: Bool
+        var blocked: Bool
+    }
+
+    struct Review: Equatable {
+        let socket: String
+        let generation: Int?
+        let hash: String
+        let installed: Bool
+        let enabled: Bool
+        let canChange: Bool
+        let plan: Plan
+        var needsChange: Bool { !installed || !enabled || !plan.patch.isEmpty }
+    }
+
+    // Only arrays already present are extended. Never introduce tools.allow
+    // or plugins.allow on an otherwise unrestricted Gateway: that would silently
+    // disable every tool/plugin not on our list. Never remove an explicit deny.
+    static func plan(_ source: Object) throws -> Plan {
+        func object(_ value: JSON?) throws -> Object {
+            guard let value else { return [:] }
+            guard let result = value.object else { throw WorkspaceClientError.invalidResponse }
+            return result
+        }
+        func names(_ value: JSON?) throws -> [String] {
+            guard let value else { return [] }
+            guard let array = value.array, array.count <= 2048 else { throw WorkspaceClientError.invalidResponse }
+            return try array.map {
+                guard let name = $0.string, !name.isEmpty, name.utf8.count <= 256,
+                      name != "__OPENCLAW_REDACTED__" else { throw WorkspaceClientError.invalidResponse }
+                return name
+            }
+        }
+        func appended(_ list: [String]) -> JSON { .array((list + [id]).map(JSON.string)) }
+        func has(_ list: [String]) -> Bool { list.contains { [id, "group:plugins"].contains($0.lowercased()) } }
+        // Denies of the plugin group, its ID, or an individual Bighelp tool
+        // remain in force; provider/sandbox/subagent-specific policy is not edited.
+        func hasRestriction(_ list: [String]) -> Bool {
+            list.contains { name in
+                let lower = name.lowercased()
+                return lower == "*" || lower == "group:plugins" || lower.contains("bighelp") ||
+                    lower.contains("iphone") || lower.contains("*")
+            }
+        }
+        var limited = false
+        func toolPatch(_ tools: Object, inherits: Bool) throws -> Object {
+            let denies = try names(tools["deny"])
+            limited = limited || hasRestriction(denies) || tools["byProvider"] != nil ||
+                tools["sandbox"] != nil || tools["subagents"] != nil
+            if tools["allow"] != nil {
+                let allow = try names(tools["allow"])
+                // Keep wildcard/group grants and add an explicit Bighelp grant if needed.
+                if has(allow) { return [:] }
+                return ["allow": appended(allow)]
+            }
+            let also = try names(tools["alsoAllow"])
+            if has(also) || (inherits && tools["alsoAllow"] == nil && tools["profile"] == nil) { return [:] }
+            return ["alsoAllow": appended(also)]
+        }
+
+        let plugins = try object(source["plugins"])
+        let gateway = try object(source["gateway"])
+        let auth = try object(gateway["auth"])
+        let denied = try names(plugins["deny"])
+        let disabled = plugins["enabled"] == .boolean(false) || denied.contains(id) ||
+            (auth["mode"]?.string != nil && auth["mode"]?.string != "token")
+        var patch: Object = [:]
+        var pluginPatch: Object = [:]
+        let entries = try object(plugins["entries"])
+        let bighelp = try object(entries[id])
+        let hooks = try object(bighelp["hooks"])
+        if hooks["allowConversationAccess"] != .boolean(true) {
+            pluginPatch["entries"] = .object([id: .object(["hooks": .object(["allowConversationAccess": .boolean(true)])])])
+        }
+        // An already-restrictive plugin allowlist is extended with Bighelp alone.
+        // Missing / empty means unrestricted and must stay that way.
+        let allow = try names(plugins["allow"])
+        if !allow.isEmpty, !allow.contains(id) { pluginPatch["allow"] = appended(allow) }
+        if !pluginPatch.isEmpty { patch["plugins"] = .object(pluginPatch) }
+        let global = try toolPatch(object(source["tools"]), inherits: false)
+        if !global.isEmpty { patch["tools"] = .object(global) }
+
+        let agents = try object(source["agents"])
+        let agentEntries = try object(agents["entries"])
+        guard agentEntries.count <= 128 else { throw WorkspaceClientError.capacityExceeded }
+        var agentPatch: Object = [:]
+        for (name, row) in agentEntries {
+            guard OpenClawAdministration.validName(name, max: 64),
+                  !["constructor", "prototype", "__proto__"].contains(name) else { throw WorkspaceClientError.invalidResponse }
+            let agent = try object(row)
+            let change = try toolPatch(object(agent["tools"]), inherits: true)
+            if !change.isEmpty { agentPatch[name] = .object(["tools": .object(change)]) }
+        }
+        if !agentPatch.isEmpty { patch["agents"] = .object(["entries": .object(agentPatch)]) }
+        return Plan(patch: patch, retainedRestrictions: limited, blocked: disabled)
+    }
+}
+
+extension OpenClawAdministration {
+    /// An administrator's review is bound to this particular Gateway, its
+    /// current plugin inventory and its config revision. No secrets leave here.
+    func bighelpSetupReview() async throws -> OpenClawBighelpSetup.Review {
+        try check()
+        let inventory = try await pluginInventory()
+        let response = try await request("config.get", [:])
+        guard response["valid"] == .boolean(true), let hash = response["hash"]?.string,
+              !hash.isEmpty, hash.utf8.count <= 200, let source = response["sourceConfig"]?.object,
+              response["applyFailed"] != .boolean(true) else { throw WorkspaceClientError.invalidResponse }
+        let entry = inventory.entries.first { $0.id == OpenClawBighelpSetup.id && $0.installed }
+        // The fixed package identity is the one the app supplies. Do not
+        // automatically grant a different package with a coincidentally matching ID.
+        if let entry, entry.package != OpenClawBighelpSetup.package && entry.package != nil {
+            throw WorkspaceClientError.conflict
+        }
+        let plan = try OpenClawBighelpSetup.plan(source)
+        return .init(socket: inventory.socket, generation: inventory.generation, hash: hash,
+                     installed: entry != nil, enabled: entry?.enabled == true, canChange: inventory.canChange &&
+                     gateway.methods.isSuperset(of: OpenClawBighelpSetup.methods), plan: plan)
+    }
+
+    private func bighelpLifecycle(_ method: String, parameters: Object) async throws -> Object {
+        let review = try await bighelpSetupReview()
+        guard review.canChange, !review.plan.blocked else { throw WorkspaceClientError.conflict }
+        do {
+            let value = try await gateway.call(method, parameters)
+            try check()
+            guard let result = value.object else { throw WorkspaceClientError.outcomeUnknown }
+            return result
+        } catch {
+            // The user already reviewed this exact package and its declared
+            // tools/conversation access. Only a structured first-install
+            // capability-consent refusal may be retried with its review token.
+            // Other policy warnings and widened capabilities remain refused.
+            guard let token = HermesRefusalMessage.refusal(in: error)?.bighelpCapabilityReviewToken else {
+                throw WorkspaceClientError.outcomeUnknown
+            }
+            guard try await bighelpSetupReview() == review else { throw WorkspaceClientError.conflict }
+            var approved = parameters
+            approved["acknowledgeCapabilities"] = .object(["reviewToken": .string(token)])
+            return try await request(method, approved, mutation: true)
+        }
+    }
+
+    /// One reviewed action; the Gateway still owns installation/activation and
+    /// every policy check. Verify the actual result, never resend an unknown write.
+    func installAndEnableBighelp(review: OpenClawBighelpSetup.Review) async throws {
+        try begin(.configEdit)
+        defer { end() }
+        guard review.socket == gateway.connectID, review.canChange, !review.plan.blocked,
+              try await bighelpSetupReview() == review else { throw WorkspaceClientError.conflict }
+        let id = OpenClawBighelpSetup.id
+        if !review.installed {
+            let receipt = try await bighelpLifecycle("plugins.install", parameters: ["source": .string("git"),
+                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(true)])
+            guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
+            else { throw WorkspaceClientError.outcomeUnknown }
+        }
+        var state = try await bighelpSetupReview()
+        guard state.installed, !state.plan.blocked, state.canChange else { throw WorkspaceClientError.outcomeUnknown }
+        // The reviewed action allows adding only Bighelp to existing allowlists.
+        // The Gateway's native enable operation preserves explicit deny rules.
+        if !state.enabled {
+            let receipt = try await bighelpLifecycle("plugins.setEnabled", parameters: ["pluginId": .string(id), "enabled": .boolean(true)])
+            guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
+            else { throw WorkspaceClientError.outcomeUnknown }
+            state = try await bighelpSetupReview()
+            guard state.enabled, !state.plan.blocked else { throw WorkspaceClientError.outcomeUnknown }
+        }
+        if !state.plan.patch.isEmpty {
+            let encoded = try JSONEncoder().encode(state.plan.patch)
+            guard encoded.count < 512 * 1024 else { throw WorkspaceClientError.capacityExceeded }
+            let receipt = try await request("config.patch", ["baseHash": .string(state.hash), "response": .string("summary"),
+                "raw": .string(String(decoding: encoded, as: UTF8.self))], mutation: true)
+            guard receipt["ok"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
+        }
+        // config.patch may schedule a restart. Read back rather than assume the
+        // receipt is the applied configuration; the host page also checks the
+        // authenticated companion context on each connection.
+        let after = try await bighelpSetupReview()
+        guard after.installed, after.enabled, after.plan.patch.isEmpty, !after.plan.blocked
+        else { throw WorkspaceClientError.outcomeUnknown }
+    }
+}

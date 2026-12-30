@@ -151,8 +151,8 @@ struct OpenClawPluginsTests {
     @Test func aGatewayThatKeepsThePluginsToolsFromTheBotsSaysWhatToChange() throws {
         let off = #","unavailable":{"bighelp-openclaw-tools-v1":"tools_not_allowed"}"#
         #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: off).openClawToolsNote
-            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device. On the computer, "
-            + "add \"bighelp\" to tools.alsoAllow in openclaw.json and restart the Gateway.")
+            == "The Bighelp plugin is on, but its tools are off, so bots can't show cards or use this device. "
+            + "Choose Enable Bighelp plugin on this computer’s page.")
         // A reason this build doesn't know names no step that may be the wrong one.
         let other = #","unavailable":{"bighelp-openclaw-tools-v1":"something_else"}"#
         #expect(try plugin(["bighelp-openclaw-cards-v1"], unavailable: other).openClawToolsNote

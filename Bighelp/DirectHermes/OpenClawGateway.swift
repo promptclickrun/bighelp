@@ -114,7 +114,20 @@ final class OpenClawGateway {
             case "UNAVAILABLE" where error?["details"]?.object?["reason"] == .string("startup-sidecars"): code = 4009
             default: code = -32000
             }
-            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string, openClaw: true))]
+            // Keep only the exact token for the Bighelp package's initial
+            // capability review. Never propagate arbitrary RPC error details or
+            // acknowledge a widened declaration or an install-policy warning.
+            let details = error?["details"]?.object
+            var reviewToken: String?
+            if details?["capabilityConsentCode"] == .string("PLUGIN_CAPABILITY_CONSENT_REQUIRED"),
+               details?["pluginId"] == .string("bighelp"), details?["widened"] == nil,
+               details?["persistence"] == nil, details?["acceptedAt"] == nil,
+               details?["installPolicyCode"] == nil, let token = details?["reviewToken"]?.string,
+               token.utf8.count == 64, token.allSatisfy({ $0.isASCII && $0.isHexDigit }) {
+                reviewToken = token
+            }
+            return [.failure(id: id, code: code, reason: nil, message: HermesRefusalMessage(error?["message"]?.string,
+                openClaw: true, bighelpCapabilityReviewToken: reviewToken))]
         }
         guard ready, row["type"]?.string == "event", let name = row["event"]?.string else {
             throw DirectHermesError.invalidResponse
@@ -462,7 +475,7 @@ extension OpenClawGateway {
     ]
 
     /// Puts a whole checkout back on the computer. The Gateway gives it five minutes.
-    private static let checkouts: Set<String> = ["worktrees.restore"]
+    private static let checkouts: Set<String> = ["worktrees.restore", "plugins.install"]
 
     /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
     static func secondsToAnswer(_ method: String) -> TimeInterval {

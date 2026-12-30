@@ -171,6 +171,11 @@ private struct OpenClawGatewayRows: View {
     let registry: BighelpHostRegistry
     @State private var status = OpenClawGatewayStatus()
     @State private var showsRestart = false
+    @State private var setupReview: OpenClawBighelpSetup.Review?
+    @State private var showsSetup = false
+    @State private var settingUp = false
+    @State private var setupNote: String?
+    @State private var pluginReady = false
 
     private var connection: UUID? {
         registry.selectedWorkspace.flatMap { $0.isConnected ? $0.connectionGeneration : nil }
@@ -186,6 +191,46 @@ private struct OpenClawGatewayRows: View {
         Task { await status.restart(send) }
     }
 
+    private func readSetup() async {
+        guard let service, let host = registry.selectedHost, let workspace = registry.selectedWorkspace else { return }
+        let generation = registry.generation
+        let check = try? await service.bighelpSetupReview()
+        let context = try? await workspace.openClawPluginContext(for: host, generation: generation)
+        guard generation == registry.generation, service.active, !Task.isCancelled else { return }
+        setupReview = check
+        pluginReady = context?.features.contains("bighelp-openclaw-tools-v1") == true && check?.needsChange == false
+    }
+
+    private func setup(_ reviewed: OpenClawBighelpSetup.Review) async {
+        guard !settingUp, let service, let host = registry.selectedHost else { return }
+        settingUp = true
+        setupNote = nil
+        defer { settingUp = false }
+        do {
+            try await service.installAndEnableBighelp(review: reviewed)
+            setupNote = String(localized: "Installed and enabled. Checking the Bighelp tools…")
+        } catch {
+            setupNote = String(localized: "The Gateway did not confirm setup. Checking the installed plugin before trying again.")
+        }
+        registry.noteServicesChanged(hostID: host.id)
+        // The worker's isolated environment may take time to provision. Do not
+        // repeat a mutation on timeout or a reconnect.
+        for _ in 0..<60 {
+            if Task.isCancelled || registry.selectedHostID != host.id { break }
+            await readSetup()
+            if pluginReady {
+                setupNote = setupReview?.plan.retainedRestrictions == true
+                    ? String(localized: "Bighelp is ready. Existing tool restrictions still apply.")
+                    : String(localized: "Bighelp is ready.")
+                return
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        if setupReview?.installed == true && setupReview?.enabled == true && setupReview?.needsChange == false {
+            setupNote = String(localized: "Bighelp is enabled. The companion hasn’t confirmed its tools yet. Check again when setup finishes.")
+        }
+    }
+
     var body: some View {
         // The row that is always there reads for all of them: a `.task` on a `Group` with nothing in it never
         // runs, and before the first answer the other rows have nothing to show.
@@ -194,6 +239,7 @@ private struct OpenClawGatewayRows: View {
             // Read again on each connection: the Gateway comes back from a restart with other answers.
             .task(id: [registry.generation, connection]) {
                 guard connection != nil, let host = registry.selectedHost else { return }
+                await readSetup()
                 await status.read(facts: {
                     guard let service else { throw WorkspaceClientError.transportUnavailable }
                     return try await service.gatewayFacts()
@@ -211,9 +257,41 @@ private struct OpenClawGatewayRows: View {
         if let update = status.facts?.updateAvailable {
             LabeledContent("Update available", value: update)
         }
-        if let toolsNote = status.toolsNote {
+        if settingUp {
+            ProgressView("Setting up Bighelp plugin…")
+                .accessibilityIdentifier("hosts.openclaw.plugin.progress")
+        } else if pluginReady {
+            LabeledContent("Bighelp plugin", value: "Ready")
+                .accessibilityIdentifier("hosts.openclaw.plugin.ready")
+        } else if let review = setupReview {
+            if review.plan.blocked {
+                Text("This Gateway’s policy blocks Bighelp. Its existing restrictions are unchanged.")
+                    .foregroundStyle(.secondary)
+            } else if review.canChange && review.needsChange {
+                Button(review.installed ? "Enable Bighelp plugin" : "Install & enable Bighelp plugin") { showsSetup = true }
+                    .accessibilityIdentifier("hosts.openclaw.plugin.install")
+            } else if review.canChange {
+                Button("Check Bighelp plugin") { Task { await readSetup() } }
+            } else {
+                Text("Connect as an administrator to set up the Bighelp plugin.")
+                    .foregroundStyle(.secondary)
+            }
+        } else if connection != nil {
+            Button("Check Bighelp plugin") { Task { await readSetup() } }
+        }
+        if let setupNote { Text(setupNote).foregroundStyle(.secondary) }
+        if let toolsNote = status.toolsNote, !pluginReady, !settingUp {
             Label(toolsNote, systemImage: "exclamationmark.triangle")
                 .accessibilityIdentifier("hosts.openclaw.tools")
+        }
+        if let review = setupReview, review.canChange {
+            Color.clear.frame(height: 0)
+                .confirmationDialog("Set up Bighelp on this computer?", isPresented: $showsSetup, titleVisibility: .visible) {
+                    Button(review.installed ? "Enable Bighelp" : "Install & enable Bighelp") { Task { await setup(review) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.")
+                }
         }
         if status.facts?.canRestart == true, connection != nil {
             Button("Restart Gateway") { showsRestart = true }
@@ -292,7 +370,7 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                     Section("OpenClaw") {
                         Text("Chat connects directly to the Gateway. The optional Bighelp plugin adds features such as boards and device access.")
                         if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
-                            Link("Optional OpenClaw plugin setup", destination: guide)
+                            Link("Advanced plugin setup", destination: guide)
                         }
                         if isInUse {
                             OpenClawGatewayRows(registry: registry)

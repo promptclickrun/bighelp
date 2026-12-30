@@ -1,6 +1,29 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Couldn’t open this bot’s Main Chat. Try again.": {
+      "comment": "OpenClaw Main Chat unavailable; retry without falling back to another conversation.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Hauptchat dieses Bots konnte nicht geöffnet werden. Versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open this bot’s Main Chat. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法打开此机器人的主聊天。请重试。"
+          }
+        }
+      }
+    },
     "New chat for Bighelp tools": {
       "comment": "OpenClaw Main Chat uses the native shared conversation. Its optional Bighelp companion tools require a private chat.",
       "localizations": {

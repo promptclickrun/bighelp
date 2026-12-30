@@ -50,7 +50,7 @@ struct HomeChromeFixture: View {
                     HomeHeaderBar(context: header(
                         viewSwitch: HomeViewSwitch(current: view, select: { view = $0 }),
                         search: .field($search, prompt: "Search chats"),
-                        newItems: [.groupChat]))
+                        newItems: [.chat, .groupChat]))
                 }
                 sample("Today") {
                     HomeHeaderBar(context: header(title: "Today", trailing: AnyView(editChip)))

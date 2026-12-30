@@ -98,6 +98,7 @@ extension RootShellView {
                 sidebarOpen: isHomeDrawerPresented
             ) ? { isHomeDrawerPresented.toggle() } : nil,
             fleet: fleet,
+            onNewConversation: { openNewChat() },
             onNewGroupChat: newGroupChatAction,
             onGroupSettings: { roomID in
                 guard let owner else { return }

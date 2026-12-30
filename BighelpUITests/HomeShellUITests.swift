@@ -108,6 +108,44 @@ final class HomeShellUITests: BighelpUITestCase {
         }
     }
 
+    @MainActor
+    func testNewChatOpensFromBothPlusMenus() {
+        let app = launch(landing: "bots", appearance: "light", extra: ["-preview-group-create"])
+        XCTAssertTrue(element("simple-bots.home", in: app).waitForExistence(timeout: 20))
+        for (root, menu, item) in [("simple-bots.home", "simple-bots.new", "simple-bots.new.chat"),
+                                   ("chats.inbox", "home.new", "home.new.chat")] {
+            let plus = app.buttons[menu].firstMatch
+            XCTAssertTrue(plus.waitForExistence(timeout: 10))
+            plus.tap()
+            let newChat = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", item, "New Chat")).firstMatch
+            XCTAssertTrue(newChat.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["New Group Chat"].firstMatch.exists)
+            newChat.tap()
+            XCTAssertTrue(element("new-chat.to", in: app).waitForExistence(timeout: 15))
+            XCTAssertTrue(element("new-chat.people", in: app).waitForExistence(timeout: 10))
+            app.buttons["chat.back"].firstMatch.tap()
+            XCTAssertTrue(element(root, in: app).waitForExistence(timeout: 10))
+            if root == "simple-bots.home" {
+                app.buttons["home.switch.chats"].firstMatch.tap()
+                XCTAssertTrue(element("chats.inbox", in: app).waitForExistence(timeout: 10))
+            }
+        }
+    }
+
+    @MainActor
+    func testChatsPlusOffersNewChatWithoutGroupSupport() {
+        let app = launch(landing: "chats", appearance: "light")
+        XCTAssertTrue(element("chats.inbox", in: app).waitForExistence(timeout: 20))
+        let plus = app.buttons["home.new"].firstMatch
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        let newChat = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", "home.new.chat", "New Chat")).firstMatch
+        XCTAssertTrue(newChat.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["New Group Chat"].firstMatch.exists)
+        newChat.tap()
+        XCTAssertTrue(element("new-chat.to", in: app).waitForExistence(timeout: 15))
+    }
+
     @MainActor func testNewChatWithOneBotBecomesAnOrdinaryChat() { newChatWithOneBotBecomesAnOrdinaryChat("light") }
     @MainActor func testNewChatWithOneBotBecomesAnOrdinaryChatInDark() { newChatWithOneBotBecomesAnOrdinaryChat("dark") }
 

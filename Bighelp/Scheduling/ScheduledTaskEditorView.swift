@@ -50,10 +50,10 @@ struct ScheduledTaskEditorView: View {
         default:
             description = ""
         }
-        let isDescribed = current?.isNaturalLanguage == true
+        let isDescribed = current?.isNaturalLanguage == true || (store.usesOpenClaw && task != nil)
         let picker = ScheduledTaskEditorPickerState(schedule: current)
         _jobKind = State(initialValue: task?.openClawKind ?? "agentTurn")
-        _deliveryMode = State(initialValue: task?.openClawAdvanced == true ? "keep" : "none")
+        _deliveryMode = State(initialValue: store.usesOpenClaw && task != nil ? "keep" : "none")
         _name = State(initialValue: task?.name ?? "")
         _instructions = State(initialValue: task?.instructions ?? "")
         _selectedAgentID = State(initialValue: task?.agentID ?? agent.id)
@@ -394,7 +394,7 @@ struct ScheduledTaskEditorView: View {
         }
         let timing = summary ?? descriptionText
         let activation = task == nil || task?.isPaused == true ? "Resume separately to start scheduled runs." : "Future runs use these changes."
-        return [name, timing, jobEffect, destination, activation].joined(separator: "\n")
+        return [name, timing, jobEffect, destination, task?.openClawFailurePolicy == true ? "Keeps the saved failure-notification policy." : "", activation].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private var openClawSettings: some View {
@@ -424,9 +424,11 @@ struct ScheduledTaskEditorView: View {
         Section {
             Picker("Destination", selection: $deliveryMode) {
                 if task != nil { Text("Keep saved destination").tag("keep") }
-                Text("Local only").tag("none")
-                if jobKind != "systemEvent" { Text("Messaging channel").tag("announce") }
-                Text("HTTPS webhook").tag("webhook")
+                if task?.openClawDeliveryEditable != false {
+                    Text("Local only").tag("none")
+                    if jobKind != "systemEvent" { Text("Messaging channel").tag("announce") }
+                    Text("HTTPS webhook").tag("webhook")
+                }
             }
             .onChange(of: deliveryMode) { _, _ in recipient = "" }
             if deliveryMode == "keep" {
@@ -449,6 +451,8 @@ struct ScheduledTaskEditorView: View {
         } footer: {
             if needsReview && task == nil {
                 Text("This task starts paused. Review it before enabling scheduled runs.")
+            } else if task?.openClawDeliveryEditable == false {
+                Text("The saved native destination and its settings are preserved.")
             }
         }
         .listRowBackground(theme.surface)
@@ -649,7 +653,8 @@ struct ScheduledTaskEditorView: View {
                     instructions: trimmedInstructions,
                     schedule: schedule,
                     deliveryTarget: deliveryTarget,
-                    openClawModel: store.usesOpenClaw && jobKind == "agentTurn" ? selectedModel : nil,
+                    openClawModel: store.usesOpenClaw && jobKind == "agentTurn"
+                        && selectedModel != [task.provider, task.model].compactMap { $0 }.joined(separator: "/") ? selectedModel : nil,
                     openClawSchedule: openClawOptions,
                     agentID: task.agentID
                 )

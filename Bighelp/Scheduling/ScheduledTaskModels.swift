@@ -293,6 +293,13 @@ struct ScheduledTask: Identifiable, Equatable, Sendable {
     var provider: String? = nil
     var openClawTools: Bool? = nil
     var openClawManaged: Bool? = nil
+    var openClawControls: Bool? = nil
+    var openClawEditable: Bool? = nil
+    var openClawDeliveryEditable: Bool? = nil
+    var openClawRunnable: Bool? = nil
+    var openClawResumable: Bool? = nil
+    var openClawReauthorization = false
+    var openClawFailurePolicy = false
     var openClawTimeZone: String? = nil
 
     var openClawKind: String?
@@ -315,6 +322,7 @@ struct ScheduledTask: Identifiable, Equatable, Sendable {
                 : "Can use the bot’s configured tools, including any allowed commands and messaging.")
         }
         if deliveryTarget != "local" { effects.append("Sends results to \(openClawDestination ?? "the saved destination").") }
+        if openClawFailurePolicy { effects.append("Keeps the saved failure-notification policy.") }
         return effects.joined(separator: " ")
     }
 
@@ -582,7 +590,23 @@ struct ScheduledTaskPresentation: Sendable {
 
     func action(_ action: ScheduledTaskAction) -> ScheduledTaskActionAvailability {
         if task.openClawManaged == false {
-            return .init(isVisible: true, isEnabled: false, reason: "Manage this task in OpenClaw.")
+            return .init(isVisible: true, isEnabled: false, reason: "This pairing cannot verify permission to manage this task.")
+        }
+        if task.openClawManaged == true {
+            if task.openClawControls == false && action != .runNow {
+                return .init(isVisible: true, isEnabled: false, reason: "This pairing cannot change the saved configuration.")
+            }
+            let needsExecution = action == .runNow || (action == .pauseOrResume && task.isPaused)
+            let executionUnavailable = action == .runNow ? task.openClawRunnable == false : task.openClawResumable == false
+            if task.openClawReauthorization && (needsExecution || action == .edit) {
+                return .init(isVisible: true, isEnabled: false, reason: "This task needs renewed authorization before editing or running.")
+            }
+            if (action == .edit && task.openClawEditable == false) || (needsExecution && executionUnavailable) {
+                return .init(isVisible: true, isEnabled: false, reason: "Bighelp can pause or remove this task but cannot edit or run this native job type.")
+            }
+            if action == .duplicate && task.openClawEditable == false {
+                return .init(isVisible: true, isEnabled: false, reason: "Bighelp cannot duplicate this native job type.")
+            }
         }
         if task.openClawTools == true || task.openClawAdvanced, action == .duplicate {
             return .init(isVisible: true, isEnabled: false, reason: "Create a new task to choose its tool permissions.")
@@ -611,7 +635,7 @@ struct ScheduledTaskPresentation: Sendable {
 
     var nextRunCopy: String {
         if task.status == .completed { return "Completed; no future run is scheduled" }
-        if task.status == .failed { return "Scheduling failed; review this task on Hermes" }
+        if task.status == .failed { return task.openClawManaged == nil ? "Scheduling failed; review this task on Hermes" : "Scheduling failed; review the last run" }
         guard let nextRun = task.nextRun else { return "Next run will be confirmed by the bot" }
         let date = nextRun.formatted(date: .abbreviated, time: .shortened)
         return task.isPaused ? "Paused; next run \(date)" : "Next run \(date)"

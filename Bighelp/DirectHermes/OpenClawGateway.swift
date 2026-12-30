@@ -97,6 +97,10 @@ final class OpenClawGateway {
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
                 workspace.canRemoveAgents = scopes.contains("operator.admin") &&
                     methods.isSuperset(of: ["config.get", "config.patch", "cron.list", "sessions.list"])
+                workspace.canEditNativeSchedules = scopes.contains("operator.admin") &&
+                    methods.isSuperset(of: ["cron.get", "cron.add", "cron.update", "cron.remove"])
+                workspace.canRunNativeSchedules = scopes.contains("operator.admin") &&
+                    methods.isSuperset(of: ["cron.get", "cron.run"])
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
                       methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
                     throw DirectHermesError.unsupportedAuthentication

@@ -7,6 +7,7 @@ struct ScheduledTaskDetailView: View {
     @State private var isDeleteConfirmationPresented = false
     @State private var isRunConfirmationPresented = false
     @State private var confirmEnable = false
+    @State private var reviewedTask: ScheduledTask?
     @State private var isDuplicatePickerPresented = false
     @State private var isAdvancedExpanded = false
     @Environment(\.nerdModeEnabled) private var nerdModeEnabled
@@ -67,20 +68,26 @@ struct ScheduledTaskDetailView: View {
                     }
                     .bighelpSheetSize(.compact)
                 }
-                .confirmationDialog(presentation(for: task).deleteConfirmationTitle, isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
-                    Button("Delete", role: .destructive) { Task { await delete(task) } }
+                .confirmationDialog(presentation(for: reviewedTask ?? task).deleteConfirmationTitle, isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
+                    Button("Delete", role: .destructive) { let reviewed = reviewedTask ?? task; Task { await delete(reviewed) } }
                 } message: {
-                    Text(presentation(for: task).deleteConfirmationMessage)
+                    Text(presentation(for: reviewedTask ?? task).deleteConfirmationMessage)
                 }
                 .confirmationDialog("Enable scheduled runs?", isPresented: $confirmEnable, titleVisibility: .visible) {
-                    Button("Resume") { Task { try? await store.setPaused(false, id: task.id, agentID: task.agentID) } }
+                    Button("Resume") {
+                        let reviewed = reviewedTask ?? task
+                        Task { try? await store.setPaused(false, id: reviewed.id, agentID: reviewed.agentID, reviewedRevision: reviewed.openClawRevision) }
+                    }
                 } message: {
-                    Text(task.openClawPolicy)
+                    Text((reviewedTask ?? task).openClawPolicy)
                 }
                 .confirmationDialog(store.usesOpenClaw ? "Run this OpenClaw task now?" : "Run and resume this task?", isPresented: $isRunConfirmationPresented, titleVisibility: .visible) {
-                    Button(store.usesOpenClaw ? "Run now" : "Run and resume") { Task { try? await store.runNow(id: task.id, agentID: task.agentID) } }
+                    Button(store.usesOpenClaw ? "Run now" : "Run and resume") {
+                        let reviewed = reviewedTask ?? task
+                        Task { try? await store.runNow(id: reviewed.id, agentID: reviewed.agentID, reviewedRevision: reviewed.openClawRevision) }
+                    }
                 } message: {
-                    Text(store.usesOpenClaw ? task.openClawPolicy : "Hermes resumes a paused schedule when it runs now. Future scheduled runs will be enabled too.")
+                    Text(store.usesOpenClaw ? (reviewedTask ?? task).openClawPolicy : "Hermes resumes a paused schedule when it runs now. Future scheduled runs will be enabled too.")
                 }
             } else {
                 ContentUnavailableView("Task unavailable", systemImage: "exclamationmark.triangle",
@@ -162,8 +169,8 @@ struct ScheduledTaskDetailView: View {
                 .accessibilityIdentifier("scheduled-task.run-now")
             actionTile(task.isPaused ? "Resume" : "Pause",
                        systemImage: task.isPaused ? "play.circle" : "pause.fill") {
-                if task.openClawAdvanced && task.isPaused { confirmEnable = true }
-                else { Task { try? await store.setPaused(!task.isPaused, id: task.id, agentID: task.agentID) } }
+                if task.openClawAdvanced && task.isPaused { reviewedTask = task; confirmEnable = true }
+                else { Task { try? await store.setPaused(!task.isPaused, id: task.id, agentID: task.agentID, reviewedRevision: task.openClawRevision) } }
             }
             .disabled(!presentation.action(.pauseOrResume).isEnabled || isPending)
             .accessibilityHint(presentation.action(.pauseOrResume).reason ?? "")
@@ -384,13 +391,15 @@ struct ScheduledTaskDetailView: View {
     private func dangerZone(_ task: ScheduledTask) -> some View {
         Section {
             Button(role: .destructive) {
+                reviewedTask = task
                 isDeleteConfirmationPresented = true
             } label: {
                 Label("Delete task", systemImage: "trash")
                     .foregroundStyle(theme.danger)
                     .frame(maxWidth: .infinity, minHeight: BighelpTokens.hitTarget, alignment: .leading)
             }
-            .disabled(store.isPending(task.id, agentID: task.agentID))
+            .disabled(store.isPending(task.id, agentID: task.agentID) || !presentation(for: task).action(.delete).isEnabled)
+            .accessibilityHint(presentation(for: task).action(.delete).reason ?? "")
             .listRowBackground(theme.surface)
             .accessibilityIdentifier("scheduled-task.delete")
         }
@@ -400,6 +409,7 @@ struct ScheduledTaskDetailView: View {
 
     private func requestRun(_ task: ScheduledTask) {
         if task.isPaused || store.usesOpenClaw {
+            reviewedTask = task
             isRunConfirmationPresented = true
         } else {
             Task { try? await store.runNow(id: task.id, agentID: task.agentID) }
@@ -454,7 +464,7 @@ struct ScheduledTaskDetailView: View {
     }
 
     private func delete(_ task: ScheduledTask) async {
-        guard (try? await store.delete(id: task.id, agentID: task.agentID)) != nil else { return }
+        guard (try? await store.delete(id: task.id, agentID: task.agentID, reviewedRevision: task.openClawRevision)) != nil else { return }
         dismiss()
     }
 

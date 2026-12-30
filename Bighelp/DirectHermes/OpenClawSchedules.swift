@@ -44,6 +44,7 @@ extension OpenClawWorkspace {
             switch request.method {
             case .get: return try await scheduleList(row)
             case .post:
+                guard canEditNativeSchedules else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
                 guard let body = request.body else { throw WorkspaceClientError.invalidRequest }
                 var params = try await schedulePatch(body, previous: nil, profile: profile)
                 params["agentId"] = .string(row.id)
@@ -53,7 +54,7 @@ extension OpenClawWorkspace {
                       Self.saved(job, patch: params, previous: nil) else {
                     throw WorkspaceClientError.outcomeUnknown
                 }
-                return try Self.task(job, profile: row.profile, requested: body["schedule"]?.string)
+                return try taskProjection(job, profile: row.profile, requested: body["schedule"]?.string)
             default: return nil
             }
         }
@@ -66,27 +67,32 @@ extension OpenClawWorkspace {
             throw WorkspaceClientError.rejected(code: "not_found")
         }
         if request.method == .get {
-            if path.count == 4 { return try Self.task(job, profile: profile) }
+            if path.count == 4 { return try taskProjection(job, profile: profile) }
             guard path[4] == "runs", let limit = Int(query["limit"] ?? "20"), (1...100).contains(limit)
             else { throw WorkspaceClientError.invalidRequest }
             return try await runs(row, id: id, limit: limit, isolated: job["sessionTarget"] == .string("isolated"))
         }
 
-        guard job["agentId"]?.string == row.id, Self.manageable(job),
+        guard Self.manageable(job),
               let revision = job["configRevision"]?.string, !revision.isEmpty else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         let expected = query["expected_revision"] ?? request.body?["updates"]?.object?["openclaw_schedule"]?.object?["revision"]?.string
-        if let expected, expected != revision { throw WorkspaceClientError.conflict }
+        guard expected == revision else { throw WorkspaceClientError.conflict }
         var payload = key
         let action = path.count == 5 ? path[4] : ""
+        guard action == "trigger" ? canRunNativeSchedules : canEditNativeSchedules else {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
+        // Pausing and deleting are safe even for job types Bighelp does not
+        // edit or run. The Gateway still enforces ownership and scope.
         if request.method != .delete && action != "pause" {
-            if Self.advanced(job), expected == nil { throw WorkspaceClientError.conflict }
-            guard job["reauthorizationRequired"] != .boolean(true),
-                  job["delivery"]?.object?["failureDestination"] == nil,
-                  job["failureAlert"] == nil || job["failureAlert"] == .boolean(false) else {
+            guard Self.supportsExecution(job) else {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
+        }
+        if request.method == .put, !Self.editable(job) {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         switch (request.method, action) {
         case (.post, "trigger"):
@@ -97,10 +103,11 @@ extension OpenClawWorkspace {
             }
             // Admission is different from completion. Show the actual current state.
             guard let current = try await call("cron.get", key).object,
-                  current["id"] == .string(id), Self.belongs(current, to: row) else {
+                  current["id"] == .string(id), Self.belongs(current, to: row),
+                  Self.sameOwner(current, job), current["configRevision"] == .string(revision) else {
                 throw WorkspaceClientError.outcomeUnknown
             }
-            return try Self.task(current, profile: profile)
+            return try taskProjection(current, profile: profile)
         case (.delete, ""):
             payload["expectedConfigRevision"] = .string(revision)
             let result = try await call("cron.remove", payload)
@@ -116,10 +123,14 @@ extension OpenClawWorkspace {
         payload["expectedConfigRevision"] = .string(revision)
         let updated = try await call("cron.update", payload).object
         guard let updated, updated["id"] == .string(id), Self.belongs(updated, to: row),
-              let patch = payload["patch"]?.object, Self.saved(updated, patch: patch, previous: job) else {
+              let patch = payload["patch"]?.object, Self.saved(updated, patch: patch, previous: job),
+              let current = try await call("cron.get", key).object,
+              current["id"] == .string(id), Self.belongs(current, to: row),
+              current["configRevision"] == updated["configRevision"],
+              Self.saved(current, patch: patch, previous: job) else {
             throw WorkspaceClientError.outcomeUnknown
         }
-        return try Self.task(updated, profile: profile, requested: request.body?["updates"]?.object?["schedule"]?.string)
+        return try taskProjection(current, profile: profile, requested: request.body?["updates"]?.object?["schedule"]?.string)
     }
 
     private static func belongs(_ job: Object, to row: Agent) -> Bool {
@@ -144,7 +155,7 @@ extension OpenClawWorkspace {
             guard offset + jobs.count <= 500 else { throw WorkspaceClientError.capacityExceeded }
             for job in jobs where Self.belongs(job, to: row) {
                 guard let id = job["id"]?.string, seen.insert(id).inserted else { throw WorkspaceClientError.conflict }
-                result.append(try Self.task(job, profile: row.profile))
+                result.append(try taskProjection(job, profile: row.profile))
             }
             if page?["hasMore"] == .boolean(false) { break }
             guard !jobs.isEmpty, page?["nextOffset"]?.integer == offset + jobs.count else {
@@ -155,7 +166,13 @@ extension OpenClawWorkspace {
         return .object(["jobs": .array(result)])
     }
 
-    private static func task(_ job: Object, profile: String, requested: String? = nil) throws -> JSON {
+    private func taskProjection(_ job: Object, profile: String, requested: String? = nil) throws -> JSON {
+        try Self.task(job, profile: profile, requested: requested,
+                      canEdit: canEditNativeSchedules, canRun: canRunNativeSchedules)
+    }
+
+    private static func task(_ job: Object, profile: String, requested: String? = nil,
+                             canEdit: Bool, canRun: Bool) throws -> JSON {
         guard let id = job["id"]?.string, let name = job["name"]?.string, let enabled = job["enabled"]?.boolean,
               let schedule = job["schedule"]?.object, let payload = job["payload"]?.object,
               let kind = schedule["kind"]?.string else { throw WorkspaceClientError.invalidResponse }
@@ -187,6 +204,7 @@ extension OpenClawWorkspace {
         else if last == .string("error") { status = "error" }
         else { status = enabled ? "scheduled" : "paused" }
         let local = job["delivery"]?.object?["mode"] == .string("none")
+            || (job["delivery"] == nil && payload["kind"] == .string("systemEvent"))
         var task: Object = ["id": .string(id), "name": .string(name), "profile": .string(profile),
             "schedule": expression, "enabled": .boolean(enabled), "state": .string(status),
             "deliver": .string(local ? "local" : "OpenClaw"),
@@ -195,10 +213,18 @@ extension OpenClawWorkspace {
         task["openclaw_kind"] = payload["kind"]
         task["openclaw_revision"] = job["configRevision"]
         task["openclaw_shared"] = .boolean(job["sessionTarget"] != .string("isolated"))
-        task["openclaw_destination"] = deliverySummary(job["delivery"]?.object).map(JSON.string)
+        task["openclaw_destination"] = .string(existingDeliverySummary(job))
         let tools = payload["toolsAllow"]?.array
         task["openclaw_tools"] = .boolean(tools?.isEmpty != true)
-        task["openclaw_managed"] = .boolean(manageable(job))
+        task["openclaw_managed"] = .boolean(manageable(job) && (canEdit || canRun))
+        task["openclaw_controls"] = .boolean(canEdit)
+        task["openclaw_editable"] = .boolean(canEdit && editable(job))
+        task["openclaw_delivery_editable"] = .boolean(deliveryEditable(job))
+        task["openclaw_runnable"] = .boolean(canRun && supportsExecution(job))
+        task["openclaw_resumable"] = .boolean(canEdit && supportsExecution(job))
+        task["openclaw_reauthorization"] = .boolean(job["reauthorizationRequired"] == .boolean(true))
+        task["openclaw_failure_policy"] = .boolean(job["failureAlert"] != nil && job["failureAlert"] != .boolean(false)
+            || job["delivery"]?.object?["failureDestination"] != nil)
         if kind == "cron", let zone = schedule["tz"]?.string, TimeZone(identifier: zone) != nil {
             task["openclaw_timezone"] = .string(zone)
         }
@@ -267,46 +293,100 @@ extension OpenClawWorkspace {
         }
     }
 
+    private static func existingDeliverySummary(_ job: Object) -> String {
+        let delivery = job["delivery"]?.object
+        if let summary = deliverySummary(delivery) { return summary }
+        if delivery == nil, job["payload"]?.object?["kind"] == .string("systemEvent") {
+            return "Saved conversation"
+        }
+        if delivery?["mode"] == .string("announce"), delivery?["channel"] == .string("last") {
+            return "Last conversation destination"
+        }
+        // Never expose a raw token, account identifier, or URL query. Native
+        // announce jobs may resolve the destination from their saved context.
+        return "Saved Gateway destination"
+    }
+
     private static func manageable(_ job: Object) -> Bool {
-        guard job["canManage"] != .boolean(false), let agent = job["agentId"]?.string,
+        job["canManage"] != .boolean(false) && job["configRevision"]?.string?.isEmpty == false
+    }
+
+    private static func supportsExecution(_ job: Object) -> Bool {
+        guard manageable(job), job["reauthorizationRequired"] != .boolean(true),
               let session = job["sessionTarget"]?.string,
-              ["at", "every", "cron"].contains(job["schedule"]?.object?["kind"]?.string ?? ""),
-              deliverySummary(job["delivery"]?.object) != nil else { return false }
+              ["at", "every", "cron"].contains(job["schedule"]?.object?["kind"]?.string ?? "") else { return false }
         switch job["payload"]?.object?["kind"]?.string {
-        case "agentTurn": return session == "isolated" || session == "current" || session.hasPrefix("session:agent:" + agent + ":")
+        case "agentTurn": return ["isolated", "current", "main"].contains(session) || session.hasPrefix("session:")
         case "systemEvent": return session == "main"
         case "command", "script": return session == "isolated"
         default: return false
         }
     }
 
-    private static func advanced(_ job: Object) -> Bool {
-        job["payload"]?.object?["kind"] != .string("agentTurn") || job["sessionTarget"] != .string("isolated")
-            || job["delivery"]?.object?["mode"] != .string("none")
+    private static func editable(_ job: Object) -> Bool {
+        supportsExecution(job)
+    }
+
+    private static func deliveryEditable(_ job: Object) -> Bool {
+        let fields = job["delivery"]?.object ?? [:]
+        guard Set(fields.keys).isSubset(of: ["mode", "channel", "to"]) else { return false }
+        if fields.isEmpty { return true }
+        switch fields["mode"]?.string {
+        case "none", "announce": return true
+        case "webhook": return deliverySummary(fields) != nil
+        default: return false
+        }
+    }
+
+    private static func sameOwner(_ job: Object, _ previous: Object) -> Bool {
+        ["agentId", "effectiveAgentId", "ownerProfileId", "sessionKey", "sessionTarget"].allSatisfy {
+            job[$0] == previous[$0]
+        }
     }
 
     private static func saved(_ job: Object, patch: Object, previous: Object?) -> Bool {
         let before = previous?["payload"]?.object
         let written = patch["payload"]?.object
         let after = job["payload"]?.object
+        if let previous, !sameOwner(job, previous) { return false }
         guard job["sessionTarget"] == (patch["sessionTarget"] ?? previous?["sessionTarget"]),
               job["agentId"] == (patch["agentId"] ?? previous?["agentId"]),
               patch["enabled"] == nil || job["enabled"] == patch["enabled"],
+              patch["name"] == nil || job["name"] == patch["name"],
               after?["toolsAllow"] == (before?["toolsAllow"] ?? written?["toolsAllow"]) else { return false }
-        for key in ["kind", "message", "text", "script", "argv"] {
-            if after?[key] != (written?[key] ?? before?[key]) { return false }
+        // Partial native payload patches must retain every old field not
+        // explicitly changed, including model policy, budgets and command args.
+        for key in Set((before ?? [:]).keys).union((written ?? [:]).keys) {
+            let expected = written?[key] ?? before?[key]
+            if after?[key] != expected && !(expected == .null && after?[key] == nil) { return false }
         }
+        if let schedule = patch["schedule"]?.object {
+            guard let actual = job["schedule"]?.object else { return false }
+            for (key, value) in schedule {
+                if key == "at", let first = value.string, let second = actual[key]?.string,
+                   scheduleDate(first) == scheduleDate(second) { continue }
+                guard actual[key] == value else { return false }
+            }
+        } else if previous != nil, job["schedule"] != previous?["schedule"] { return false }
         let delivery = job["delivery"]?.object
         if let change = patch["delivery"]?.object {
             guard delivery?["mode"] == change["mode"] else { return false }
             if change["mode"] != .string("none"), delivery?["to"] != change["to"] { return false }
             if change["mode"] == .string("announce"), delivery?["channel"] != change["channel"] { return false }
         } else if job["delivery"] != previous?["delivery"] { return false }
+        if let previous {
+            for key in ["failureAlert", "deleteAfterRun", "wakeMode", "description", "activeHours"] where patch[key] == nil {
+                guard job[key] == previous[key] else { return false }
+            }
+        }
         return true
     }
 
     private func scheduleDelivery(_ config: Object, previous: Object?) async throws -> JSON? {
         let mode = config["mode"]?.string ?? (previous == nil ? "none" : "keep")
+        if let previous, mode != "keep", !Self.deliveryEditable(previous) {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
         var delivery: Object = ["mode": .string(mode)]
         switch mode {
         case "keep" where previous != nil: return nil
@@ -334,7 +414,7 @@ extension OpenClawWorkspace {
               fields["deliver"] == .string("local") else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
         let name = try Self.required(fields["name"]), raw = try Self.required(fields["schedule"])
         let config = fields["openclaw_schedule"]?.object ?? [:]
-        let kind = config["kind"]?.string ?? "agentTurn"
+        let kind = config["kind"]?.string ?? previous?["payload"]?.object?["kind"]?.string ?? "agentTurn"
         guard fields["openclaw_schedule"] == nil || fields["openclaw_schedule"]?.object != nil,
               Set(config.keys).isSubset(of: ["kind", "mode", "to", "channel", "revision", "acknowledged"]),
               previous == nil || previous?["payload"]?.object?["kind"] == .string(kind),
@@ -347,8 +427,16 @@ extension OpenClawWorkspace {
         let text = fields["prompt"]?.string ?? ""
         var turn: Object = ["kind": .string(kind)]
         switch kind {
-        case "agentTurn": turn["message"] = .string(try Self.required(fields["prompt"]))
-        case "systemEvent": turn["text"] = .string(try Self.required(fields["prompt"]))
+        case "agentTurn":
+            let message = try Self.required(fields["prompt"])
+            if previous?["payload"]?.object?["message"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) != message {
+                turn["message"] = .string(message)
+            }
+        case "systemEvent":
+            let message = try Self.required(fields["prompt"])
+            if previous?["payload"]?.object?["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) != message {
+                turn["text"] = .string(message)
+            }
         case "script":
             guard text.utf8.count <= 65536, !text.isEmpty || previous != nil else { throw WorkspaceClientError.invalidRequest }
             if !text.isEmpty { turn["script"] = .string(text) }
@@ -378,14 +466,30 @@ extension OpenClawWorkspace {
             }
         }
         var schedule: Object
-        if let ms = Self.interval(raw) {
+        let oldSchedule = previous?["schedule"]?.object
+        let unchanged: Bool
+        switch oldSchedule?["kind"]?.string {
+        case "every":
+            let ms = oldSchedule?["everyMs"]?.integer
+            let minutes = ms.map { $0 % 60_000 == 0 ? String($0 / 60_000) : String(Double($0) / 60_000) }
+            unchanged = (ms != nil && ms == Self.interval(raw)) || minutes.map { "every " + $0 + "m" } == raw
+        case "at":
+            unchanged = Self.scheduleDate(raw) != nil && Self.scheduleDate(raw) == oldSchedule?["at"]?.string.flatMap(Self.scheduleDate)
+        case "cron":
+            unchanged = oldSchedule?["expr"] == .string(raw)
+                && (fields["timezone"] == nil || fields["timezone"] == oldSchedule?["tz"])
+        default: unchanged = false
+        }
+        if unchanged, let oldSchedule {
+            schedule = oldSchedule
+        } else if let ms = Self.interval(raw) {
             schedule = ["kind": .string("every"), "everyMs": .integer(ms)]
             if previous?["schedule"]?.object?["everyMs"] == .integer(ms) {
                 schedule["anchorMs"] = previous?["schedule"]?.object?["anchorMs"]
             }
         } else if Self.scheduleDate(raw) != nil {
             schedule = ["kind": .string("at"), "at": .string(raw)]
-        } else if raw.split(separator: " ").count == 5, raw.utf8.count <= 2048 {
+        } else if [5, 6].contains(raw.split(separator: " ").count), raw.utf8.count <= 2048 {
             schedule = ["kind": .string("cron"), "expr": .string(raw)]
             if let requested = fields["timezone"] {
                 guard let zone = requested.string, TimeZone(identifier: zone) != nil else {
@@ -398,13 +502,22 @@ extension OpenClawWorkspace {
             }
             schedule["staggerMs"] = previous?["schedule"]?.object?["staggerMs"] ?? .integer(0)
         } else { throw WorkspaceClientError.invalidRequest }
-        var patch: Object = ["name": .string(name), "schedule": .object(schedule)]
+        var patch: Object = ["name": .string(name)]
+        if !unchanged {
+            if let oldSchedule {
+                let supported: Set<String> = ["kind", "at", "everyMs", "anchorMs", "expr", "tz", "staggerMs"]
+                guard Set(oldSchedule.keys).isSubset(of: supported) else {
+                    throw WorkspaceClientError.unavailable(.unsupportedOperation)
+                }
+            }
+            patch["schedule"] = .object(schedule)
+        }
         if turn.count > 1 { patch["payload"] = .object(turn) }
         patch["delivery"] = delivery
         if previous == nil { patch["sessionTarget"] = .string(kind == "systemEvent" ? "main" : "isolated") }
         if let paused = fields["paused"]?.boolean { patch["enabled"] = .boolean(!paused) }
         if previous == nil && advanced { patch["enabled"] = .boolean(false) }
-        if previous == nil || previous?["schedule"]?.object?["kind"] != schedule["kind"] {
+        if previous == nil {
             patch["deleteAfterRun"] = .boolean(false)
         }
         return patch

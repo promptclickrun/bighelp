@@ -463,8 +463,12 @@ final class ScheduledTasksStore {
         })
     }
 
-    func setPaused(_ paused: Bool, id: String, agentID: String? = nil) async throws {
+    func setPaused(_ paused: Bool, id: String, agentID: String? = nil, reviewedRevision: String? = nil) async throws {
         let task = try requireTask(id: id, agentID: agentID)
+        if let reviewedRevision, task.openClawRevision != reviewedRevision {
+            errorMessage = "This task changed. Refresh and review it before trying again."
+            throw WorkspaceClientError.conflict
+        }
         try await mutate(task, operation: {
             if task.openClawRevision != nil, let direct = self.directClient {
                 return try await direct.controlOpenClaw(task, run: false, pause: paused)
@@ -475,8 +479,12 @@ final class ScheduledTasksStore {
         })
     }
 
-    func runNow(id: String, agentID: String? = nil) async throws {
+    func runNow(id: String, agentID: String? = nil, reviewedRevision: String? = nil) async throws {
         let task = try requireTask(id: id, agentID: agentID)
+        if let reviewedRevision, task.openClawRevision != reviewedRevision {
+            errorMessage = "This task changed. Refresh and review it before trying again."
+            throw WorkspaceClientError.conflict
+        }
         try await mutate(task, operation: {
             if task.openClawRevision != nil, let direct = self.directClient {
                 return try await direct.controlOpenClaw(task, run: true)
@@ -488,10 +496,18 @@ final class ScheduledTasksStore {
         })
     }
 
-    func delete(id: String, agentID: String? = nil) async throws {
+    func delete(id: String, agentID: String? = nil, reviewedRevision: String? = nil) async throws {
         let task = try requireTask(id: id, agentID: agentID)
+        if let reviewedRevision, task.openClawRevision != reviewedRevision {
+            errorMessage = "This task changed. Refresh and review it before trying again."
+            throw WorkspaceClientError.conflict
+        }
         try await mutate(task, operation: {
-            try await self.client.delete(id: id, agentID: task.agentID)
+            if self.usesOpenClaw, let direct = self.directClient {
+                try await direct.deleteOpenClaw(task)
+            } else {
+                try await self.client.delete(id: id, agentID: task.agentID)
+            }
         }, commit: { _ in
             self.tasks.removeAll { $0.identity == task.identity }
             self.detailLoadStates[task.identity] = nil

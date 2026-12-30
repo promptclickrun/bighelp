@@ -640,18 +640,21 @@ extension OpenClawDiscovery {
                 && downloadability == prior.downloadability && canInstall && prior.canInstall
         }
 
-        init(item: Item, payload: Object) throws {
-            self.item = item
-            let detail = item.kind == .plugin ? payload["detail"]?.object ?? [:] : payload
-            if item.kind == .plugin {
-                guard payload["plugin"]?.object?["id"] == .string(item.ref),
-                      let current = payload["plugin"]?.object,
-                      try Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil).sameListing(as: item),
-                      (detail["packageName"]?.string).map({ $0 == item.package }) != false
+        init(item selection: Item, payload: Object) throws {
+            var item = selection
+            let detail = selection.kind == .plugin ? payload["detail"]?.object ?? [:] : payload
+            if selection.kind == .plugin {
+                guard payload["plugin"]?.object?["id"] == .string(selection.ref),
+                      let current = payload["plugin"]?.object else { throw WorkspaceClientError.invalidResponse }
+                let fresh = try Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil)
+                guard fresh.sameListing(as: selection),
+                      (detail["packageName"]?.string).map({ $0 == fresh.package }) != false
                 else { throw WorkspaceClientError.conflict }
+                item = fresh
             } else {
                 guard payload["installRef"] == .string(item.ref) else { throw WorkspaceClientError.invalidResponse }
             }
+            self.item = item
             version = string(detail["selectedRelease"]?.object?["version"], max: 128)
             source = string(detail["origin"]) ?? string(detail["source"]) ?? item.registry
             let security = detail["security"]?.object, moderation = detail["moderation"]?.object
@@ -723,13 +726,8 @@ extension OpenClawAdministration {
         var params: Object = [item.kind == .plugin ? "id" : "slug": .string(item.ref)]
         if let version = item.version { params["version"] = .string(version) }
         let reply = try await request(item.kind == .plugin ? "plugins.catalog.get" : "skills.detail", params)
-        // Browse summaries can differ from detail (e.g. a newer download
-        // count); preserve security identity and current local state only.
-        if item.kind == .plugin, let current = reply["plugin"]?.object {
-            let fresh = try OpenClawDiscovery.Item(current, query: .init(kind: .plugin, feed: .all, term: "", category: nil), agent: nil)
-            guard fresh.sameListing(as: item) else { throw WorkspaceClientError.conflict }
-            item = fresh
-        }
+        // Detail validates the listing's identity and uses its current local
+        // state, even if the browse row predates an install or activation.
         return try .init(item: item, payload: reply)
     }
 

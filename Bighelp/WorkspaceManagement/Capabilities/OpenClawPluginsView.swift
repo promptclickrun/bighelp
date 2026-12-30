@@ -770,11 +770,11 @@ private struct OpenClawDiscoveryDetailView: View {
     var body: some View {
         List {
             Section {
-                HermesToolHeader(art: selection.discoveryArt, name: selection.name, summary: selection.summary)
-                LabeledContent("Source", value: selection.registry)
-                if let author = selection.author { LabeledContent("Publisher", value: author) }
-                if selection.official { Label("Official", systemImage: "checkmark.seal") }
-                if let version = detail?.version ?? selection.version { LabeledContent("Version", value: version) }
+                HermesToolHeader(art: current.discoveryArt, name: current.name, summary: current.summary)
+                LabeledContent("Source", value: current.registry)
+                if let author = current.author { LabeledContent("Publisher", value: author) }
+                if current.official { Label("Official", systemImage: "checkmark.seal") }
+                if let version = detail?.version ?? current.version { LabeledContent("Version", value: version) }
                 LabeledContent("Status", value: model.service.active ? current.status : String(localized: "Reconnecting"))
             }
             if busy { ProgressView("Checking OpenClaw") }

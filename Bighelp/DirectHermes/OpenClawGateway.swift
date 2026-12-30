@@ -1,4 +1,12 @@
 import Foundation
+import Observation
+
+/// Native plugin lifecycle notifications are scoped to this authenticated socket.
+@MainActor @Observable
+final class OpenClawPluginCatalogSignal {
+    private(set) var revision = UUID()
+    func changed() { revision = UUID() }
+}
 
 /// One adapter per physical connection. Never forward an unrecognized Hermes
 /// method to the Gateway (several names overlap and have different meanings).
@@ -8,6 +16,7 @@ final class OpenClawGateway {
     typealias Object = [String: JSON]
     typealias Wire = DirectHermesWire.Message
     let connectID = UUID().uuidString
+    let pluginCatalogSignal = OpenClawPluginCatalogSignal()
     /// All app model caches on this authenticated Gateway observe the same
     /// revision, including other bots and already-open chats.
     private(set) var modelCatalogRevision = UUID()
@@ -146,6 +155,11 @@ final class OpenClawGateway {
             eventSequence = seq
         }
         let payload = row["payload"]?.object ?? [:]
+        if name == "plugins.changed" {
+            pluginCatalogSignal.changed()
+            invalidateModelCatalog()
+            return []
+        }
         if name == "chat.metadata.changed", payload["modelCatalogChanged"] != .boolean(false) {
             invalidateModelCatalog()
         }

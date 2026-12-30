@@ -120,6 +120,11 @@ extension RootShellView {
                 http: direct, owner: owner, currentOwner: current,
                 marketplace: DirectHermesPluginMarketplaceClient { [weak connections] in connections?.workspace }),
             toolsets: DirectHermesToolsetClient(http: direct, owner: owner, profileID: agentID,
-                                                currentOwner: current, actionStatusClient: status))
+                                                currentOwner: current, actionStatusClient: status),
+            reconnectCatalog: {
+                guard let selected = currentWorkspaceOwner, selected.signIn == owner.signIn,
+                      let client = connections.hosts.selectedWorkspace?.nativeClient else { return nil }
+                return client.gatewayAdministration(profile: agentID) { currentWorkspaceOwner == selected }
+            })
     }
 }

@@ -1,6 +1,305 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "ClawHub didn’t return the listing’s details. Retry when the registry is available.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "ClawHub hat keine Details zum Eintrag zurückgegeben. Versuche es erneut, wenn die Registry verfügbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ClawHub didn’t return the listing’s details. Retry when the registry is available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "ClawHub 未返回条目详情。请在注册表可用时重试。"
+          }
+        }
+      }
+    },
+    "Installed and enabled, but the Gateway reports a runtime error.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert und aktiviert, aber das Gateway meldet einen Laufzeitfehler."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled, but the Gateway reports a runtime error."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装并启用，但 Gateway 报告运行时错误。"
+          }
+        }
+      }
+    },
+    "Installed and enabled. Reconnect to verify the running Gateway.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert und aktiviert. Verbinde dich erneut, um das laufende Gateway zu überprüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled. Reconnect to verify the running Gateway."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装并启用。请重新连接以验证正在运行的 Gateway。"
+          }
+        }
+      }
+    },
+    "Installed, but not enabled. Review the plugin’s status and permissions.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert, aber nicht aktiviert. Prüfe den Status und die Berechtigungen des Plugins."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed, but not enabled. Review the plugin’s status and permissions."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装，但未启用。请检查插件状态和权限。"
+          }
+        }
+      }
+    },
+    "Reconnect to this computer to verify the listing.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verbinde dich erneut mit diesem Computer, um den Eintrag zu verifizieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect to this computer to verify the listing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请重新连接此电脑以验证条目。"
+          }
+        }
+      }
+    },
+    "Reconnecting": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verbindung wird wiederhergestellt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在重新连接"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Erneut versuchen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "The Gateway couldn’t retrieve this listing. Check its connection to ClawHub.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway konnte den Eintrag nicht abrufen. Prüfe die Verbindung zu ClawHub."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway couldn’t retrieve this listing. Check its connection to ClawHub."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gateway 无法获取此条目。请检查其与 ClawHub 的连接。"
+          }
+        }
+      }
+    },
+    "The Gateway returned incomplete listing details. Installation is unavailable until verified.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway hat unvollständige Eintragsdetails zurückgegeben. Die Installation ist erst nach der Verifizierung möglich."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway returned incomplete listing details. Installation is unavailable until verified."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gateway 返回的条目详情不完整。验证完成前无法安装。"
+          }
+        }
+      }
+    },
+    "The listing or computer changed before installation. Review it again.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Eintrag oder Computer hat sich vor der Installation geändert. Prüfe ihn erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The listing or computer changed before installation. Review it again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装前条目或电脑已发生变化。请重新检查。"
+          }
+        }
+      }
+    },
+    "The listing’s identity changed. Refresh the catalog before installing.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Identität des Eintrags hat sich geändert. Aktualisiere den Katalog vor der Installation."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The listing’s identity changed. Refresh the catalog before installing."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "条目的标识已更改。请在安装前刷新目录。"
+          }
+        }
+      }
+    },
+    "This computer’s plugin policy blocks the installation or activation.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Plugin-Richtlinie dieses Computers blockiert die Installation oder Aktivierung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer’s plugin policy blocks the installation or activation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此电脑的插件策略阻止了安装或启用。"
+          }
+        }
+      }
+    },
+    "This plugin runs code on your Gateway. The reviewed release will be enabled for this computer; other plugins and tool permissions stay in place.": {
+      "comment": "OpenClaw catalog installation and refresh; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Plugin führt Code auf deinem Gateway aus. Die geprüfte Version wird für diesen Computer aktiviert; andere Plugins und Tool-Berechtigungen bleiben erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This plugin runs code on your Gateway. The reviewed release will be enabled for this computer; other plugins and tool permissions stay in place."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此插件会在 Gateway 上运行代码。已审核的版本将在此电脑上启用；其他插件和工具权限保持不变。"
+          }
+        }
+      }
+    },
     "Couldn’t open this bot’s Main Chat. Try again.": {
       "comment": "OpenClaw Main Chat unavailable; retry without falling back to another conversation.",
       "localizations": {

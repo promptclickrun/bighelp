@@ -204,6 +204,80 @@ extension MarketplaceUITests {
         guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_CATALOG_PROBE"] else {
             throw XCTSkip("Set BIGHELP_OPENCLAW_CATALOG_PROBE to a disposable local OpenClaw probe")
         }
+        let app = try openScratchOpenClawCatalog(path: path)
+        let category = app.buttons["openclaw.discovery.categories"]
+        XCTAssertTrue(category.waitForExistence(timeout: 45))
+        category.tap()
+        let channels = app.buttons["Channels"].firstMatch
+        XCTAssertTrue(channels.waitForExistence(timeout: 5)); channels.tap()
+        let results = app.staticTexts["Results"]
+        XCTAssertTrue(results.waitForExistence(timeout: 30))
+        XCTAssertTrue(category.label.contains("Channels"), "Native category selection is retained")
+        app.buttons["openclaw.discovery.sort"].tap()
+        app.buttons["Name"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["openclaw.discovery.sort"].label.contains("Name"), "Name sort is selected")
+        app.buttons["openclaw.discovery.filter"].tap()
+        let official = app.buttons["Official only"].firstMatch
+        XCTAssertTrue(official.waitForExistence(timeout: 5)); official.tap()
+        // UIKit-backed search is exposed as SearchField in the current iOS runtime.
+        let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("WhatsApp")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "openclaw.discovery.item.", "WhatsApp")).firstMatch.waitForExistence(timeout: 30), "Search narrows selected native category")
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "native OpenClaw catalog category and filter"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let tabs = app.segmentedControls["openclaw.discovery.tabs"]
+        XCTAssertTrue(tabs.buttons["Installed"].exists)
+        tabs.buttons["Installed"].tap()
+        XCTAssertTrue(tabs.buttons["My bot’s tools"].exists)
+        tabs.buttons["My bot’s tools"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+    }
+
+    /// Opt-in real Gateway install of the official Obsidian skill bundle.
+    /// The disposable fixture must have no existing installation or user vault.
+    @MainActor
+    func testOpenClawPluginInstallRefreshesTheOpenDetailAndCatalogWithoutManualRefresh() throws {
+        guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_INSTALL_PROBE"] else {
+            throw XCTSkip("Set BIGHELP_OPENCLAW_INSTALL_PROBE to a disposable local OpenClaw Gateway")
+        }
+        let app = try openScratchOpenClawCatalog(path: path)
+        let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 20)); search.tap(); search.typeText("Obsidian")
+        let card = app.buttons["openclaw.discovery.item.ch_QG9ic2lkaWFuL29ic2lkaWFu"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 45)); card.tap()
+        let install = app.buttons["openclaw.discovery.install"]
+        XCTAssertTrue(install.waitForExistence(timeout: 45), "The real official listing verifies")
+        install.tap()
+        let confirm = app.buttons["Install & enable"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.tap()
+        let manage = app.buttons["Manage installed plugin"].firstMatch
+        for _ in 0..<8 where !(manage.exists && manage.isHittable) { app.swipeUp() }
+        XCTAssertTrue(manage.waitForExistence(timeout: 180), "The open detail reconciles the installed manifest")
+        XCTAssertFalse(install.exists, "Do not present another install after acceptance")
+        XCTAssertTrue(app.staticTexts["Installed and enabled on this computer."].waitForExistence(timeout: 60))
+        evidence("openclaw-obsidian-enabled-detail", app)
+        goBack(in: app)
+        XCTAssertTrue(card.waitForExistence(timeout: 30))
+        XCTAssertTrue(card.label.localizedCaseInsensitiveContains("Enabled"), "Discovery card shows the confirmed state without a refresh")
+        let tabs = app.segmentedControls["openclaw.discovery.tabs"]
+        tabs.buttons["Installed"].tap()
+        let installed = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Obsidian", "Enabled")).firstMatch
+        XCTAssertTrue(installed.waitForExistence(timeout: 30), "Installed includes the actual manifest")
+        evidence("openclaw-obsidian-installed", app)
+        app.segmentedControls["openclaw.discovery.kind"].buttons["Skills"].tap()
+        let skill = app.staticTexts["obsidian-markdown"]
+        for _ in 0..<6 where !skill.exists { app.swipeUp() }
+        XCTAssertTrue(skill.waitForExistence(timeout: 30), "The same bot's installed skill inventory is refreshed")
+        tabs.buttons["My bot’s tools"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+    }
+
+    @MainActor
+    private func openScratchOpenClawCatalog(path: String) throws -> XCUIApplication {
         let probe = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         let address = try XCTUnwrap(probe["address"])
         let token = try XCTUnwrap(probe["token"])
@@ -235,34 +309,7 @@ extension MarketplaceUITests {
         settingsRow("settings.apps", in: app).tap()
         let plugins = app.buttons["marketplace.plugins"]
         XCTAssertTrue(plugins.waitForExistence(timeout: 15)); plugins.tap()
-        let category = app.buttons["openclaw.discovery.categories"]
-        XCTAssertTrue(category.waitForExistence(timeout: 45))
-        category.tap()
-        let channels = app.buttons["Channels"].firstMatch
-        XCTAssertTrue(channels.waitForExistence(timeout: 5)); channels.tap()
-        let results = app.staticTexts["Results"]
-        XCTAssertTrue(results.waitForExistence(timeout: 30))
-        XCTAssertTrue(category.label.contains("Channels"), "Native category selection is retained")
-        app.buttons["openclaw.discovery.sort"].tap()
-        app.buttons["Name"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["openclaw.discovery.sort"].label.contains("Name"), "Name sort is selected")
-        app.buttons["openclaw.discovery.filter"].tap()
-        let official = app.buttons["Official only"].firstMatch
-        XCTAssertTrue(official.waitForExistence(timeout: 5)); official.tap()
-        // UIKit-backed search is exposed as SearchField in the current iOS runtime.
-        let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("WhatsApp")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "openclaw.discovery.item.", "WhatsApp")).firstMatch.waitForExistence(timeout: 30), "Search narrows selected native category")
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "native OpenClaw catalog category and filter"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        let tabs = app.segmentedControls["openclaw.discovery.tabs"]
-        XCTAssertTrue(tabs.buttons["Installed"].exists)
-        tabs.buttons["Installed"].tap()
-        XCTAssertTrue(tabs.buttons["My bot’s tools"].exists)
-        tabs.buttons["My bot’s tools"].tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
-        app.terminate()
+        return app
     }
+
 }

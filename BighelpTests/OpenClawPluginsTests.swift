@@ -550,3 +550,176 @@ extension OpenClawPluginsTests {
             "agentId": .string("studio"), "force": .boolean(false), "timeoutMs": .integer(180_000)]])
     }
 }
+
+extension OpenClawPluginsTests {
+    /// The stock ClawHub Obsidian listing has a package-qualified suggestion
+    /// ID; after install the native manifest ID is "obsidian".
+    @Test func officialObsidianCatalogReconcilesManifestIDAndCurrentInstalledState() async throws {
+        typealias C = OpenClawDiscovery
+        let ref = "ch_QG9ic2lkaWFuL29ic2lkaWFu"
+        let package = "@obsidian/obsidian"
+        let version = "1.2.4"
+        let query = C.Query(kind: .plugin, feed: .all, term: "Obsidian", category: nil)
+        var stage = 0
+        var writes: [Object] = []
+        var author = "obsidian"
+        var active = true
+
+        func row() -> Object {
+            let local: Object = stage == 0
+                ? ["present": .boolean(true), "installed": .boolean(false), "enabled": .boolean(false),
+                   "state": .string("not-installed"), "pluginId": .string(package), "action": .string("install"),
+                   "install": .object(["source": .string("official"), "pluginId": .string(package)])]
+                : ["present": .boolean(true), "installed": .boolean(true), "enabled": .boolean(stage == 2),
+                   "state": .string(stage == 2 ? "enabled" : "disabled"), "pluginId": .string("obsidian"), "action": .string("manage")]
+            return ["id": .string(ref), "catalog": .object(["name": .string("Obsidian"), "author": .string(author),
+                "packageName": .string(package), "official": .boolean(true), "categories": .array([.string("documents-files")]),
+                "latestVersion": .string(version)]), "local": .object(local)]
+        }
+
+        func inventoryRow() -> Object {
+            var result: Object = ["id": .string(stage == 0 ? package : "obsidian"), "name": .string("Obsidian"),
+                "origin": .string(stage == 0 ? "official" : "global"), "catalogId": .string(ref),
+                "version": .string(version), "installed": .boolean(stage > 0), "enabled": .boolean(stage == 2)]
+            // Installed Obsidian is a skill-only bundle, so stock Gateway no
+            // longer returns packageName. Its stable catalogId binds identity.
+            if stage == 0 { result["packageName"] = .string(package) }
+            return result
+        }
+
+        let gateway = OpenClawGateway(scope: "catalog-obsidian") { method, params in
+            switch method {
+            case "agents.list": return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "plugins.catalog.browse": return .object(["items": .array([.object(row())])])
+            case "plugins.catalog.get":
+                #expect(params == ["id": .string(ref), "version": .string(version)])
+                return .object(["plugin": .object(row()), "detail": .object([
+                    "origin": .string("clawhub"), "packageName": .string(package),
+                    "selectedRelease": .object(["version": .string(version)]),
+                    "security": .object(["status": .string("clean"), "verdict": .string("benign")]),
+                    "downloadability": .object(["status": .string("unknown")])])])
+            case "config.get":
+                return .object(["valid": .boolean(true), "sourceConfig": .object(["plugins": .object([
+                    "allow": .array([.string("existing")]), "deny": .array([.string("unrelated")])])])])
+            case "plugins.list": return .object(["mutationAllowed": .boolean(true), "generation": .integer(stage), "plugins": .array([.object(inventoryRow())])])
+            case "plugins.install":
+                #expect(params == ["source": .string("clawhub"), "packageName": .string(package),
+                                   "version": .string(version), "enable": .boolean(false)])
+                writes.append(params); stage = 1
+                return .object(["ok": .boolean(true), "plugin": .object(inventoryRow()), "restartRequired": .boolean(false)])
+            case "plugins.setEnabled":
+                #expect(params == ["pluginId": .string("obsidian"), "enabled": .boolean(true)])
+                writes.append(params); stage = 2
+                return .object(["ok": .boolean(true), "plugin": .object(inventoryRow()), "restartRequired": .boolean(false)])
+            case "skills.status":
+                return .object(["agentId": .string("main"), "skills": .array([.object(["name": .string("obsidian-markdown"),
+                    "skillKey": .string("obsidian-markdown"), "eligible": .boolean(stage == 2)])])])
+            case "tools.catalog":
+                return .object(["agentId": .string("main"), "groups": .array([.object(["id": .string("files"), "label": .string("Files"),
+                    "tools": .array([.object(["id": .string("read"), "label": .string("Read")])])])])])
+            default: throw WorkspaceClientError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "plugins.catalog.browse", "plugins.catalog.get",
+                       "plugins.install", "plugins.setEnabled", "plugins.list", "config.get", "config.patch", "skills.status", "tools.catalog"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let signal = gateway.pluginCatalogSignal.revision
+        _ = try gateway.receive(.object(["type": .string("event"), "event": .string("plugins.changed"),
+            "payload": .object(["generation": .integer(1)])]))
+        #expect(gateway.pluginCatalogSignal.revision != signal)
+        let service = OpenClawAdministration(gateway: gateway, profile: "default") { active }
+        let listing = try C.Item(row(), query: query, agent: nil)
+        let reviewed = try await service.discoveryDetail(listing)
+        #expect(reviewed.canInstall)
+        author = "changed"
+        await #expect(throws: WorkspaceClientError.conflict) { try await service.prepareDiscoveryPlugin(reviewed) }
+        #expect(writes.isEmpty)
+        author = "obsidian"
+        let result = try await service.prepareDiscoveryPlugin(reviewed)
+        #expect(result.entry.id == "obsidian")
+        #expect(result.entry.catalogID == ref && result.entry.enabled && !result.restartRequired)
+        #expect(writes.count == 2)
+        let after = try await service.discoveryDetail(listing)
+        #expect(after.item.installed == true && after.item.enabled == true && after.item.pluginID == "obsidian")
+        #expect(!after.canInstall && !after.matchesReview(reviewed))
+        #expect(listing.reconciled(with: result.entry)?.status == "Enabled")
+
+        let model = OpenClawDiscoveryModel(service: service, host: "Fixture")
+        model.items = [listing]; model.featured = [listing]; model.trending = [listing]; model.official = [listing]
+        model.accept(result, listing: listing)
+        #expect(model.currentItem(listing).status == "Enabled")
+        #expect([model.items, model.featured, model.trending, model.official].allSatisfy { $0.first?.pluginID == "obsidian" })
+        await model.loadLocal(force: true)
+        #expect(model.localSkills.first?.eligible == true)
+        #expect(model.toolGroups.first?.tools.first?.id == "read")
+        active = false
+        model.items = [listing]
+        model.accept(result, listing: listing)
+        #expect(model.items.first?.installed == false)
+    }
+}
+
+extension OpenClawPluginsTests {
+    @Test func catalogRefreshSupersedesAnOverlappingReadAndReattachesOnlyTheSameScope() async throws {
+        var firstActive = true
+        var releaseOldRead: CheckedContinuation<JSON, Never>?
+        var firstRead = true
+        var writes = 0
+
+        func gateway(scope: String) throws -> OpenClawGateway {
+            let gateway = OpenClawGateway(scope: scope) { method, _ in
+                switch method {
+                case "agents.list": return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+                case "plugins.list": return .object(["mutationAllowed": .boolean(true), "generation": .integer(1), "plugins": .array([])])
+                case "skills.status":
+                    if firstRead {
+                        firstRead = false
+                        return await withCheckedContinuation { releaseOldRead = $0 }
+                    }
+                    return .object(["agentId": .string("main"), "skills": .array([.object(["skillKey": .string("fresh"),
+                        "name": .string("Fresh"), "eligible": .boolean(true)])])])
+                case "tools.catalog":
+                    return .object(["agentId": .string("main"), "groups": .array([.object(["id": .string("fresh"), "label": .string("Fresh"),
+                        "tools": .array([.object(["id": .string("read")])])])])])
+                default: writes += 1; throw WorkspaceClientError.invalidRequest
+                }
+            }
+            let methods = ["agents.list", "sessions.list", "chat.history", "plugins.list", "skills.status", "tools.catalog"]
+            _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+                "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                    "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                    "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+            return gateway
+        }
+
+        let original = try gateway(scope: "same-host")
+        let replacement = try gateway(scope: "same-host")
+        let foreign = try gateway(scope: "different-host")
+        let service = OpenClawAdministration(gateway: original, profile: "default") { firstActive }
+        let valid = OpenClawAdministration(gateway: replacement, profile: "default") { true }
+        let wrong = OpenClawAdministration(gateway: foreign, profile: "default") { true }
+        var offers = 0
+        let model = OpenClawDiscoveryModel(service: service, host: "Fixture", reconnect: {
+            offers += 1
+            return offers == 1 ? wrong : valid
+        })
+        let old = Task { await model.loadLocal() }
+        for _ in 0..<100 where releaseOldRead == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let continuation = try #require(releaseOldRead)
+        await model.loadLocal(force: true)
+        continuation.resume(returning: .object(["agentId": .string("main"), "skills": .array([.object([
+            "skillKey": .string("stale"), "name": .string("Stale")])])]))
+        await old.value
+        #expect(model.localSkills.map(\.id) == ["fresh"])
+        #expect(model.toolGroups.map(\.id) == ["fresh"])
+        firstActive = false
+        #expect(await model.reattach(after: original.connectID))
+        #expect(model.service === valid)
+        #expect(offers == 2)
+        #expect(model.localSkills.first?.id == "fresh" && model.toolGroups.first?.id == "fresh")
+        #expect(writes == 0)
+    }
+}

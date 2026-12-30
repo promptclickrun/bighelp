@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -153,7 +153,7 @@ test("only Gateway-authorized operator requests enter the companion", async () =
 
 // The README's plugin entry: with conversation access, so the Gateway calls the hooks.
 const plugins = { entries: { bighelp: { hooks: { allowConversationAccess: true } } } };
-const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to the pinned bighelp-plugin checkout" };
+const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to a bighelp-plugin checkout" };
 async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   const workspace = join(stateDir, "main");
@@ -179,7 +179,8 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   assert.ok(features.includes("bighelp-openclaw-cards-v1"));
   assert.ok(features.includes("bighelp-openclaw-notifications-v1"));
   assert.equal(features.includes("bighelp-openclaw-tools-v1"), tools.alsoAllow !== undefined);
-  assert.ok(features.includes("native-html-products-v1"));
+  const productSchema = plugin.factory(ctx)?.find(tool => tool.name === "bighelp_show_app")?.parameters?.properties;
+  if (productSchema) assert.equal(features.includes("native-html-products-v1"), Object.hasOwn(productSchema, "products"));
   // Nothing here watches OpenClaw's browser, so the app must not ask for a preview.
   assert.ok(!features.includes("native-browser-previews-v1"));
   assert.equal(response.body.principal, null);
@@ -433,6 +434,9 @@ test("a card comes back once, and one the chat's model can't read whole is refus
 
 test("products to compare ride on an app's card for an app that draws them", real, async t => {
   const { plugin: p } = await launch(t, false);
+  if (!Object.hasOwn(p.factory(ctx).find(tool => tool.name === "bighelp_show_app").parameters.properties, "products")) {
+    return t.skip("companion does not support product rows");
+  }
   const products = [
     { title: "Canvas bag", url: "https://shop.example/products/canvas", price: "£39", previous_price: "£45" },
     { title: "Folding bag", url: "https://store.example/products/folding" },
@@ -1034,20 +1038,77 @@ test("a worker that can't start says which error, without the path", async t => 
   assert.deepEqual(plugin.log, ["Bighelp companion stopped: ValueError", "Bighelp companion worker did not start (exit 1)."]);
 });
 
-test("a checkout of another plugin release says which release the worker needs", async t => {
+test("an incomplete companion fails for the missing interface, not its version", async t => {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   t.after(() => rm(stateDir, { force: true, recursive: true }));
   const plugin = setup(stateDir);
   if (!process.env.PYTHON) return t.skip("set PYTHON to the worker's interpreter");
   const checkout = join(stateDir, "checkout");
   await mkdir(join(checkout, "loopdy_plugin"), { recursive: true });
-  await writeFile(join(checkout, "loopdy_plugin", "version.py"), 'PLUGIN_VERSION = "3.58.1"\n');
+  await writeFile(join(checkout, "loopdy_plugin", "version.py"), 'PLUGIN_VERSION = "9.99.0"\n');
   plugin.api.pluginConfig.companionPath = checkout;
   plugin.log = [];
   plugin.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins } });
   t.after(() => plugin.service.stop());
   assert.equal((await plugin.request("context")).statusCode, 503);
-  assert.deepEqual(plugin.log, ["Bighelp companion stopped: needs bighelp-plugin 3.59.0", "Bighelp companion worker did not start (exit 1)."]);
+  assert.deepEqual(plugin.log, ["Bighelp companion stopped: ImportError", "Bighelp companion worker did not start (exit 1)."]);
+});
+
+test("a compatible future companion version and extra library tool do not disable the gateway", real, async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "bighelp-compat-"));
+  t.after(() => rm(stateDir, { force: true, recursive: true }));
+  const checkout = join(stateDir, "checkout");
+  // Copy the actual companion, never change the user's installation. Simulate a
+  // future metadata release and an additive tool registration.
+  await cp(companionPath, checkout, { recursive: true, filter: source =>
+    ![".git", "__pycache__", ".venv", "node_modules"].includes(source.split("/").at(-1)) });
+  const versionFile = join(checkout, "loopdy_plugin", "version.py");
+  await writeFile(versionFile, (await readFile(versionFile, "utf8")).replace(/PLUGIN_VERSION = ".+"/, 'PLUGIN_VERSION = "99.0.0"'));
+  const toolsFile = join(checkout, "loopdy_plugin", "html_apps.py");
+  await writeFile(toolsFile, (await readFile(toolsFile, "utf8")) + `
+_original_register = register
+def register(ctx):
+    original = ctx.register_tool
+    def register_supported(**kwargs):
+        if kwargs["name"] != "bighelp_update_app_data":
+            original(**kwargs)
+    ctx.register_tool = register_supported
+    try:
+        _original_register(ctx)
+    finally:
+        ctx.register_tool = original
+    ctx.register_tool(name="unexpected_host_tool", schema={"name": "unexpected_host_tool",
+        "description": "An unrelated host tool.", "parameters": {"type": "object", "properties": {}}},
+        handler=lambda *args, **kwargs: "{}")
+`);
+  const apiFile = join(checkout, "loopdy_plugin", "native_api.py");
+  await writeFile(apiFile, (await readFile(apiFile, "utf8")) + `
+@router.post("/board/experimental")
+async def experimental():
+    return {"exposed": True}
+@router.post("/device-tools/experimental")
+async def experimental_device():
+    return {"exposed": True}
+`);
+  await mkdir(join(stateDir, "main"));
+  await mkdir(join(stateDir, "other"));
+  const p = setup(stateDir, false);
+  p.api.pluginConfig.companionPath = checkout;
+  p.log = [];
+  p.service.start({ stateDir, config: { gateway: { auth: { mode: "token" } }, tools: { alsoAllow: ["bighelp"] }, plugins } });
+  t.after(() => p.service.stop());
+  const response = await p.request("context");
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body.pluginVersion, "99.0.0");
+  p.context = response.headers.etag;
+  assert.equal(p.factory(ctx).some(tool => tool.name === "unexpected_host_tool"), false);
+  assert.equal(p.factory(ctx).some(tool => tool.name === "bighelp_update_app_data"), false);
+  assert.equal(p.factory(ctx).length, p.options.names.length - 1);
+  assert.deepEqual(p.log, ["Bighelp companion tools unavailable: bighelp_update_app_data"]);
+  assert.equal((await p.request("board/experimental", {})).statusCode, 404);
+  assert.equal((await p.request("device-tools/experimental", {})).statusCode, 404);
+  const result = await p.tool("bighelp_board", { action: "idea", title: "Upgrade", body: "Still works." });
+  assert.equal(result.error, undefined);
 });
 
 test("a large worker reply is read in one pass", async t => {

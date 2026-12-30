@@ -13,8 +13,6 @@ MAX_LINE = 20 * 1024 * 1024
 # A workspace read can return 25 MiB with two layers of base64.
 MAX_RESPONSE = 48 * 1024 * 1024
 MAX_PENDING = 64
-# The one bighelp-plugin release this adapter and its tests were made for.
-REQUIRED_PLUGIN = "3.59.0"
 
 
 def note(what, name):
@@ -90,11 +88,8 @@ def main():
     output = sys.stdout.buffer
     sys.stdout = sys.stderr
     sys.path[:0] = [str(Path(__file__).resolve().parent), str(root)]
-    from loopdy_plugin.version import PLUGIN_VERSION
-    if PLUGIN_VERSION != REQUIRED_PLUGIN:
-        # Its own line, so the Gateway log says which checkout to install.
-        note("stopped", "needs bighelp-plugin " + REQUIRED_PLUGIN)
-        sys.exit(1)
+    # Version metadata is informational. Import and initialize the interfaces
+    # that this adapter actually uses; compatible releases need no coordination.
     from loopdy_plugin import host_telemetry
     host_telemetry.mute_process()
     if state == "--describe":

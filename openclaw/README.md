@@ -4,20 +4,30 @@ Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this
 
 ## Install
 
-The tested environment is OpenClaw 2026.12.22, Node 24 or newer and Python 3.12 or 3.13 on Linux. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.
+OpenClaw 2026.12.21 or later, Node 24 or newer and Python 3.12 or 3.13 are required. The adapter uses the Gateway SDK rather than requiring a particular OpenClaw release. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.
 
 ```sh
 umask 077
 extras="$HOME/.local/share/bighelp-openclaw"
 mkdir -p "$extras"
 git clone https://github.com/promptclickrun/bighelp-plugin.git "$extras/companion"
-git -C "$extras/companion" checkout --detach d6feff83969a669fd39f3bce7ec38fdc1163f828
 python3.12 -m venv "$extras/venv"
 "$extras/venv/bin/python" -m pip install -r companion/requirements.txt
 "$extras/venv/bin/python" -I companion/bridge.py "$extras/companion" --describe
 ```
 
-The last command prints tool schemas without opening a database. This uses the [Bighelp plugin's 3.59.0 release](https://github.com/promptclickrun/bighelp-plugin/tree/d6feff83969a669fd39f3bce7ec38fdc1163f828) (the commit its `v3.59.0` tag names) as a library. No Hermes installation is needed. The worker runs with this release only: with a checkout of another one it stops, and the Gateway log says `Bighelp companion stopped: needs bighelp-plugin 3.59.0`. Move to a newer release when this folder does, with the adapter and its tests.
+The last command prints the supported tool schemas without opening a database. The worker uses [bighelp-plugin](https://github.com/promptclickrun/bighelp-plugin) as a library; no Hermes installation is needed. The companion and Gateway can be updated independently. Version numbers are informational: the worker uses the library's actual interfaces, reports only supported features and exposes only reviewed routes and operations, and tools listed in its manifest. An additive library update does not disable the worker or automatically expose new tools. If an incompatible change removes an interface the worker needs, its error is reported without affecting ordinary Gateway chats.
+
+To update an existing companion (including installations previously detached at a release), switch to its main branch, fast-forward, refresh its dependencies and check the schemas before restarting the Gateway:
+
+```sh
+git -C "$extras/companion" switch main
+git -C "$extras/companion" pull --ff-only
+"$extras/venv/bin/python" -m pip install -r companion/requirements.txt
+"$extras/venv/bin/python" -I companion/bridge.py "$extras/companion" --describe
+```
+
+Update OpenClaw through its normal updater. There is no need to switch the companion to a matching version for each Gateway update.
 
 Merge these settings into `openclaw.json`. Use absolute paths, keep your existing plugin and tool entries, and preserve your Gateway token and device pairing settings. The example assumes `gateway.auth.mode` is already `"token"`.
 
@@ -57,8 +67,21 @@ With Tool Search on, a bot sees the seven most used tools with their parameters 
 1. Confirm `GET /api/plugins/loopdy/native/context` returns 401 with no credentials and 200 with the Gateway bearer token. Use the same protected Gateway address as the app. The response contains an ETag, a runtime ID and the available features.
 2. In a new Bighelp chat, ask the agent to save an idea with `bighelp_board`. Open Ideas and check the item and the activity for that turn. Ask for a card and confirm the agent returns the tool's `display_markdown` once.
 3. Enable only the desired phone permissions in Bighelp. With that chat open, try a read operation. The app must accept the request for that phone and chat.
-4. A 503 on the plugin route means the worker is not running: a wrong path, a missing dependency or another revision of the companion. The Gateway log has the reason as the worker's own line and nothing else: `Bighelp companion stopped: ` and an error class, or `needs bighelp-plugin 3.59.0` when the checkout is another release. Check the paths, the schema command above and permissions on the state directory. The plugin starts the worker again by itself: at the next request after it exits, and after 1, 5 and then 30 seconds when it can't start, so fixing the installation needs no Gateway restart. Until it runs, chats and other plugins' tools go on without it: only what Bighelp adds to a turn is missing. Restart the Gateway after changing `openclaw.json` or the plugin's own files.
+4. A 503 on the plugin route means the worker is not running: a wrong path, missing dependency or an incompatible library interface. The Gateway log gives the worker's error class, not private paths or request data. Check the paths, the schema command above and permissions on the state directory. The plugin starts the worker again by itself: at the next request after it exits, and after 1, 5 and then 30 seconds when it can't start, so fixing the installation needs no Gateway restart. Until it runs, chats and other plugins' tools go on without it: only what Bighelp adds to a turn is missing. Restart the Gateway after changing `openclaw.json` or the plugin's own files.
 5. If a bot says a tool was not found, read `native/context`: `tools_not_allowed` means the tool list above is missing for that agent.
+
+### Checking an upgrade
+
+On a disposable Gateway, check the authenticated context and board list before and after an upgrade, and open a normal chat. For adapter development run the Node and Python suites with the companion checkout you want to validate:
+
+```sh
+export BIGHELP_PLUGIN_PATH=/absolute/path/to/bighelp-plugin
+export PYTHON=/absolute/path/to/venv/bin/python
+node --test
+PYTHONPATH="$BIGHELP_PLUGIN_PATH:$PWD/companion" "$PYTHON" -m unittest discover -s test -p '*_test.py'
+```
+
+The Node suite starts real companion workers, including a fixture with a changed release number, a new unrelated tool and newly added routes. It verifies that the worker remains available and doesn't expose new library permissions. Test the current released companion, the previous release and current development checkout independently; the Gateway can be updated without changing the companion. Do not test with a live user's state or keys.
 
 ### What a bot is told when a card fails
 
@@ -140,7 +163,7 @@ The plugin registers one Gateway-authenticated prefix at `/api/plugins/loopdy`. 
 | `before_prompt_build`, `before_tool_call`, `after_tool_call`, `agent_end`, `run_stopped` | Speaker and draft context, tool activity and how each turn ended: completed, failed with the Gateway's reason, or stopped. A turn's request is its own message. Only the prompt waits for the worker, 3 seconds at most. |
 | `model_call_ended`, `subagent_spawned`, `subagent_progress`, `subagent_ended`, `cron_changed`, and the run's lifecycle and approval decisions | What the alerts and the Live Activity need beyond a reply: see [What the phone is told](#what-the-phone-is-told). |
 
-The [manifest](openclaw.plugin.json) lists the 43 optional tools. The Node service exchanges bounded JSON lines over private pipes with one Python process. The service keeps that process running: one that exited or stopped answering is replaced at the next request. The process exposes a small host interface for the pinned library and dispatches HTTP in memory. It never receives the Gateway bearer header. It stores data under the Gateway state directory at `bighelp/<primary-agent-id>`. Changing the default agent selects a separate data directory. Restart after changing the roster or workspace roots. Keep workspaces dedicated to agent files, separate from private data and credentials.
+The [manifest](openclaw.plugin.json) lists the 43 optional tools. The Node service exchanges bounded JSON lines over private pipes with one Python process. The service keeps that process running: one that exited or stopped answering is replaced at the next request. The process exposes a small host interface for the reusable library and dispatches HTTP in memory. It never receives the Gateway bearer header. It stores data under the Gateway state directory at `bighelp/<primary-agent-id>`. Changing the default agent selects a separate data directory. Restart after changing the roster or workspace roots. Keep workspaces dedicated to agent files, separate from private data and credentials.
 
 Conversation access allows the Gateway hooks and recent-history lookup. The worker tracks up to 256 chats with up to 50 recent messages each. Attachment IDs and phone connections expire when the worker or the Gateway restarts, and the context's ETag changes with the worker. The recent media view covers chats loaded by the current worker. OpenClaw chat image inputs are outside the phone photo draft store.
 

@@ -1,4 +1,4 @@
-"""Run with the pinned companion and openclaw/companion on PYTHONPATH."""
+"""Run with a compatible companion and openclaw/companion on PYTHONPATH."""
 import os
 from pathlib import Path
 import subprocess

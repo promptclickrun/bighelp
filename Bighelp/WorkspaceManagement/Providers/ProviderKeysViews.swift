@@ -297,9 +297,11 @@ final class ProviderSignInBrowser: NSObject, ASWebAuthenticationPresentationCont
 
     /// `onClose` runs when the person closes the page (never on the Mac, which opens the default
     /// browser; there the app's return to the front is the signal).
-    func start(_ url: URL, onClose: (@MainActor @Sendable () -> Void)? = nil) {
+    @discardableResult
+    func start(_ url: URL, onClose: (@MainActor @Sendable () -> Void)? = nil) -> Bool {
         #if targetEnvironment(macCatalyst)
         UIApplication.shared.open(url)
+        return true
         #else
         session?.cancel()
         // Its completion may come on another queue; @Sendable keeps it off the main actor.
@@ -310,7 +312,9 @@ final class ProviderSignInBrowser: NSObject, ASWebAuthenticationPresentationCont
         session.presentationContextProvider = self
         session.prefersEphemeralWebBrowserSession = false
         self.session = session
-        session.start()
+        let started = session.start()
+        if !started { self.session = nil }
+        return started
         #endif
     }
 

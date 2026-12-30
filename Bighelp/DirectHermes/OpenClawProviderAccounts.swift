@@ -290,13 +290,22 @@ extension OpenClawAdministration {
         return try OpenClawProviderAccounts.progress(reply, session: session, initial: true)
     }
 
-    func advanceProviderSignIn(session: String, step: OpenClawProviderAccounts.Step?, answer: JSON?) async throws -> OpenClawProviderAccounts.Progress {
+    func advanceProviderSignIn(session: String, step: OpenClawProviderAccounts.Step?, answer: JSON?,
+                               browserLink: URL? = nil) async throws -> OpenClawProviderAccounts.Progress {
         guard UUID(uuidString: session) != nil, providerLoginSupported,
               step.map({ OpenClawProviderAccounts.validAnswer(answer, step: $0) }) ?? (answer == nil) else {
             throw WorkspaceClientError.invalidRequest
         }
+        var submitted = answer
+        if let step, step.kind == .text, let value = answer?.string,
+           let authorization = step.link ?? (step.sensitive ? browserLink : nil),
+           OpenClawProviderAccounts.BrowserReturn.advertisesCallback(authorization) {
+            guard let handoff = OpenClawProviderAccounts.BrowserReturn(authorization), handoff.validates(value)
+            else { throw WorkspaceClientError.invalidRequest }
+            submitted = .string(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         var params: Object = ["sessionId": .string(session)]
-        if let step, let answer { params["answer"] = .object(["stepId": .string(step.id), "value": answer]) }
+        if let step, let submitted { params["answer"] = .object(["stepId": .string(step.id), "value": submitted]) }
         let reply = try await request("wizard.next", params, mutation: true)
         let progress = try OpenClawProviderAccounts.progress(reply, session: session, initial: false)
         if progress.done { gateway.invalidateModelCatalog() }
@@ -428,5 +437,74 @@ extension OpenClawAdministration {
         }
         try check()
         return result
+    }
+}
+
+extension OpenClawProviderAccounts {
+    /// A provider's authorization URL may advertise a loopback callback and
+    /// state. For a cross-device browser handoff, only accept a redirect or
+    /// code#state for that exact wizard attempt. The Gateway still owns PKCE
+    /// and the exchange. Opaque provider links use the native wizard's own
+    /// binding; Bighelp does not construct a callback for them.
+    struct BrowserReturn: Equatable {
+        static func advertisesCallback(_ link: URL) -> Bool {
+            let keys = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
+            return keys.contains("redirect_uri")
+        }
+
+        let target: URLComponents
+        let state: String
+        var loopback: Bool {
+            ["localhost", "127.0.0.1", "::1", "[::1]"].contains(target.host?.lowercased() ?? "")
+        }
+
+        init?(_ authorization: URL) {
+            guard let items = URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+            let redirects = items.filter { $0.name == "redirect_uri" }, states = items.filter { $0.name == "state" }
+            guard redirects.count == 1, states.count == 1,
+                  let redirect = redirects.first?.value, let state = states.first?.value,
+                  !state.isEmpty, state.utf8.count <= 4096,
+                  let target = URLComponents(string: redirect), let scheme = target.scheme?.lowercased(),
+                  let host = target.host, !host.isEmpty, target.user == nil, target.password == nil,
+                  target.fragment == nil, target.query == nil,
+                  scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host.lowercased())) else { return nil }
+            self.target = target
+            self.state = state
+        }
+
+        func validates(_ raw: String) -> Bool {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...8192).contains(value.utf8.count),
+                  !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
+            if let callback = URLComponents(string: value), callback.scheme != nil {
+                let items = callback.queryItems ?? []
+                let codes = items.filter { $0.name == "code" }, states = items.filter { $0.name == "state" }
+                let port: (URLComponents) -> Int? = { $0.port ?? ($0.scheme?.lowercased() == "https" ? 443 : 80) }
+                return callback.scheme?.lowercased() == target.scheme?.lowercased() &&
+                    callback.host?.lowercased() == target.host?.lowercased() && port(callback) == port(target) &&
+                    callback.percentEncodedPath == target.percentEncodedPath && callback.user == nil && callback.password == nil &&
+                    callback.fragment == nil && !items.contains(where: { $0.name == "error" }) && codes.count == 1 &&
+                    codes[0].value.map { !$0.isEmpty && $0.utf8.count <= 4096 &&
+                        !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) } == true &&
+                    items.filter { $0.name == "iss" }.count <= 1 && states.count == 1 && states[0].value == state
+            }
+            let pieces = value.split(separator: "#", omittingEmptySubsequences: false)
+            return pieces.count == 2 && !pieces[0].isEmpty && String(pieces[1]) == state
+        }
+    }
+}
+
+extension OpenClawAdministration {
+    /// Open the existing stock Control UI terminal in an external browser.
+    /// The user authenticates with the Gateway separately and interacts
+    /// directly with the unmodified Claude Code CLI. Never pass credentials,
+    /// open a terminal on the user's behalf, or intercept its input/output.
+    var claudeCodeTerminalURL: URL? {
+        guard active, secureTransport, gateway.scopes.contains("operator.admin"),
+              gateway.methods.contains("terminal.open"), let baseURL,
+              let components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
+              components.scheme == "https" || components.scheme == "http", components.host != nil else { return nil }
+        return baseURL.appendingPathComponent("terminal", isDirectory: false)
     }
 }

@@ -351,10 +351,14 @@ extension OpenClawAdministration {
     /// plugin allowlist. Never override an explicit deny, install warning, or
     /// unexpected capability review. No raw config writes.
     func prepareProviderPlugin(_ target: OpenClawPlugins.Entry, from reviewed: OpenClawPlugins.Inventory) async throws -> Bool {
+        guard target.category == "provider" || target.category == "model-provider" else { throw WorkspaceClientError.invalidRequest }
+        return try await prepareOfficialCatalogPlugin(target, from: reviewed)
+    }
+
+    func prepareOfficialCatalogPlugin(_ target: OpenClawPlugins.Entry, from reviewed: OpenClawPlugins.Inventory) async throws -> Bool {
         try begin(.configEdit)
         defer { end() }
         guard secureTransport, reviewed.socket == gateway.connectID, reviewed.canChange,
-              target.category == "provider" || target.category == "model-provider",
               target.origin == "bundled" || target.officialInstall else { throw WorkspaceClientError.invalidRequest }
 
         func policyAllows() async throws {
@@ -413,7 +417,7 @@ extension OpenClawAdministration {
         try await policyAllows()
         guard current.canChange, let installed = current.entries.first(where: {
             $0.id == target.id && $0.installed
-        }), installed.category == "provider" || installed.category == "model-provider" else {
+        }), installed.package == target.package else {
             throw WorkspaceClientError.conflict
         }
         if !installed.enabled {

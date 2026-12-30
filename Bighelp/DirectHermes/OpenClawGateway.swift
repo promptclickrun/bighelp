@@ -489,11 +489,11 @@ extension OpenClawGateway {
     private static let pageReads: Set<String> = [
         "tts.status", "tts.providers", "talk.config", "talk.catalog", "sessions.usage", "usage.status",
         "models.authStatus", "sessions.search", "sessions.diff", "logs.tail", "channels.status",
-        "memory.status", "plugins.list", "tools.catalog", "artifacts.list", "session.reactions.list"
+        "memory.status", "plugins.list", "tools.catalog", "plugins.catalog.browse", "plugins.catalog.get", "catalog.browse", "skills.categories", "skills.search", "skills.detail", "artifacts.list", "session.reactions.list"
     ]
 
     /// Puts a whole checkout back on the computer. The Gateway gives it five minutes.
-    private static let checkouts: Set<String> = ["worktrees.restore", "plugins.install", "plugins.setEnabled"]
+    private static let checkouts: Set<String> = ["worktrees.restore", "plugins.install", "plugins.setEnabled", "skills.install"]
 
     /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
     static func secondsToAnswer(_ method: String) -> TimeInterval {

@@ -415,3 +415,33 @@ struct OpenClawPluginsTests {
         #expect(status.note == nil && status.facts?.version == "2026.12.22")
     }
 }
+
+extension OpenClawPluginsTests {
+    @Test func discoveryPreservesNativeTaxonomyAndFilterBoundCursor() throws {
+        typealias C = OpenClawDiscovery
+        let request = C.Query(kind: .plugin, feed: .all, term: "", category: "channels")
+        let payload: Object = ["items": .array([]), "nextCursor": .string("opaque==")]
+        let page = try C.Page(payload, query: request, agent: nil)
+        #expect(page.items.isEmpty && page.cursor == "opaque==")
+        #expect(try request.params(agent: nil, cursor: page.cursor)["category"] == .string("channels"))
+        #expect(try request.params(agent: nil, cursor: page.cursor)["intent"] == .string("all"))
+        let taxonomy: Object = ["categories": .array([.object(["slug": .string("channels"),
+            "label": .string("Channels"), "description": .string("Messages"), "icon": .string("message-circle"), "order": .integer(0)])])]
+        #expect(try C.categories(taxonomy).first?.label == "Channels")
+    }
+
+    @Test func discoveryRejectsDifferentAgentAndDoesNotInventTrustOrStatus() throws {
+        typealias C = OpenClawDiscovery
+        let row: Object = ["kind": .string("skill"), "registry": .string("clawhub"), "id": .string("@a/a"), "installRef": .string("@a/a"),
+            "catalog": .object(["name": .string("A"), "official": .boolean(false), "categories": .array([])]),
+            "local": .object(["agentId": .string("one"), "installed": .boolean(true), "enabled": .boolean(true), "eligible": .boolean(false)])]
+        let request = C.Query(kind: .skill, feed: .all, term: "", category: nil)
+        let payload: Object = ["items": .array([.object(row)]), "mode": .string("catalog")]
+        #expect(throws: WorkspaceClientError.invalidResponse) { try C.Page(payload, query: request, agent: "other") }
+        let page = try C.Page(payload, query: request, agent: "one")
+        let item = try #require(page.items.first)
+        #expect(item.official == false && item.installed == true && item.eligible == false)
+        #expect(item.categories.isEmpty)
+    }
+
+}

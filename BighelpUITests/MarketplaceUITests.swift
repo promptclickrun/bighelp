@@ -249,8 +249,9 @@ extension MarketplaceUITests {
         app.buttons["openclaw.discovery.filter"].tap()
         let official = app.buttons["Official only"].firstMatch
         XCTAssertTrue(official.waitForExistence(timeout: 5)); official.tap()
-        let search = app.textFields["openclaw.discovery.search"]
-        XCTAssertTrue(search.exists); search.tap(); search.typeText("WhatsApp")
+        // UIKit-backed search is exposed as SearchField in the current iOS runtime.
+        let search = app.descendants(matching: .any)["openclaw.discovery.search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.tap(); search.typeText("WhatsApp")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "openclaw.discovery.item.", "WhatsApp")).firstMatch.waitForExistence(timeout: 30), "Search narrows selected native category")
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "native OpenClaw catalog category and filter"

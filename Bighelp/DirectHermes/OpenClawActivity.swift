@@ -27,7 +27,7 @@ extension OpenClawGateway {
                 return sessions[id]?.superseded != true && OpenClawSession(id: id, profile: profile, key: key, row: chat).canonical
             }
             if let key = botChat?["key"]?.string {
-                // A bot that asks has a run that waits, so the three lists are read only now.
+                // A bot that asks has a run that waits, so the four lists are read only now.
                 if waiting == nil { waiting = await waitingChats() }
                 if waiting?.contains(key) == true {
                     row["state"] = .string("waiting")
@@ -59,7 +59,7 @@ extension OpenClawGateway {
     /// The chats where an approval or a question this device may answer waits, by key.
     private func waitingChats() async -> Set<String> {
         var keys = Set<String>()
-        for list in ["exec.approval.list", "plugin.approval.list", "question.list"] {
+        for list in ["exec.approval.list", "plugin.approval.list", "openclaw.approval.list", "question.list"] {
             guard let reply = try? await promptLists(list, [:]) else { continue }
             for row in (list == "question.list" ? reply.object?["questions"]?.array : reply.array) ?? [] {
                 let source = list == "question.list" ? row.object : row.object?["request"]?.object

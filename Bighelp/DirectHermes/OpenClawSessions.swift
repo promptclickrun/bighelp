@@ -268,6 +268,10 @@ extension OpenClawGateway {
         var current = live(row)
         current["sessionRoot"] = row["sessionRoot"] ?? session.row["sessionRoot"]
         session.row = current
+        if let active = current["activeRunIds"]?.array {
+            let cancelled = prompts.reconcileSystemRuns(physicalID: session.id, active: Set(active.compactMap(\.string)))
+            if !cancelled.isEmpty { publish?(cancelled) }
+        }
     }
 
     /// The Gateway's list and describe replies can name a run as active for a moment after its end

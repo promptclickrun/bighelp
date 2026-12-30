@@ -265,6 +265,7 @@ extension OpenClawGateway {
             session.lastCompletedRun = run
             finished(run)
             session.runs.remove(run)
+            events += prompts.end(systemRun: run, physicalID: id)
             session.partial[run] = nil
             let said = session.said.removeValue(forKey: run) ?? .init()
             let answer = said.answer(whole: snapshot.map { Self.text($0) }, streamed: previous, final: state == "final")

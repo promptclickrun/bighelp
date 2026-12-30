@@ -35,7 +35,8 @@ struct OpenClawTool: Equatable {
         "ask_user": ("clarify", [:]),
         // Hermes has these two under the same names, and words them as any other tool. OpenClaw's have words of
         // their own (`BighelpToolActivityCatalog`), so they need another name.
-        "tool_search": ("openclaw_tool_search", [:]), "tool_describe": ("openclaw_tool_describe", [:])
+        "tool_search": ("openclaw_tool_search", [:]), "tool_describe": ("openclaw_tool_describe", [:]),
+        "openclaw": ("openclaw_setup", [:])
     ]
 
     /// `arguments` is nil where a call's arguments aren't known: a helper's step, a bot at work. `details` is
@@ -52,6 +53,20 @@ struct OpenClawTool: Equatable {
         }
         let action = given?["action"]?.string
         switch tool {
+        case "openclaw":
+            // This native tool hands setup and repair to OpenClaw's system agent. It is not a
+            // shell or a generic dispatcher. Name the deterministic config operations without
+            // quoting their paths, values, or free-form delegated message (which may be sensitive).
+            let message = given?["message"]?.string ?? ""
+            let words = message.split(whereSeparator: \.isWhitespace)
+            if words.first == "config", words.count >= 2 {
+                switch words[1] {
+                case "set", "unset": name = "openclaw_config_change"
+                case "get", "schema": name = "openclaw_config_read"
+                case "validate": name = "openclaw_config_validate"
+                default: break
+                }
+            }
         case "exec" where given?["code"]?.string?.isEmpty == false || details?["telemetry"] != nil:
             // Code Mode's `exec` runs a JavaScript program, and Hermes' code tool only Python.
             name = tool

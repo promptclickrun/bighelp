@@ -1,6 +1,512 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Choose Enable Bighelp plugin on this computer’s page.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wähle auf der Seite dieses Computers „Bighelp-Plugin aktivieren“."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose Enable Bighelp plugin on this computer’s page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请在此电脑的页面上选择“启用 Bighelp 插件”。"
+          }
+        }
+      }
+    },
+    "Install & enable Bighelp plugin": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp-Plugin installieren und aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install & enable Bighelp plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装并启用 Bighelp 插件"
+          }
+        }
+      }
+    },
+    "Enable Bighelp plugin": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp-Plugin aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Bighelp plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "启用 Bighelp 插件"
+          }
+        }
+      }
+    },
+    "Check Bighelp plugin": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp-Plugin prüfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check Bighelp plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "检查 Bighelp 插件"
+          }
+        }
+      }
+    },
+    "Set up Bighelp on this computer?": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp auf diesem Computer einrichten?"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up Bighelp on this computer?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在此电脑上设置 Bighelp？"
+          }
+        }
+      }
+    },
+    "Install & enable Bighelp": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp installieren und aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install & enable Bighelp"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装并启用 Bighelp"
+          }
+        }
+      }
+    },
+    "Enable Bighelp": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Bighelp"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "启用 Bighelp"
+          }
+        }
+      }
+    },
+    "Setting up Bighelp plugin…": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp-Plugin wird eingerichtet …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setting up Bighelp plugin…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在设置 Bighelp 插件…"
+          }
+        }
+      }
+    },
+    "Bighelp is ready.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp ist bereit."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bighelp is ready."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp 已就绪。"
+          }
+        }
+      }
+    },
+    "Bighelp is ready. Existing tool restrictions still apply.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp ist bereit. Bestehende Werkzeugbeschränkungen gelten weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bighelp is ready. Existing tool restrictions still apply."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp 已就绪。现有工具限制仍然有效。"
+          }
+        }
+      }
+    },
+    "Existing tool restrictions still apply.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bestehende Werkzeugbeschränkungen gelten weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing tool restrictions still apply."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "现有工具限制仍然有效。"
+          }
+        }
+      }
+    },
+    "Existing tool restrictions are blocking Bighelp tools.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bestehende Werkzeugbeschränkungen blockieren Bighelp-Werkzeuge."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing tool restrictions are blocking Bighelp tools."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "现有工具限制阻止了 Bighelp 工具。"
+          }
+        }
+      }
+    },
+    "Connect as an administrator to set up the Bighelp plugin.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verbinde dich als Administrator, um das Bighelp-Plugin einzurichten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect as an administrator to set up the Bighelp plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请以管理员身份连接以设置 Bighelp 插件。"
+          }
+        }
+      }
+    },
+    "This Gateway does not allow Bighelp to install or configure plugins.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Gateway erlaubt Bighelp nicht, Plugins zu installieren oder zu konfigurieren."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway does not allow Bighelp to install or configure plugins."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关不允许 Bighelp 安装或配置插件。"
+          }
+        }
+      }
+    },
+    "This Gateway’s policy blocks Bighelp. Its existing restrictions are unchanged.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Richtlinie dieses Gateways blockiert Bighelp. Bestehende Beschränkungen bleiben unverändert."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway’s policy blocks Bighelp. Its existing restrictions are unchanged."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关的策略阻止了 Bighelp。现有限制保持不变。"
+          }
+        }
+      }
+    },
+    "Advanced plugin setup": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Erweiterte Plugin-Einrichtung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced plugin setup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "高级插件设置"
+          }
+        }
+      }
+    },
+    "Installed and enabled. Checking the Bighelp tools…": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiert und aktiviert. Bighelp-Werkzeuge werden geprüft …"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed and enabled. Checking the Bighelp tools…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已安装并启用。正在检查 Bighelp 工具…"
+          }
+        }
+      }
+    },
+    "The Gateway is busy or its setup changed. Check again before retrying.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway ist beschäftigt oder seine Einrichtung wurde geändert. Prüfe es erneut, bevor du es noch einmal versuchst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway is busy or its setup changed. Check again before retrying."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关正忙或设置已更改。请先检查后重试。"
+          }
+        }
+      }
+    },
+    "Bighelp was not enabled because the Gateway could not confirm its reviewed capabilities.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp wurde nicht aktiviert, weil das Gateway die geprüften Fähigkeiten nicht bestätigen konnte."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bighelp was not enabled because the Gateway could not confirm its reviewed capabilities."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "由于网关无法确认已审核的功能，Bighelp 未被启用。"
+          }
+        }
+      }
+    },
+    "The Gateway did not confirm setup. Checking the installed plugin before trying again.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway hat die Einrichtung nicht bestätigt. Das installierte Plugin wird vor einem weiteren Versuch geprüft."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway did not confirm setup. Checking the installed plugin before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关未确认设置。将在重试前检查已安装的插件。"
+          }
+        }
+      }
+    },
+    "Bighelp is enabled, but its companion has not answered. Check that this computer has Git, Python with venv support, and access to GitHub and PyPI. Then check again.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp ist aktiviert, aber seine Begleitkomponente hat nicht geantwortet. Prüfe, ob Git, Python mit venv-Unterstützung und Zugriff auf GitHub und PyPI vorhanden sind. Prüfe anschließend erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bighelp is enabled, but its companion has not answered. Check that this computer has Git, Python with venv support, and access to GitHub and PyPI. Then check again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bighelp 已启用，但其配套组件尚未响应。请确认此电脑已安装 Git、支持 venv 的 Python 并可访问 GitHub 和 PyPI，然后再次检查。"
+          }
+        }
+      }
+    },
+    "Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.": {
+      "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiere den Bighelp-Code und seine Begleitkomponente aus unseren GitHub-Repositories, erlaube Bighelp das Lesen des Gesprächskontexts und aktiviere seine Werkzeuge für deine Bots. Nur Bighelp wird zu bestehenden Berechtigungslisten hinzugefügt; andere Plugins und ausdrückliche Ablehnungen bleiben erhalten. Das Gateway kann neu starten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "从我们的 GitHub 仓库安装 Bighelp 代码及其配套组件，允许 Bighelp 读取对话上下文并为你的机器人启用工具。此操作仅将 Bighelp 添加到现有权限列表；其他插件和明确的拒绝规则保持不变。网关可能会重启。"
+          }
+        }
+      }
+    },
     " · %lld jobs": {
       "comment": "Simplified Chinese draft for the one home (#977); fluent-speaker review pending.",
       "localizations": {

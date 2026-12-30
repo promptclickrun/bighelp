@@ -89,7 +89,9 @@ private struct WorkingChatToolbarItem: ToolbarContent {
                         SimpleBotFace(agentID: activity.agentID, name: activity.name, imageURL: activity.imageURL,
                                       size: 32, activity: activity.kind == .waiting ? .waiting : .working(tool: nil))
                     }
+                    .labelStyle(.iconOnly)
                 }
+                .accessibilityLabel("\(activity.name), \(activity.kind.label)")
                 .accessibilityHint("Opens the chat where it works")
                 .accessibilityIdentifier("chat.working-elsewhere")
             }

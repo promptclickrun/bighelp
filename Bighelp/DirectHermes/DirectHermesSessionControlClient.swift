@@ -76,8 +76,22 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         self.modelCache = modelCache
     }
 
+    var modelCatalogRevision: UUID? {
+        guard currentOwner() == owner else { return nil }
+        return (workspace as? DirectHermesWorkspaceClient)?.openClawModelCatalogRevision
+    }
+
+    private func synchronizeModelCatalog() {
+        let revision = modelCatalogRevision
+        if modelCache.gatewayRevision != revision {
+            modelCache.clear()
+            modelCache.gatewayRevision = revision
+        }
+    }
+
     func cachedModelProviders(agentID: String) -> [BighelpLinkModelProvider] {
         guard currentOwner() == owner else { return [] }
+        synchronizeModelCatalog()
         return modelCache.entries[agentID]?.providers ?? []
     }
 
@@ -451,16 +465,20 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
     }
 
     private func modelState(sessionID: String, coordinate: WorkspaceSessionCoordinate) async throws -> ModelState {
+        synchronizeModelCatalog()
+        let revision = modelCatalogRevision
         let cacheReadAt = now()
         if let cached = modelCache.entries[coordinate.profileID],
            cacheReadAt.timeIntervalSince(cached.fetchedAt) >= 0,
            cacheReadAt.timeIntervalSince(cached.fetchedAt) < BighelpLinkModelPicker.catalogLifetime {
             let current = try await proof(sessionID: sessionID, coordinate: coordinate)
-            return ModelState(
-                provider: Self.catalogProvider(for: current.provider, model: current.model, providers: cached.providers),
-                runtimeProvider: current.provider, model: current.model, providers: cached.providers,
-                fastMode: current.fastMode, isRunning: current.isRunning
-            )
+            if modelCatalogRevision == revision {
+                return ModelState(
+                    provider: Self.catalogProvider(for: current.provider, model: current.model, providers: cached.providers),
+                    runtimeProvider: current.provider, model: current.model, providers: cached.providers,
+                    fastMode: current.fastMode, isRunning: current.isRunning
+                )
+            }
         }
 
         guard let runtimeID = coordinate.runtimeSessionID else { throw WorkspaceClientError.invalidRequest }
@@ -471,7 +489,7 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         let verified = try await current
         let providers = try DirectHermesAgentRuntimeDefaultsClient.decodeModelProviders(try await response)
         try requireCurrent(sessionID: sessionID, coordinate: coordinate)
-        if modelCache.entries.count < 128 || modelCache.entries[coordinate.profileID] != nil {
+        if modelCatalogRevision == revision, modelCache.entries.count < 128 || modelCache.entries[coordinate.profileID] != nil {
             modelCache.entries[coordinate.profileID] = .init(providers: providers, fetchedAt: now())
         }
         return ModelState(
@@ -765,5 +783,6 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         let fetchedAt: Date
     }
     var entries: [String: Entry] = [:]
+    var gatewayRevision: UUID?
     func clear() { entries.removeAll() }
 }

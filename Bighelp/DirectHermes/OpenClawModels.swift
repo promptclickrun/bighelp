@@ -55,7 +55,7 @@ extension OpenClawWorkspace {
         switch method {
         case "model.options":
             let catalog = try await models(row, session: params["sessionKey"], refresh: params["refresh"] == .boolean(true),
-                configured: params["include_unconfigured"] != .boolean(true))
+                configured: false)
             return .object(["model": .string(model), "provider": .string(provider),
                 "providers": .array(Self.providerCatalog(catalog, current: provider))])
         case "config.get":
@@ -103,7 +103,7 @@ extension OpenClawWorkspace {
                 "effective_context_length": choice["contextTokens"] ?? context, "capabilities": .object(caps)])
         case "/api/model/recommended-default":
             guard let provider = query["provider"],
-                  let match = try await models(row).first(where: {
+                  let match = try await models(row, configured: false).first(where: {
                       $0["provider"]?.string == provider && $0["recommended"] == .boolean(true) &&
                         $0["manualSelectionAllowed"] != .boolean(false) && $0["available"] != .boolean(false)
                   }), let id = match["id"]?.string else { return nil }
@@ -119,7 +119,7 @@ extension OpenClawWorkspace {
 
     func chooseModel(_ row: Agent, params: Object) async throws -> JSON {
         let provider = try Self.required(params["provider"]), id = try Self.required(params["model"])
-        guard !provider.contains("/"), let choice = try await models(row).first(where: {
+        guard !provider.contains("/"), let choice = try await models(row, configured: false).first(where: {
             $0["provider"]?.string == provider && $0["id"]?.string == id
         }), choice["manualSelectionAllowed"] != .boolean(false), choice["available"] != .boolean(false) else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)

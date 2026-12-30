@@ -1,6 +1,121 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld models": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld Modelle"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%lld 个模型"
+          }
+        }
+      }
+    },
+    "API key": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "API-Schlüssel"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "API 密钥"
+          }
+        }
+      }
+    },
+    "Account": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Konto"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "账户"
+          }
+        }
+      }
+    },
+    "Accounts are saved on this computer. Each bot sees the models its own account and settings allow.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Konten werden auf diesem Computer gespeichert. Jeder Bot sieht die Modelle, die sein Konto und seine Einstellungen erlauben."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accounts are saved on this computer. Each bot sees the models its own account and settings allow."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "账户保存在此电脑上。每个机器人只能看到其账户和设置允许的模型。"
+          }
+        }
+      }
+    },
+    "Add API key": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "API-Schlüssel hinzufügen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add API key"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "添加 API 密钥"
+          }
+        }
+      }
+    },
     "Check authorization": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -24,6 +139,75 @@
         }
       }
     },
+    "Check sign-in": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldung prüfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "检查登录"
+          }
+        }
+      }
+    },
+    "Checking available models": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verfügbare Modelle werden geprüft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking available models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在检查可用模型"
+          }
+        }
+      }
+    },
+    "Checking models": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Modelle werden geprüft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在检查模型"
+          }
+        }
+      }
+    },
     "Choose Enable Bighelp plugin on this computer’s page.": {
       "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
       "localizations": {
@@ -43,6 +227,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "请在此电脑的页面上选择“启用 Bighelp 插件”。"
+          }
+        }
+      }
+    },
+    "Choose a model in each chat. Connect accounts in AI providers.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wähle in jedem Chat ein Modell. Verbinde Konten unter KI-Anbieter."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a model in each chat. Connect accounts in AI providers."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在每个聊天中选择模型。在 AI 服务商中连接账户。"
           }
         }
       }
@@ -93,6 +300,98 @@
         }
       }
     },
+    "Couldn’t confirm sign-in. Close this page and refresh before trying again.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Anmeldung konnte nicht bestätigt werden. Schließe diese Seite und aktualisiere die Liste vor einem erneuten Versuch."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t confirm sign-in. Close this page and refresh before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法确认登录。请关闭此页面并刷新后再试。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the provider account. Refresh to check its current state.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Anbieterkonto konnte nicht bestätigt werden. Aktualisiere die Liste, um den aktuellen Status zu prüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t confirm the provider account. Refresh to check its current state."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法确认服务商账户。请刷新以检查当前状态。"
+          }
+        }
+      }
+    },
+    "Couldn’t confirm the provider plugin. Check its status before trying again.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Anbieter-Plug-in konnte nicht bestätigt werden. Prüfe den Status vor einem erneuten Versuch."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t confirm the provider plugin. Check its status before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法确认服务商插件。请检查其状态后再试。"
+          }
+        }
+      }
+    },
+    "Couldn’t load provider sign-ins. Refresh or check this computer’s connection.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieteranmeldungen konnten nicht geladen werden. Aktualisieren oder Verbindung prüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load provider sign-ins. Refresh or check this computer’s connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法加载服务商登录信息。请刷新或检查此电脑的连接。"
+          }
+        }
+      }
+    },
     "Couldn’t start sign-in. Check this server’s settings and try again.": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -116,6 +415,29 @@
         }
       }
     },
+    "Couldn’t verify available models.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verfügbare Modelle konnten nicht bestätigt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t verify available models."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法验证可用模型。"
+          }
+        }
+      }
+    },
     "Couldn’t verify sign-in. Check authorization before trying again.": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -135,6 +457,121 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "无法验证登录。请先检查授权，再重试。"
+          }
+        }
+      }
+    },
+    "Enable provider": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "启用服务商"
+          }
+        }
+      }
+    },
+    "Enter code or credential": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Code oder Zugangsdaten eingeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter code or credential"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "输入验证码或凭据"
+          }
+        }
+      }
+    },
+    "Enter value": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wert eingeben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter value"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "输入值"
+          }
+        }
+      }
+    },
+    "For a Claude subscription, sign in through Claude Code on this computer, then refresh. This Gateway doesn’t offer a remote Claude sign-in.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Melde dich für ein Claude-Abonnement auf diesem Computer über Claude Code an und aktualisiere die Liste. Dieses Gateway bietet keine Claude-Fernanmeldung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For a Claude subscription, sign in through Claude Code on this computer, then refresh. This Gateway doesn’t offer a remote Claude sign-in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "如需使用 Claude 订阅，请先在此电脑上通过 Claude Code 登录，再刷新。此网关不支持远程登录 Claude。"
+          }
+        }
+      }
+    },
+    "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "GPT-Live ist in OpenClaw auf Deinem Computer nicht eingerichtet. Richte dort OpenAI realtime Talk ein oder sprich stattdessen abwechselnd."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPT-Live isn't set up in OpenClaw on your computer. Set up OpenAI realtime Talk there, or take turns instead."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "你电脑上的 OpenClaw 尚未设置 GPT-Live。请在电脑上设置 OpenAI realtime Talk，或改为轮流说话。"
           }
         }
       }
@@ -231,6 +668,305 @@
         }
       }
     },
+    "Install & enable provider": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter installieren und aktivieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install & enable provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装并启用服务商"
+          }
+        }
+      }
+    },
+    "Install or enable this official provider plugin on %@. The Gateway may restart. Other plugins and existing permissions are kept.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Installiere oder aktiviere dieses offizielle Anbieter-Plug-in auf %@. Das Gateway wird möglicherweise neu gestartet. Andere Plug-ins und bestehende Berechtigungen bleiben erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install or enable this official provider plugin on %@. The Gateway may restart. Other plugins and existing permissions are kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在 %@ 上安装或启用此官方服务商插件。网关可能重启。其他插件和现有权限将保留。"
+          }
+        }
+      }
+    },
+    "Install provider": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter installieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "安装服务商"
+          }
+        }
+      }
+    },
+    "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again.": {
+      "comment": "German and Simplified Chinese drafts for OpenClaw computers; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Live-Sprachchat benötigt Talk in OpenClaw auf Deinem Computer und eine Kopplung, die Nachrichten senden darf. Prüfe dort beides und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live voice needs Talk in OpenClaw on your computer, and a pairing that can send messages. Check both there, then try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "实时语音需要你电脑上的 OpenClaw 设置好 Talk，并且配对允许发送消息。请在电脑上检查这两项，然后重试。"
+          }
+        }
+      }
+    },
+    "Loading provider": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter wird geladen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在加载服务商"
+          }
+        }
+      }
+    },
+    "Loading providers": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter werden geladen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading providers"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在加载服务商"
+          }
+        }
+      }
+    },
+    "Manage saved API keys": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Gespeicherte API-Schlüssel verwalten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manage saved API keys"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "管理已保存的 API 密钥"
+          }
+        }
+      }
+    },
+    "Models by bot": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Modelle pro Bot"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Models by bot"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "按机器人查看模型"
+          }
+        }
+      }
+    },
+    "No": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Nein"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "否"
+          }
+        }
+      }
+    },
+    "No providers reported by this computer.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieser Computer hat keine Anbieter gemeldet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No providers reported by this computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此电脑未报告任何服务商。"
+          }
+        }
+      }
+    },
+    "No selectable models": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Keine auswählbaren Modelle"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No selectable models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "没有可选模型"
+          }
+        }
+      }
+    },
+    "Only models this Gateway reports as available and selectable are listed. Your account’s restrictions and each bot’s settings still apply.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Es werden nur Modelle aufgeführt, die das Gateway als verfügbar und auswählbar meldet. Einschränkungen des Kontos und die Einstellungen jedes Bots gelten weiterhin."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only models this Gateway reports as available and selectable are listed. Your account’s restrictions and each bot’s settings still apply."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "仅列出此网关报告为可用且可选的模型。账户限制及每个机器人的设置仍然有效。"
+          }
+        }
+      }
+    },
+    "Open %@": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "%@ öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "打开 %@"
+          }
+        }
+      }
+    },
     "Open in browser": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -323,6 +1059,52 @@
         }
       }
     },
+    "Provider setup requires an administrator connection.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Anbieter-Einrichtung erfordert eine Administratorverbindung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider setup requires an administrator connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "设置服务商需要管理员连接。"
+          }
+        }
+      }
+    },
+    "Provider unavailable": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter nicht verfügbar"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Provider unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "服务商不可用"
+          }
+        }
+      }
+    },
     "Set up Bighelp on this computer?": {
       "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
       "localizations": {
@@ -388,6 +1170,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "启用 Bighelp"
+          }
+        }
+      }
+    },
+    "Set up provider plugin": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anbieter-Plug-in einrichten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up provider plugin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "设置服务商插件"
           }
         }
       }
@@ -576,6 +1381,29 @@
         }
       }
     },
+    "Sign-in wasn’t confirmed. Refresh the provider account.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Anmeldung wurde nicht bestätigt. Aktualisiere das Anbieterkonto."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in wasn’t confirmed. Refresh the provider account."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "登录未获确认。请刷新服务商账户。"
+          }
+        }
+      }
+    },
     "Signing in for all bots requires an administrator connection.": {
       "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
       "localizations": {
@@ -595,6 +1423,75 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "为所有机器人登录需要管理员连接。"
+          }
+        }
+      }
+    },
+    "The Gateway didn’t confirm this key. Refresh before trying again.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Gateway hat den Schlüssel nicht bestätigt. Aktualisiere die Liste vor einem erneuten Versuch."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Gateway didn’t confirm this key. Refresh before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "网关未确认此密钥。请刷新后再试。"
+          }
+        }
+      }
+    },
+    "The model list may be incomplete. Refresh to check again.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Modellliste ist möglicherweise unvollständig. Aktualisiere sie erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The model list may be incomplete. Refresh to check again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "模型列表可能不完整。请刷新后再次检查。"
+          }
+        }
+      }
+    },
+    "The provider plugin failed to start. Check this computer’s plugin status.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Das Anbieter-Plug-in konnte nicht starten. Prüfe den Plug-in-Status dieses Computers."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The provider plugin failed to start. Check this computer’s plugin status."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "服务商插件启动失败。请检查此电脑的插件状态。"
           }
         }
       }
@@ -664,6 +1561,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "此网关不支持应用内 MCP 登录。请检查电脑更新。"
+          }
+        }
+      }
+    },
+    "This Gateway doesn’t offer a sign-in method for this provider.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Gateway bietet keine Anmeldemethode für diesen Anbieter."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway doesn’t offer a sign-in method for this provider."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关未提供该服务商的登录方式。"
           }
         }
       }
@@ -14681,6 +15601,144 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "其中的 %lld 个机器人和群聊会保留，并移到“无分组”。"
+          }
+        }
+      }
+    },
+    "This computer doesn’t allow changing the provider plugin.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Auf diesem Computer kann das Anbieter-Plug-in nicht geändert werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer doesn’t allow changing the provider plugin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此电脑不允许更改服务商插件。"
+          }
+        }
+      }
+    },
+    "Use HTTPS or an encrypted tunnel to sign in securely.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verwende HTTPS oder einen verschlüsselten Tunnel für die sichere Anmeldung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use HTTPS or an encrypted tunnel to sign in securely."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请使用 HTTPS 或加密隧道安全登录。"
+          }
+        }
+      }
+    },
+    "Waiting for provider": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Warte auf den Anbieter"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for provider"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在等待服务商"
+          }
+        }
+      }
+    },
+    "Yes": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Ja"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "是"
+          }
+        }
+      }
+    },
+    "Your key will be saved on this computer. Requests may be billed to this provider account.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dein Schlüssel wird auf diesem Computer gespeichert. Anfragen können diesem Anbieterkonto in Rechnung gestellt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your key will be saved on this computer. Requests may be billed to this provider account."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "密钥将保存在此电脑上。请求费用可能由此服务商账户承担。"
+          }
+        }
+      }
+    },
+    "Your sign-in is handled by the provider and this Gateway. Bighelp does not store the credentials.": {
+      "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Anmeldung erfolgt über den Anbieter und dieses Gateway. Bighelp speichert keine Anmeldedaten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your sign-in is handled by the provider and this Gateway. Bighelp does not store the credentials."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "登录由服务商和此网关处理。Bighelp 不保存凭据。"
           }
         }
       }

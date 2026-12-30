@@ -27,6 +27,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
     var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    var openClawModelCatalogRevision: UUID? { (rpc as? DirectHermesClient)?.openClaw?.modelCatalogRevision }
     var openClawMethods: Set<String> { (rpc as? DirectHermesClient)?.openClaw?.methods ?? [] }
     func moveDestinations(stored: String, profile: String) async throws -> [String: [OpenClawMoveCheckout]] {
         try check(capturedOwner)

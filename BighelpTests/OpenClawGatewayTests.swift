@@ -71,6 +71,22 @@ struct OpenClawGatewayTests {
         return gateway
     }
 
+    @Test func modelCatalogRevisionInvalidatesOnlyThisGatewayOnModelMetadataChanges() throws {
+        let connected = try gateway()
+        let other = try gateway()
+        let initial = connected.modelCatalogRevision
+        let otherRevision = other.modelCatalogRevision
+        _ = try connected.receive(.object(["type": .string("event"), "event": .string("chat.metadata.changed"),
+            "payload": .object(["modelCatalogChanged": .boolean(false)])]))
+        #expect(connected.modelCatalogRevision == initial)
+        _ = try connected.receive(.object(["type": .string("event"), "event": .string("chat.metadata.changed"),
+            "payload": .object(["modelCatalogChanged": .boolean(true)])]))
+        #expect(connected.modelCatalogRevision != initial)
+        #expect(other.modelCatalogRevision == otherRevision)
+        #expect(OpenClawGateway.secondsToAnswer("wizard.next") == 910)
+        #expect(OpenClawGateway.expiresAlone("wizard.next"))
+    }
+
     @Test func readsNeverEnableWritesOrExtras() async throws {
         let reader = try gateway(scopes: ["operator.read"])
         let availability = reader.manifest.operationAvailability

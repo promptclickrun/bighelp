@@ -33,7 +33,7 @@ extension OpenClawAdministration {
         let enablingFast = old.speed != next.speed && next.speed == "fast"
         if modelChanged || childChanged || enablingFast {
             let response = try await request("models.list", ["agentId": .string(state.agent),
-                "includeDetails": .boolean(true), "view": .string("configured")])
+                "includeDetails": .boolean(true), "view": .string("default")])
             let catalog = try OpenClawWorkspace.rows(response["models"])
             func validate(_ reference: String?, fast: Bool) throws {
                 let pair = OpenClawWorkspace.splitModel(reference)

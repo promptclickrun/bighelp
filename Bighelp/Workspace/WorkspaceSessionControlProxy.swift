@@ -7,6 +7,8 @@ final class WorkspaceSessionControlProxy: SessionRuntimeControlConfirming, Sessi
 
     init(box: WorkspaceOwnedClientBox<DirectHermesSessionControlClient>) { self.box = box }
 
+    var modelCatalogRevision: UUID? { try? box.value().modelCatalogRevision }
+
     func cachedModelProviders(agentID: String) -> [BighelpLinkModelProvider] {
         (try? box.value().cachedModelProviders(agentID: agentID)) ?? []
     }

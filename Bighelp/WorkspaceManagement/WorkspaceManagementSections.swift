@@ -120,7 +120,7 @@ struct WorkspaceModelsSection: View {
                     .frame(minHeight: BighelpTokens.hitTarget)
             }
             if store.usesOpenClaw {
-                Text("Choose a model in each chat. Manage provider sign-in on the OpenClaw Gateway.")
+                Text("Choose a model in each chat. Connect accounts in AI providers.")
                     .font(.bighelp(.footnote)).foregroundStyle(.secondary)
             } else {
                 Text("Individual sessions can use a different model. Provider requests and credentials remain managed by Hermes.")

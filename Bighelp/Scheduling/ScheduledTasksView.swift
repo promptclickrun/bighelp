@@ -222,7 +222,7 @@ struct ScheduledTasksView: View {
                 toggleErrorMessage = nil
                 Task {
                     do {
-                        try await store.setPaused(!enabled, id: task.id, agentID: task.agentID)
+                        try await store.setPaused(!enabled, id: task.id, agentID: task.agentID, reviewedRevision: task.openClawRevision)
                     } catch {
                         toggleErrorMessage = store.errorMessage
                             ?? "Couldn’t update \(task.name). Try again."

@@ -48,6 +48,13 @@ enum DirectHermesScheduledTaskCodec {
             task.openClawShared = row["openclaw_shared"] == .boolean(true)
             task.openClawRevision = row["openclaw_revision"]?.string
             task.openClawManaged = row["openclaw_managed"]?.boolean
+            task.openClawControls = row["openclaw_controls"]?.boolean
+            task.openClawEditable = row["openclaw_editable"]?.boolean
+            task.openClawDeliveryEditable = row["openclaw_delivery_editable"]?.boolean
+            task.openClawRunnable = row["openclaw_runnable"]?.boolean
+            task.openClawResumable = row["openclaw_resumable"]?.boolean
+            task.openClawReauthorization = row["openclaw_reauthorization"] == .boolean(true)
+            task.openClawFailurePolicy = row["openclaw_failure_policy"] == .boolean(true)
             task.openClawTimeZone = openClawZone
             task.model = row["model"]?.string
             task.provider = row["provider"]?.string

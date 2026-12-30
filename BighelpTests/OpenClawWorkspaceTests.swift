@@ -300,7 +300,7 @@ struct OpenClawWorkspaceTests {
     }
 
     @Test func scheduleMutationChecksAgentAndUsesConfigRevision() async throws {
-        let job: Object = ["id": .string("daily"), "name": .string("News"), "configRevision": .string("r1"),
+        var job: Object = ["id": .string("daily"), "name": .string("News"), "configRevision": .string("r1"),
             "agentId": .string("studio"), "sessionTarget": .string("isolated"), "enabled": .boolean(true),
             "schedule": .object(["kind": .string("every"), "everyMs": .integer(3600000)]),
             "delivery": .object(["mode": .string("none")]),
@@ -315,16 +315,15 @@ struct OpenClawWorkspaceTests {
                 #expect(params == ["id": .string("daily"), "expectedConfigRevision": .string("r1"),
                     "patch": .object(["enabled": .boolean(false)])])
                 writes += 1
-                var paused = job
-                paused["enabled"] = .boolean(false)
-                return .object(paused)
+                job["enabled"] = .boolean(false)
+                return .object(job)
             }
         }
         let path = "/api/cron/jobs/daily/pause"
         await #expect(throws: WorkspaceClientError.rejected(code: "not_found")) {
             try await workspace.http(.init(path: path, method: .post, query: [.init(name: "profile", value: "main")]))
         }
-        let result = try await workspace.http(.init(path: path, method: .post, query: [.init(name: "profile", value: "default")]))
+        let result = try await workspace.http(.init(path: path, method: .post, query: [.init(name: "profile", value: "default"), .init(name: "expected_revision", value: "r1")]))
         #expect(result?.object?["enabled"] == .boolean(false))
         #expect(result?.object?["schedule"]?.object?["minutes"] == .integer(60))
         #expect(writes == 1)

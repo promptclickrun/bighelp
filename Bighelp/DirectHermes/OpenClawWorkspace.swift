@@ -15,6 +15,10 @@ final class OpenClawWorkspace {
     var sharedAvailable = false
     var canRenameAgents = false
     var canRemoveAgents = false
+    // The adapter's request scope still requires schedulesEdit/schedulesRun;
+    // these advertised capabilities also drive each task's UI action state.
+    var canEditNativeSchedules = true
+    var canRunNativeSchedules = true
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []

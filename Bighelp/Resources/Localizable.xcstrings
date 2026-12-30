@@ -1,6 +1,29 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Check authorization": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Autorisierung prüfen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "检查授权"
+          }
+        }
+      }
+    },
     "Choose Enable Bighelp plugin on this computer’s page.": {
       "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
       "localizations": {
@@ -20,6 +43,121 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "请在此电脑的页面上选择“启用 Bighelp 插件”。"
+          }
+        }
+      }
+    },
+    "Close sign-in": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldung schließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "关闭登录"
+          }
+        }
+      }
+    },
+    "Complete sign-in": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldung abschließen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "完成登录"
+          }
+        }
+      }
+    },
+    "Couldn’t start sign-in. Check this server’s settings and try again.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldung konnte nicht gestartet werden. Prüfe die Einstellungen dieses Servers und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t start sign-in. Check this server’s settings and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法开始登录。请检查此服务器的设置后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t verify sign-in. Check authorization before trying again.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Die Anmeldung konnte nicht bestätigt werden. Prüfe die Autorisierung, bevor Du es erneut versuchst."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t verify sign-in. Check authorization before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "无法验证登录。请先检查授权，再重试。"
+          }
+        }
+      }
+    },
+    "If the browser cannot load the page after approval, copy its full address and paste it here.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Wenn der Browser die Seite nach der Freigabe nicht laden kann, kopiere ihre vollständige Adresse und füge sie hier ein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the browser cannot load the page after approval, copy its full address and paste it here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "如果授权后浏览器无法加载页面，请复制完整地址并粘贴在此处。"
           }
         }
       }
@@ -89,6 +227,98 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "检查 Bighelp 插件"
+          }
+        }
+      }
+    },
+    "Open in browser": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Im Browser öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in browser"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "在浏览器中打开"
+          }
+        }
+      }
+    },
+    "Open sign-in page": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmeldeseite öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open sign-in page"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "打开登录页面"
+          }
+        }
+      }
+    },
+    "Paste redirect URL": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Weiterleitungs-URL einfügen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste redirect URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "粘贴重定向网址"
+          }
+        }
+      }
+    },
+    "Paste the complete redirect address from this sign-in.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Füge die vollständige Weiterleitungsadresse dieser Anmeldung ein."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste the complete redirect address from this sign-in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请粘贴此次登录的完整重定向地址。"
           }
         }
       }
@@ -300,6 +530,98 @@
         }
       }
     },
+    "Sign in": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Anmelden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "登录"
+          }
+        }
+      }
+    },
+    "Sign-in timed out. Try again.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Zeitüberschreitung bei der Anmeldung. Versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in timed out. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "登录超时，请重试。"
+          }
+        }
+      }
+    },
+    "Signing in for all bots requires an administrator connection.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Für die Anmeldung aller Bots ist eine Administratorverbindung erforderlich."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signing in for all bots requires an administrator connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "为所有机器人登录需要管理员连接。"
+          }
+        }
+      }
+    },
+    "The server or connection changed. Reload before signing in again.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Server oder die Verbindung wurde geändert. Lade die Seite vor der erneuten Anmeldung neu."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server or connection changed. Reload before signing in again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "服务器或连接已更改。请重新加载后再登录。"
+          }
+        }
+      }
+    },
     "This Gateway does not allow Bighelp to install or configure plugins.": {
       "comment": "OpenClaw Bighelp plugin setup; German and Simplified Chinese drafts pending fluent-speaker review.",
       "localizations": {
@@ -319,6 +641,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "此网关不允许 Bighelp 安装或配置插件。"
+          }
+        }
+      }
+    },
+    "This Gateway does not offer in-app MCP sign-in. Check for a computer update.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieses Gateway bietet keine MCP-Anmeldung in der App. Prüfe, ob ein Computer-Update verfügbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Gateway does not offer in-app MCP sign-in. Check for a computer update."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此网关不支持应用内 MCP 登录。请检查电脑更新。"
           }
         }
       }
@@ -27895,6 +28240,52 @@
         }
       }
     },
+    "This server uses a separate account or an existing linked profile. Shared sign-in does not change that account.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieser Server verwendet ein separates Konto oder ein bereits verknüpftes Profil. Die gemeinsame Anmeldung ändert dieses Konto nicht."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This server uses a separate account or an existing linked profile. Shared sign-in does not change that account."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此服务器使用独立账号或已关联的配置文件。共享登录不会更改该账号。"
+          }
+        }
+      }
+    },
+    "This sign-in is shared by all bots. Your computer stores the authorization. A saved sign-in doesn’t confirm the service is reachable.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Diese Anmeldung wird von allen Bots verwendet. Dein Computer speichert die Autorisierung. Eine gespeicherte Anmeldung bestätigt nicht, dass der Dienst erreichbar ist."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This sign-in is shared by all bots. Your computer stores the authorization. A saved sign-in doesn’t confirm the service is reachable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此登录由所有机器人共享。你的电脑保存授权。已保存的登录不能证明服务可访问。"
+          }
+        }
+      }
+    },
     "To enable live voice here, add this computer with Manage this Gateway turned on.": {
       "comment": "Drafts for the live voice setup flow; fluent-speaker review pending.",
       "localizations": {
@@ -31366,6 +31757,29 @@
         }
       }
     },
+    "Turn on this server before signing in.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Aktiviere diesen Server vor der Anmeldung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on this server before signing in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "请先启用此服务器，再登录。"
+          }
+        }
+      }
+    },
     "Turn speech into words for live voice conversations.": {
       "comment": "Simplified Chinese draft for Simple Bot mode, Teamwork and their Settings pages (#527); fluent-speaker review pending.",
       "localizations": {
@@ -32079,6 +32493,29 @@
         }
       }
     },
+    "Use HTTPS to connect to the Gateway before signing in.": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Verbinde Dich vor der Anmeldung per HTTPS mit dem Gateway."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use HTTPS to connect to the Gateway before signing in."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "登录前请使用 HTTPS 连接网关。"
+          }
+        }
+      }
+    },
     "Use the default for every bot": {
       "comment": "Simplified Chinese draft for one Settings (#976); fluent-speaker review pending.",
       "localizations": {
@@ -32771,6 +33208,29 @@
           "stringUnit": {
             "state": "needs_review",
             "value": "正在等待%@回答"
+          }
+        }
+      }
+    },
+    "Waiting for authorization": {
+      "comment": "OpenClaw shared MCP OAuth sign-in; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Warten auf Autorisierung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for authorization"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "正在等待授权"
           }
         }
       }

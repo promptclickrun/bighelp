@@ -3138,6 +3138,39 @@ struct NativeMidSessionTests {
         #expect(!rpc.requests.contains { ["prompt.submit", "session.steer", "session.interrupt", "session.history"].contains($0.method) })
     }
 
+    @Test func openClawActivationUpdatesRetainedChatIdentityThroughWorkspaceLease() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = WorkspaceOwner(
+            authority: try .direct(endpointIdentity: "https://gateway.example", providerID: "openclaw", userID: "device"),
+            authenticationGeneration: UUID(), connectionGeneration: UUID())
+        let id = try DirectHermesSessionIdentity.appID(owner: owner, profileID: "alpha", anchorID: "saved")
+        let coordinate = try WorkspaceSessionCoordinate(owner: owner, profileID: "alpha", sessionID: id,
+                                                       storedSessionID: "saved", runtimeSessionID: "saved")
+        let rpc = try DirectHermesOwnedRPC(base: DirectTestRPC(), owner: owner, currentOwner: { owner })
+        let client = try DirectHermesConversationClient(rpc: rpc, hostIdentity: owner.cacheScopeID, profile: "alpha",
+            runtimeID: "saved", storedID: "saved", title: "Bot Chat", epoch: "", drafts: .init(root: root),
+            workspaceSession: coordinate)
+        let record = SessionRecord(id: id, kind: .direct, agentIDs: ["alpha"], title: "Bot Chat", remoteStoredID: "saved")
+        let model = ChatModel(conversationID: id, client: client, initialItems: [], sourceSession: record)
+        client.model = model
+        try client.seedWorkspaceHistory(record)
+        #expect(client.usesOpenClaw)
+        for main in [true, false] {
+            let snapshot = try client.validatedActivationSnapshot(.object([
+                "session_id": .string("saved"), "stored_session_id": .string("saved"), "running": .boolean(false),
+                "info": .object(["profile_name": .string("alpha"), "title": .string("Older title"),
+                                  "openclaw_main": .boolean(main)])]))
+            client.applySnapshotMetadata(snapshot)
+            client.publishSnapshot()
+            #expect(client.workspaceRecord?.isMainChat == main)
+            #expect(model.sourceSession?.isMainChat == main)
+            #expect(model.sourceSession?.isBotChat == false)
+            #expect(client.title == (main ? "Main Chat" : "Older title"))
+            #expect(model.headerSessionTitle == client.title)
+        }
+    }
+
     @Test func canonicalActivationSnapshotAcceptsFullMessagesOnlyForBoundProfile() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3366,6 +3399,23 @@ struct NativeMidSessionTests {
         #expect(rpc.requests.contains(where: { $0.method == "prompt.submit" }))
         #expect(ContinuousClock.now - started < .seconds(4))
         turn.cancel()
+    }
+
+    @Test func aPotentiallySharedOpenClawMainDoesNotReceiveAPrivateSpeakerNote() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = try DirectHermesConversationClient(rpc: DirectTestRPC(), hostIdentity: "host", profile: "default",
+            runtimeID: "stored", storedID: "stored", title: "Main Chat", epoch: "epoch", drafts: .init(root: root))
+        defer { client.suspend() }
+        let log = SpeakerLog()
+        client.speakerNote = RecordingSpeakerNote(log: log)
+        client.workspaceRecord = SessionRecord(id: client.conversationID, kind: .direct, agentIDs: ["default"],
+                                               title: "Main Chat", remoteStoredID: "stored", openClawMain: true)
+        await client.noteSpeaker()
+        #expect(log.events.isEmpty)
+        client.workspaceRecord?.openClawMain = false
+        await client.noteSpeaker()
+        #expect(log.events == ["speaker:default/stored"])
     }
 
     /// Every message says who's sending: the plugin names each message's writer from the latest

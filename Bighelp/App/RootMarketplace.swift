@@ -54,12 +54,15 @@ extension RootShellView {
     }
 
     /// The chat whose folder decides a bot's AGENTS.md, as Hermes decides it: the chat open now when it's this
-    /// bot's, else the bot's Bot Chat.
+    /// bot's, else the bot's ongoing chat.
     private func coreFilesChatID(for agentID: String) -> String? {
         let records = sessionCatalog.records
         let open = appState.activeConversationID.flatMap { id in records.first { $0.id == id } }
             .flatMap { $0.kind == .direct && $0.agentIDs == [agentID] ? $0 : nil }
-        return (open ?? records.first { $0.isBotChat && $0.agentIDs == [agentID] })?.remoteStoredID
+        let openClaw = workspaceConnections?.workspace?.usesOpenClaw == true
+        return (open ?? records.first {
+            $0.agentIDs == [agentID] && (openClaw ? $0.isMainChat : $0.isBotChat)
+        })?.remoteStoredID
     }
 
     /// A bot's projects and the one its new chats start in (its profile › Active Project), in a store of its

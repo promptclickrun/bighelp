@@ -165,7 +165,7 @@ extension DirectHermesConversationClient {
             remoteStoredID: storedID, remoteSource: "direct-hermes", draft: journal.draft,
             items: projection.items, activityEvents: projection.activities, isActive: projection.running)
         record.remoteStoredID = storedID
-        record.title = title
+        record.title = record.isMainChat ? "Main Chat" : title
         record.items = projection.items
         record.activityEvents = projection.activities
         record.isActive = projection.running
@@ -449,13 +449,20 @@ extension DirectHermesConversationClient {
         adoptStoredID(snapshot["stored_session_id"]?.string ?? snapshot["session_key"]?.string
             ?? snapshot["resumed"]?.string ?? storedID)
         let info = snapshot["info"]?.object ?? [:]
+        if usesOpenClaw, let main = info["openclaw_main"]?.boolean {
+            workspaceRecord?.openClawMain = main
+        }
         noteExecutionGeneration(snapshot["execution_generation"])
         if let name = info["model"]?.string { modelName = name }
         if let usage = info["usage"]?.object { acceptUsage(usage) }
         if let value = info["title"]?.string, !value.isEmpty {
-            title = value
-            model?.applyRenamedSessionTitle(value)
+            applySessionTitle(value)
         }
+    }
+
+    func applySessionTitle(_ value: String) {
+        title = workspaceRecord?.isMainChat == true ? "Main Chat" : value
+        model?.applyRenamedSessionTitle(title)
     }
 
     func acceptUsage(_ usage: [String: BighelpJSONValue]) {

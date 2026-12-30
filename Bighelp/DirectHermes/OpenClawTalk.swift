@@ -190,17 +190,13 @@ extension OpenClawGateway {
     func liveVoiceReadiness(profile: String, provider: LiveVoiceProvider) async throws -> LiveReadiness {
         guard supportsTalk, provider != .gemini else { return .unsupported }
         let model = try Self.talkModel(["provider": .string(provider.rawValue)])
-        let agent = try await workspace.agentID(profile)
+        let agent = try await workspace.agent(profile)
         let key: String
         if let session = sessions.values.first(where: { $0.profile == profile && $0.attached }) {
             key = session.key
         } else {
-            let config = methods.contains("talk.config") ? try await call("talk.config", [:]) : .null
-            let main = config.object?["config"]?.object?["session"]?.object?["mainKey"]?.string ?? "main"
-            guard main.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else {
-                throw WorkspaceClientError.invalidResponse
-            }
-            key = "agent:\(agent):\(main)"
+            guard let main = agent.mainSessionKey else { return .unsupported }
+            key = main
         }
         return try await liveReadiness(key, model: model)
     }

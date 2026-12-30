@@ -656,9 +656,7 @@ struct ChatDestinationView: View {
                 if !(shown.fillsBlanks && model.beginBlueprintDraft(shown.text)) { model.draft = shown.text }
                 return
             }
-            let isNamedBotChat = isOnTop && appState.pendingComposerAgentID.map { model.memberIDs == [$0] } == true
-            guard let pending = appState.takeComposerText(isNewChat: isOnTop && model.transcriptEntries.isEmpty,
-                                                          isNamedBotChat: isNamedBotChat) else { return }
+            guard let pending = takeComposerText(isOnTop: isOnTop) else { return }
             if pending.sendsAtOnce {
                 // Let's do it: a message of its own, whatever the box holds. If it can't go, it
                 // waits in an empty box for Send. Taking the text restarts this task, so the send
@@ -776,9 +774,22 @@ struct ChatDestinationView: View {
         return model.sessionWorkspaceID.map { ($0, model.sessionWorkspaceName) }
     }
 
+    /// A Dashboard action can send immediately. An explicit chat with the same agent
+    /// must not consume it after an unsuccessful Main Chat lookup.
+    private func takeComposerText(isOnTop: Bool)
+        -> (text: String, fillsBlanks: Bool, sendsAtOnce: Bool, wasShown: Bool)? {
+        guard isOnTop else { return nil }
+        let matchesAgent = appState.pendingComposerAgentID.map { model.memberIDs == [$0] } == true
+        let openClaw = model.nativeConversationClient?.usesOpenClaw
+            ?? (model.sourceSession?.openClawMain != nil || appearanceAuthority?.providerID == "openclaw")
+        return appState.takeComposerText(
+            isNewChat: !model.isOpenClawMainChat && model.transcriptEntries.isEmpty,
+            isNamedBotChat: matchesAgent && (!openClaw || model.isOpenClawMainChat))
+    }
+
     /// ⋯ › Move to Project…, showing the chat's project.
     private var projectMenuItem: ChatProjectMenuItem? {
-        guard projectMove != nil else { return nil }
+        guard projectMove != nil, !model.isOpenClawMainChat else { return nil }
         return ChatProjectMenuItem(projectName: currentProject?.name) { isProjectMovePresented = true }
     }
 

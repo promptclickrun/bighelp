@@ -30,6 +30,18 @@ struct OpenClawGatewayTests {
         let encoded = try JSONEncoder().encode(other)
         #expect(try JSONDecoder().decode(DirectHermesSavedConnection.self, from: encoded) == other)
         try other.validate()
+        #if DEBUG
+        for saved in [restored, other] {
+            let transport = DirectHermesClient.withoutSocketForTesting(saved, vault: MemoryVault(saved))
+            let owner = WorkspaceOwner(authority: try #require(saved.workspaceAuthority),
+                                       authenticationGeneration: UUID(), connectionGeneration: UUID())
+            let lease = try DirectHermesOwnedRPC(base: transport, owner: owner, currentOwner: { owner })
+            let workspace = DirectHermesWorkspaceClient(rpc: lease, http: lease, owner: owner,
+                                                        capabilities: .init(owner: owner), currentOwner: { owner })
+            #expect(lease.usesOpenClaw == saved.isOpenClaw)
+            #expect(workspace.usesOpenClaw == saved.isOpenClaw)
+        }
+        #endif
         other.openClawDeviceKey = OpenClawHandshake.newKey()
         #expect(throws: DirectHermesError.savedConnectionInvalid) { try other.validate() }
     }
@@ -268,23 +280,28 @@ struct OpenClawGatewayTests {
 extension OpenClawGatewayTests {
     @Test func transcriptSearchRespectsVisibilityAndSessionReset() async throws {
         let key = "agent:main:bighelp:one"
+        let main = "agent:main:desk"
         let gateway = try gateway { method, fields in
             switch method {
             case "agents.list":
-                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+                return .object(["defaultId": .string("main"), "scope": .string("per-sender"), "mainKey": .string("desk"),
+                                "agents": .array([.object(["id": .string("main")])])])
             case "sessions.list":
                 func row(_ key: String, _ id: String) -> JSON {
                     .object(["sessionId": .string(id), "key": .string(key),
+                             "isMain": .boolean(key == main),
                              "kind": .string("direct"), "agentId": .string("main")])
                 }
                 return .object(["sessions": .array([row(key, "one"), row("agent:main:bighelp:bot-chat", "two"),
-                                                    row("agent:main:bighelp-room:abc", "three")])])
+                                                    row("agent:main:bighelp-room:abc", "three"), row(main, "native")])])
             case "sessions.search":
-                #expect(fields["sessionKeys"] == .array([.string(key)]))
+                #expect(Set(fields["sessionKeys"]?.array?.compactMap(\.string) ?? []) == [key, "agent:main:bighelp:bot-chat", main])
                 #expect(fields["query"] == .string("older"))
                 #expect(fields["limit"] == .integer(25))
                 return .object(["results": .array([
                     .object(["sessionKey": .string(key), "sessionId": .string("old"), "snippet": .string("wrong")]),
+                    .object(["sessionKey": .string(main), "sessionId": .string("two"), "snippet": .string("wrong")]),
+                    .object(["sessionKey": .string(main), "sessionId": .string("native"), "snippet": .string("older reply")]),
                     .object(["sessionKey": .string(key), "sessionId": .string("one"), "snippet": .string("older turn")])
                 ])])
             default: throw DirectHermesError.invalidResponse
@@ -293,40 +310,43 @@ extension OpenClawGatewayTests {
         let response = try await gateway.http(.init(path: "/api/sessions/search", method: .get,
                                                    query: [.init(name: "q", value: "older")]))
         let rows = try #require(response.object?["results"]?.array)
-        #expect(rows.count == 1)
-        #expect(rows.first?.object?["snippet"] == .string("older turn"))
+        #expect(rows.count == 2)
+        let hit = try #require(rows.first { $0.object?["openclaw_main"] == .boolean(true) }?.object)
+        #expect(hit["id"] == .string("native") && hit["snippet"] == .string("older reply"))
+        #expect(rows.contains { $0.object?["snippet"] == .string("older turn") })
     }
 
-    @Test func archivedBotChatIsNeverReused() async throws {
-        let base = "agent:main:bighelp:bot-chat"
-        var row: Object = ["key": .string(base), "sessionId": .string("old"),
-            "agentId": .string("main"), "kind": .string("direct")]
-        let client = try gateway { method, fields in
-            switch method {
-            case "agents.list": return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
-            case "sessions.list": return .object(["sessions": .array([.object(row)])])
-            case "sessions.describe": return .object(["session": .object(row)])
-            case "sessions.patch":
-                #expect(fields["expectedSessionId"] == .string("old"))
-                row["archived"] = fields["archived"]
-                row["category"] = fields["category"]
-                return .object(["ok": .boolean(true)])
-            case "sessions.create":
-                #expect(fields["key"] == .string(base + "-1"))
-                return .object(["ok": .boolean(true), "key": .string(base + "-1"),
-                    "sessionId": .string("new"), "entry": .object(["sessionId": .string("new")])])
-            default: throw DirectHermesError.invalidResponse
+    @Test func unverifiedMainChatCannotCreateOrAttachAReplacement() async throws {
+        let key = "agent:studio:main"
+        let input: Object = ["profile": .string("default"), "openclaw_main": .boolean(true)]
+        let mismatches: [Object] = [["key": .string("agent:studio:bighelp:bot-chat")], ["agentId": .string("other")],
+                         ["kind": .string("group")], ["sessionId": .string("replaced")],
+                         ["isMain": .boolean(false)], ["isDock": .boolean(true)], ["isBackground": .boolean(true)]]
+        for mismatch in mismatches {
+            var creates = 0
+            let client = try gateway { method, fields in
+                switch method {
+                case "agents.list":
+                    return .object(["defaultId": .string("studio"), "mainKey": .string("main"), "scope": .string("per-sender"),
+                                    "agents": .array([.object(["id": .string("studio")])])])
+                case "sessions.describe":
+                    #expect(fields["key"] == .string(key))
+                    if creates == 0 { return .object(["session": .null]) }
+                    let row: Object = ["key": .string(key), "agentId": .string("studio"), "isMain": .boolean(true),
+                                       "kind": .string("direct"), "sessionId": .string("native")]
+                    return .object(["session": .object(row.merging(mismatch) { $1 })])
+                case "sessions.create":
+                    creates += 1
+                    #expect(fields["key"] == .string(key))
+                    return .object(["ok": .boolean(true), "key": .string(key), "sessionId": .string("native"),
+                                    "entry": .object(["sessionId": .string("native")])])
+                default: Issue.record("Unexpected write or fallback"); throw DirectHermesError.invalidResponse
+                }
             }
+            await #expect(throws: DirectHermesError.invalidResponse) { _ = try await client.rpc("session.create", input) }
+            #expect(creates == 1)
+            #expect(client.sessions.isEmpty && client.workspace.canonicalSessions.isEmpty)
         }
-        let input: Object = ["profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)]
-        let existing = try await client.rpc("session.create", input)
-        #expect(existing.object?["session_id"] == .string("old"))
-        _ = try await client.rpc("session.archive", ["session_id": .string("old"), "archived": .boolean(true)])
-        #expect(row["category"] == .string("bighelp-retired"))
-        let fresh = try await client.rpc("session.create", input)
-        #expect(fresh.object?["session_id"] == .string("new"))
-        #expect(client.workspace.canonicalSessions["default"] == "new")
-        #expect(client.sessions["old"]?.canonical == false)
     }
 
     @Test func slashCatalogUsesTextAliasesAndOmitsNativeOnlyCommands() async throws {

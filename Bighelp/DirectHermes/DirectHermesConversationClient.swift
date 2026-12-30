@@ -21,7 +21,12 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
 
     var supportedAttachmentKinds: Set<ChatAttachment.Kind> { [.file, .image] }
     var allowsLocalAgentReassignment: Bool { false }
-    var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    var usesOpenClaw: Bool {
+        // Workspace streams use a DirectHermesOwnedRPC lease wrapping the transport.
+        (rpc as? DirectHermesOwnedRPC)?.usesOpenClaw
+            ?? (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw
+            ?? (nativeWorkspaceAuthority?.providerID == "openclaw")
+    }
     let nativeWorkspaceAuthority: WorkspaceAuthority?
     let conversationID: String
     let profile: String
@@ -320,6 +325,8 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
             throw WorkspaceClientError.ownerChanged
         }
         workspaceRecord?.remoteSource = next.remoteSource
+        workspaceRecord?.openClawMain = next.openClawMain
+        if next.isMainChat { title = next.title }
     }
 
     func seedWorkspaceHistory(_ record: SessionRecord) throws {
@@ -329,6 +336,7 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
               DirectHermesIdentity.matches(record.remoteStoredID, storedID) else {
             throw WorkspaceClientError.ownerChanged
         }
+        if record.isMainChat || workspaceRecord?.isMainChat == true { title = record.title }
         workspaceRecord = record
         if let context = record.sessionContext,
            context.sessionId == conversationID,

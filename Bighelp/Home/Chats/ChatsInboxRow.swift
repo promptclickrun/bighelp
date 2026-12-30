@@ -61,11 +61,24 @@ struct ChatsInboxRow: Identifiable, Equatable {
     var canPin: Bool { isManagedHere }
     var canMarkUnread: Bool { isManagedHere && tracksUnread }
     /// Another computer's chat goes through the fleet's update call, which renames and archives.
-    var canRename: Bool { isManagedHere || isFleetChat }
-    var canArchive: Bool { isManagedHere || isFleetChat }
-    var isBotChat: Bool { !isGroup && title == "Bot Chat" }
+    var canRename: Bool { !isMainChat && (isManagedHere || isFleetChat) }
+    var canArchive: Bool { !isMainChat && (isManagedHere || isFleetChat) }
+    var isBotChat: Bool {
+        switch source {
+        case .session(let summary): summary.isBotChat
+        case .fleetChat(let chat): chat.isBotChat
+        case .fleetGroup: false
+        }
+    }
+    private var isMainChat: Bool {
+        switch source {
+        case .session(let summary): summary.isMainChat
+        case .fleetChat(let chat): chat.openClawMain == true
+        case .fleetGroup: false
+        }
+    }
     /// Move to Project… is for one bot's own chat, on a computer that can move chats.
-    var canMoveToProject: Bool { isManagedHere && !isGroup && memberIDs.count == 1 }
+    var canMoveToProject: Bool { isManagedHere && !isMainChat && !isGroup && memberIDs.count == 1 }
 
     var target: ChatsInboxTarget {
         switch source {
@@ -79,14 +92,14 @@ struct ChatsInboxRow: Identifiable, Equatable {
 extension ChatsInboxRow {
     init(session: SessionSummary, hostID: UUID?, isCode: Bool) {
         let isGroup = session.kind == .botMode || session.hostedRoomID != nil
-        let isBotChat = !isGroup && session.isBotChat
+        let primary = !isGroup && session.isPrimaryChat
         self.init(
             id: "here/" + session.id, source: .session(session), hostID: hostID, isOnComputerInUse: true,
             title: session.title, preview: session.preview, updatedAt: session.updatedAt,
             isPinned: session.isPinned, isUnread: session.isUnread, tracksUnread: session.tracksUnread,
             hasDraft: session.hasDraft, isActive: session.isActive, isGroup: isGroup, isCode: isCode,
             memberIDs: session.agentIDs, origin: session.origin, computerTag: nil,
-            activityKey: isBotChat ? session.agentIDs.first.map(BotChatActivityStore.liveKey) : nil,
+            activityKey: primary ? session.agentIDs.first.map(BotChatActivityStore.liveKey) : nil,
             projectName: session.workspaceName?.isEmpty == false ? session.workspaceName : nil,
             projectID: session.workspaceID
         )
@@ -99,7 +112,7 @@ extension ChatsInboxRow {
             updatedAt: chat.updatedAt, isPinned: chat.isPinned ?? false, isUnread: false, tracksUnread: false, hasDraft: false,
             isActive: chat.isActive, isGroup: false, isCode: false, memberIDs: [chat.profileID], origin: chat.origin,
             computerTag: computerTag,
-            activityKey: chat.title == "Bot Chat" ? FleetID.make(chat.hostID, chat.profileID) : nil
+            activityKey: chat.isPrimaryChat ? FleetID.make(chat.hostID, chat.profileID) : nil
         )
     }
 

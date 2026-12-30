@@ -1069,7 +1069,7 @@ struct ChatView: View {
                 Label("This chat", systemImage: "bubble.left")
             }
             .accessibilityIdentifier("chat.options.this-chat")
-            if onNewBotChat != nil || showsBotPageItem {
+            if onNewBotChat != nil || showsBotPageItem || model.isOpenClawMainChat {
                 Menu {
                     newChatItems
                     botPageItem
@@ -1184,7 +1184,7 @@ struct ChatView: View {
             }
             .accessibilityIdentifier("chat.info")
         }
-        if sessionCatalog != nil {
+        if sessionCatalog != nil, !model.isOpenClawMainChat {
             Button("Rename…", systemImage: "pencil", action: presentSessionTitleRename)
                 .disabled(isRenamingSessionTitle)
                 .accessibilityIdentifier("chat.rename")
@@ -1209,9 +1209,21 @@ struct ChatView: View {
         }
     }
 
-    /// A Bot Chat's New Bot Chat.
+    /// Main Chat may be shared by OpenClaw channels. Companion tools only run in
+    /// private Bighelp chats, so make the existing explicit New Chat action discoverable.
     @ViewBuilder
     private var newChatItems: some View {
+        if model.isOpenClawMainChat {
+            Button {
+                dismissKeyboard()
+                onNewChatTap()
+            } label: {
+                Text("New chat for Bighelp tools")
+                Text("Main Chat may be shared with other channels.")
+                Image(systemName: "lock")
+            }
+            .accessibilityIdentifier("chat.private-tools-new-chat")
+        }
         if let onNewBotChat {
             Button("New Bot Chat", systemImage: "arrow.trianglehead.counterclockwise") {
                 dismissKeyboard()

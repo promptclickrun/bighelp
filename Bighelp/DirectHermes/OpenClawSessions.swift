@@ -95,7 +95,7 @@ final class OpenClawSession {
     /// gone, with the copy it keeps for 30 days. Put away it is in Archived Chats, taken out in the list, to read.
     static let putAwayMark = "bighelp-archived", takenOutMark = "bighelp-unarchived"
     /// Someone put the chat away.
-    var isPutAway: Bool { row["archived"] == .boolean(true) && !isSwept }
+    var isPutAway: Bool { !canonical && row["archived"] == .boolean(true) && !isSwept }
 
     /// The branch of the chat's own worktree, while the Gateway has it or a copy of it. Deleting the chat deletes
     /// both, pushed or not (`sessions.delete` has no option for it, and the Gateway's next cleanup takes one that
@@ -116,38 +116,39 @@ final class OpenClawSession {
         ownedRuns.insert(run)
     }
 
-    static func isBotChatKey(_ key: String) -> Bool {
+    /// Earlier releases created private chats with these keys. Keep them as ordinary
+    /// conversations, including their existing labels, archived state and history.
+    static func isLegacyBotChat(_ key: String) -> Bool {
         key.range(of: #":bighelp:bot-chat(-[1-9][0-9]{0,5})?$"#, options: .regularExpression) != nil
     }
-    /// The bot has a newer Bot Chat than this one (`inventory`).
-    var superseded = false
-    var canonical: Bool { mayBeCanonical && !superseded }
-    var mayBeCanonical: Bool {
-        Self.isBotChatKey(key) && !isPutAway &&
-            !["bighelp-retired", "bighelp-hidden"].contains(row["category"]?.string ?? "")
+
+    /// Set only from a verified Gateway row and the corresponding agent's routing configuration.
+    var canonical = false
+    /// A fresh native row may classify an ordinary chat as Main after the routing configuration
+    /// changes. Protect it from edits even before the roster has verified its new canonical key.
+    var isProtectedMain: Bool {
+        canonical || row["isMain"] == .boolean(true) || row["classification"] == .string("main")
     }
-    /// A Bot Chat stays out of the list until someone shows it there. It is the bot's either way, as on Hermes.
-    var hidden: Bool {
-        canonical ? row["category"] != .string("bighelp-shown") : row["category"] == .string("bighelp-hidden")
-    }
+    // A previous Bot Chat may have been hidden from Chats because tapping the bot
+    // opened it. Once that tap opens Main, the old chat needs its own visible row.
+    var hidden: Bool { !canonical && !Self.isLegacyBotChat(key) && row["category"] == .string("bighelp-hidden") }
     var title: String {
-        if canonical { return "Bot Chat" }
-        let title = row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string ?? "New chat"
-        // The app knows a bot's ongoing chat by this exact title. One that was set aside keeps it on the
-        // Gateway, and shows as a Bot Chat set aside on Hermes does.
-        return title == "Bot Chat" ? SessionRecord.retiredBotChatTitle(at: lastActive) : title
-    }
-    private var lastActive: Date {
-        Date(timeIntervalSince1970: (row["lastActivityAt"]?.number ?? row["updatedAt"]?.number ?? 0) / 1000)
+        if canonical { return "Main Chat" }
+        let name = row["label"]?.string ?? row["displayName"]?.string ?? row["derivedTitle"]?.string
+        if Self.isLegacyBotChat(key), name == nil || name == "Bot Chat" {
+            let suffix = key.components(separatedBy: "bot-chat").last ?? ""
+            return suffix.isEmpty ? "Bot Chat (legacy)" : "Bot Chat (legacy \(suffix.dropFirst()))"
+        }
+        return name ?? "New chat"
     }
     var summary: Object {
         let updated = row["updatedAt"]?.number ?? 0
         var result: Object = [
             "id": .string(id), "session_key": .string(id), "profile": .string(profile),
             "title": .string(title), "source": .string("bighelp"), "is_active": .boolean(running),
-            "hidden": .boolean(hidden), "pinned": row["pinned"] ?? .boolean(false),
-            // The bot's own chat is never away: Hermes' sweep leaves it out, and the app takes an archived one
-            // as set aside.
+            "openclaw_main": .boolean(canonical), "hidden": .boolean(hidden), "pinned": row["pinned"] ?? .boolean(false),
+            // Preserve the Main Chat in the catalog even when the provider has paused it.
+            // Starting work on an archived Main Chat still requires a restore in OpenClaw.
             "archived": canonical ? .boolean(false) : row["archived"] ?? .boolean(false), "unread": row["unread"] ?? .boolean(false),
             "started_at": .number((row["createdAt"]?.number ?? updated) / 1000),
             "last_active": .number((row["lastActivityAt"]?.number ?? updated) / 1000)
@@ -164,7 +165,7 @@ final class OpenClawSession {
     func snapshot(omitted: Bool) -> JSON {
         var info: Object = [
             "profile_name": .string(profile), "stored_session_id": .string(id),
-            "running": .boolean(running), "title": .string(title),
+            "running": .boolean(running), "title": .string(title), "openclaw_main": .boolean(canonical),
             "service_tier": .string(row["effectiveFastMode"]?.boolean == true ? "priority" : "normal")
         ]
         info["model"] = row["model"]
@@ -234,7 +235,12 @@ extension OpenClawGateway {
         session.row = current
         sessions[id] = session
         keyIndex[key] = id
-        if session.canonical { workspace.canonicalSessions[profile] = id }
+        session.canonical = workspace.ownsMain(row, profile: profile)
+        if session.canonical {
+            workspace.canonicalSessions[profile] = id
+        } else if workspace.canonicalSessions[profile] == id {
+            workspace.canonicalSessions[profile] = nil
+        }
         return session
     }
 
@@ -262,7 +268,9 @@ extension OpenClawGateway {
     func refresh(_ session: OpenClawSession) async throws {
         let reply = try await call("sessions.describe", ["key": .string(session.key)])
         guard let row = reply.object?["session"]?.object, row["sessionId"]?.string == session.id,
-              row["key"]?.string == session.key, sessions[session.id] === session else {
+              row["key"]?.string == session.key, sessions[session.id] === session,
+              !session.canonical || workspace.ownsMain(row, profile: session.profile) else {
+            if session.canonical, sessions[session.id] === session { retire(session.id) }
             throw DirectHermesError.rpcRejected(code: 4001)
         }
         var current = live(row)
@@ -295,7 +303,7 @@ extension OpenClawGateway {
     /// so a chat made here stayed "New chat". Its name is the Gateway's own title for the message where the
     /// Gateway has a small model for such work, else the message's first line.
     func name(_ session: OpenClawSession, after text: String) {
-        guard !session.naming, session.key.contains(":bighelp:"), !OpenClawSession.isBotChatKey(session.key),
+        guard !session.naming, !session.canonical, session.key.contains(":bighelp:"), !OpenClawSession.isLegacyBotChat(session.key),
               session.row["label"]?.string == nil, session.row["displayName"]?.string == nil,
               methods.contains("sessions.patch"), let derived = OpenClawSession.derivedTitle(text) else { return }
         session.naming = true
@@ -312,8 +320,8 @@ extension OpenClawGateway {
                 title = written
             }
             // A chat's name is its label, which an agent may use once: a chat that starts as another did
-            // gets a number. "Bot Chat" is the name of the bot's own chat, whatever this one begins with.
-            let used = Set(sessions.values.filter { $0.profile == session.profile }.compactMap { $0.row["label"]?.string } + ["Bot Chat"])
+            // gets a number. Avoid suggesting the Main Chat’s name for a new conversation.
+            let used = Set(sessions.values.filter { $0.profile == session.profile }.compactMap { $0.row["label"]?.string } + ["Main Chat"])
             var number = 1
             for _ in 0..<4 {
                 while used.contains(number == 1 ? title : "\(title) \(number)") { number += 1 }
@@ -361,34 +369,73 @@ extension OpenClawGateway {
         guard let session = sessions[id], profile == nil || profile == session.profile else {
             throw DirectHermesError.rpcRejected(code: 4001, message: HermesRefusalMessage("not_found", openClaw: true))
         }
+        if session.canonical, !workspace.ownsMain(session.row, profile: session.profile) {
+            retire(id)
+            throw DirectHermesError.rpcRejected(code: 4001)
+        }
         return session
+    }
+
+    /// Main exists as a routing key before its first physical session. Only an explicit
+    /// open may materialize it, and only after the Gateway confirms that key is empty.
+    private func mainChat(_ profile: String, creatingWith intent: String? = nil) async throws -> OpenClawSession? {
+        let agents = try await workspace.roster(refresh: true)
+        guard let agent = agents.first(where: { $0.profile == profile }), let key = agent.mainSessionKey,
+              methods.contains("sessions.describe") else {
+            throw Self.kept("This Gateway has no verified Main Chat for this bot")
+        }
+        let request: Object = ["key": .string(key)]
+        var result = try await call("sessions.describe", request).object?["session"]
+        guard try await workspace.agent(profile).mainSessionKey == key else { throw WorkspaceClientError.ownerChanged }
+        var expectedID: String?
+        if result == .null {
+            if let previous = keyIndex[key] { retire(previous) }
+            workspace.canonicalSessions[profile] = nil
+            guard let intent else { return nil }
+            guard canSend, methods.contains("sessions.create") else { throw DirectHermesError.rpcRejected(code: 4030) }
+            // An explicit key is essential. Omit label, display name, model, category,
+            // workspace and parent so another client winning this race keeps its settings.
+            let made = try await untilStarted("sessions.create", [
+                "key": .string(key), "agentId": .string(agent.id), "idempotencyKey": .string(intent)
+            ]).object
+            guard made?["ok"] == .boolean(true), made?["key"] == .string(key),
+                  let id = made?["sessionId"]?.string, made?["entry"]?.object?["sessionId"] == .string(id) else {
+                throw DirectHermesError.invalidResponse
+            }
+            expectedID = id
+            result = try await call("sessions.describe", request).object?["session"]
+        }
+        guard let row = result?.object, agent.ownsMain(row), workspace.ownsMain(row, profile: profile),
+              expectedID == nil || row["sessionId"]?.string == expectedID else {
+            if let previous = keyIndex[key] { retire(previous) }
+            workspace.canonicalSessions[profile] = nil
+            throw DirectHermesError.invalidResponse
+        }
+        return try remember(row, profile: profile)
     }
 
     func create(_ params: Object, parent: OpenClawSession? = nil, side: Bool = false) async throws -> JSON {
         let profile = params["profile"]?.string ?? parent?.profile ?? "default"
-        let agent = try await workspace.agentID(profile)
         let intent = params["idempotency_key"]?.string ?? params["request_id"]?.string ?? UUID().uuidString
         guard let uuid = UUID(uuidString: intent) else { throw DirectHermesError.invalidResponse }
-        let canonical = params["hidden"]?.boolean == true && params["title"]?.string == "Bot Chat"
-        let namespace = side ? "bighelp-side" : "bighelp"
-        let prefix = "agent:\(agent):\(namespace):"
-        var key = prefix + uuid.uuidString.lowercased()
-        if canonical {
-            // Use the same key on every device until the user retires that
-            // chat. Never create over a previous chat's durable transcript.
-            let chats = try await inventory(profile)
-            if let existing = chats.first(where: \.canonical) {
-                existing.attached = true
-                return existing.snapshot(omitted: true)
+        if params["openclaw_main"] != nil {
+            guard params["openclaw_main"] == .boolean(true), parent == nil, !side else {
+                throw WorkspaceClientError.invalidRequest
             }
-            let used = Set(chats.map(\.key))
-            key = prefix + "bot-chat"
-            var index = 0
-            while used.contains(key) {
-                index += 1
-                key = prefix + "bot-chat-\(index)"
-            }
+            guard let session = try await mainChat(profile, creatingWith: intent) else { throw DirectHermesError.invalidResponse }
+            attachVerifiedSession(session)
+            // Another device could have opened the same key first. Never report an empty
+            // transcript just because this device asked for the first chat.
+            return session.snapshot(omitted: true)
         }
+        // A pending request from an earlier app version cannot create another private
+        // Bot Chat or claim a title as proof of the native conversation's identity.
+        if params["hidden"] == .boolean(true), params["title"] == .string("Main Chat") || params["title"] == .string("Bot Chat") {
+            throw WorkspaceClientError.invalidRequest
+        }
+        let agent = try await workspace.agentID(profile)
+        let namespace = side ? "bighelp-side" : "bighelp"
+        let key = "agent:\(agent):\(namespace):" + uuid.uuidString.lowercased()
         var request: Object = ["key": .string(key), "agentId": .string(agent), "idempotencyKey": .string(intent)]
         request["displayName"] = params["title"]
         if let folder = params["cwd"]?.string {
@@ -464,7 +511,8 @@ extension OpenClawGateway {
     /// Filter before applying Bighelp's offsets. Never include another bot's
     /// sessions, background workers, or a messaging channel's conversations.
     func inventory(_ profile: String) async throws -> [OpenClawSession] {
-        let agent = try await workspace.agentID(profile)
+        let owner = try await workspace.agent(profile)
+        let agent = owner.id
         var result: [OpenClawSession] = []
         var seen = Set<String>()
         var offset = 0
@@ -477,15 +525,8 @@ extension OpenClawGateway {
                 throw DirectHermesError.invalidResponse
             }
             for entry in rows {
-                guard let row = entry.object, row["agentId"]?.string == agent,
-                      let key = row["key"]?.string, key.hasPrefix("agent:\(agent):"),
-                      !key.hasPrefix("agent:\(agent):bighelp-side:"),
-                      !key.hasPrefix("agent:\(agent):bighelp-room:"),
-                      row["kind"]?.string == "direct", row["isBackground"]?.boolean != true,
-                      row["isDock"]?.boolean != true, row["sessionId"]?.string != nil,
-                      key.hasPrefix("agent:\(agent):bighelp:") || row["createdVia"]?.string == "operator"
-                        || row["isMain"]?.boolean == true,
-                      seen.insert(key).inserted else { continue }
+                guard let row = entry.object, owner.listsChat(row), let key = row["key"]?.string,
+                      row["sessionId"]?.string != nil, seen.insert(key).inserted else { continue }
                 result.append(try remember(row, profile: profile))
             }
             if envelope?["hasMore"]?.boolean != true { break }
@@ -494,12 +535,7 @@ extension OpenClawGateway {
             }
             offset = next
         } while true
-        // A Bot Chat archived and restored by another client says nowhere that it was retired. The one made
-        // last is the bot's: only one may be.
-        let botChats = result.filter(\.mayBeCanonical)
-        let current = botChats.max { ($0.row["createdAt"]?.number ?? 0, $0.key) < ($1.row["createdAt"]?.number ?? 0, $1.key) }
-        for chat in botChats { chat.superseded = chat !== current }
-        workspace.canonicalSessions[profile] = current?.id
+        workspace.canonicalSessions[profile] = result.first(where: \.canonical)?.id
         return result
     }
 
@@ -511,6 +547,9 @@ extension OpenClawGateway {
             // unclaimed activity or a background run.
             list = sessions.values.filter { $0.attached && (params["profile"] == nil || $0.profile == profile) }
                 .sorted { $0.id < $1.id }
+        } else if method == "session.list", params["openclaw_main"] == .boolean(true) {
+            // Title searches still return any chat the person named “Main Chat”.
+            list = try await mainChat(profile).map { [$0] } ?? []
         } else {
             list = try await inventory(profile)
         }
@@ -533,7 +572,7 @@ extension OpenClawGateway {
         let title = params["title"]?.string
         let matches = list.filter {
             (!$0.hidden || params["include_hidden"]?.boolean == true) &&
-                (title == nil || (title == "Bot Chat" ? $0.canonical : $0.title == title))
+                (title == nil || $0.title == title)
         }
         return .object(["sessions": .array(matches.dropFirst(max(0, params["offset"]?.integer ?? 0))
             .prefix(max(0, params["limit"]?.integer ?? 200)).map { .object($0.summary) })])
@@ -544,16 +583,26 @@ extension OpenClawGateway {
         guard fields["expected_revision"] == nil, fields["expected_generation"] == nil else {
             throw DirectHermesError.rpcRejected(code: 4090)
         }
+        let affectsMain = delete || fields["hidden"] != nil || fields["archived"] != nil || fields["title"] != nil
+        if affectsMain {
+            let refusal = delete ? "A bot's main chat can't be deleted" : "The Main Chat is managed by OpenClaw"
+            if session.isProtectedMain { throw Self.kept(refusal) }
+            // The key may have become Main since this row was listed. Check the live
+            // native identity and classification before any protected mutation, not on sends.
+            try await refresh(session)
+            if session.isProtectedMain { throw Self.kept(refusal) }
+        }
         var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(id)]
         if delete {
             try requireDeletable(session)
             if !scopes.contains("operator.admin") { patch["archivedOnly"] = .boolean(true) }
             let reply = try await call("sessions.delete", patch)
             guard reply.object?["deleted"]?.boolean == true else { throw DirectHermesError.invalidResponse }
-            keyIndex[session.key] = nil
-            sessions[id] = nil
-            if session.canonical { workspace.canonicalSessions[session.profile] = nil }
+            retire(id)
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
+        }
+        if OpenClawSession.isLegacyBotChat(session.key), fields["hidden"] == .boolean(true) {
+            throw Self.kept("Archive this older chat to put it away")
         }
         let mark = session.row["category"]?.string
         let isMarked = [OpenClawSession.putAwayMark, OpenClawSession.takenOutMark].contains(mark)
@@ -563,33 +612,16 @@ extension OpenClawGateway {
         }
         // The Gateway pins no archived chat, and one it archived itself would stay its own and not the person's.
         if fields["pinned"] == .boolean(true) || fields["archived"] == .boolean(true) { try await bringBack(session) }
+        if affectsMain, session.isProtectedMain { throw Self.kept("The Main Chat is managed by OpenClaw") }
         let title = fields["title"]?.string
-        if fields["hidden"] != nil || fields["archived"] != nil || (title != nil && session.canonical) {
-            try await refresh(session)
-        }
-        // Hermes takes a new name only for a Bot Chat that was shown in the list first.
-        let renames = title != nil && title != session.title
-        guard !renames || !session.canonical || !session.hidden else { throw DirectHermesError.rpcRejected(code: 4030) }
-        // Hermes keeps one chat of a name. The Gateway would take this one, and no chat would show it.
-        guard !renames || title != "Bot Chat" else {
-            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
-                "Bot Chat is the name of a bot's own chat. Choose another name", openClaw: true))
-        }
-        if renames { patch["label"] = title.map(JSON.string) }
-        // Archiving or renaming the Bot Chat retires it: the bot's next one is new. Showing it does not.
-        let isBotChat = OpenClawSession.isBotChatKey(session.key)
-        let retires = session.canonical && (fields["archived"] == .boolean(true) || renames)
-        let staysTheBots = session.canonical && !retires
-        let hides = fields["hidden"]?.boolean ?? false
-        let restores = fields["archived"] == .boolean(false) && isBotChat && !session.canonical
-        if retires || restores || (fields["hidden"] != nil && hides != session.hidden) {
+        if let title, title != session.title { patch["label"] = .string(title) }
+        if let hides = fields["hidden"]?.boolean, hides != session.hidden {
             // Preserve categories managed by other clients.
             if let category = session.row["category"]?.string,
                !["bighelp-hidden", "bighelp-retired", "bighelp-shown"].contains(category), !isMarked {
                 throw DirectHermesError.rpcRejected(code: 4090)
             }
-            patch["category"] = staysTheBots ? (hides ? .null : .string("bighelp-shown"))
-                : hides ? .string("bighelp-hidden") : isBotChat ? .string("bighelp-retired") : .null
+            patch["category"] = hides ? .string("bighelp-hidden") : .null
         }
         for key in ["pinned", "unread", "archived"] { patch[key] = fields[key] }
         if fields["archived"] != nil, isMarked, patch["category"] == nil { patch["category"] = .null }
@@ -605,9 +637,6 @@ extension OpenClawGateway {
                 if let expected = patch[field], (session.row[field] ?? .null) != expected {
                     throw DirectHermesError.rpcRejected(code: 4090)
                 }
-            }
-            if !session.canonical && workspace.canonicalSessions[session.profile] == id {
-                workspace.canonicalSessions[session.profile] = nil
             }
         }
         return receipt(session)
@@ -633,6 +662,9 @@ extension OpenClawGateway {
     /// Takes a chat that OpenClaw archived by itself out of the archive. The Gateway starts no work in an archived
     /// chat ("Restore it before starting new work"), and a worktree the chat had comes back with it.
     func bringBack(_ session: OpenClawSession) async throws {
+        if session.isProtectedMain, session.row["archived"] == .boolean(true) {
+            throw Self.kept("This Main Chat is archived. Restore it in OpenClaw before sending a message")
+        }
         guard session.isSwept else { return }
         do {
             let reply = try await call("sessions.patch", ["key": .string(session.key),
@@ -649,7 +681,7 @@ extension OpenClawGateway {
     /// The Gateway never deletes a bot's main chat, and deletes a chat that isn't archived only for an admin
     /// pairing. Said before anything is sent, in plain words.
     private func requireDeletable(_ session: OpenClawSession) throws {
-        if session.row["isMain"] == .boolean(true) {
+        if session.isProtectedMain {
             throw Self.kept("A bot's main chat can't be deleted")
         }
         if !scopes.contains("operator.admin"), session.row["archived"] != .boolean(true) {
@@ -711,7 +743,7 @@ extension OpenClawGateway {
         // A pin says "keep", as on Hermes, and the Gateway never deletes a bot's main chat. A chat with a
         // worktree goes only when someone picks it: its age says nothing about work that was never pushed.
         func mayGo(_ chat: OpenClawSession) -> Bool {
-            !chat.canonical && chat.row["pinned"] != .boolean(true) && chat.row["isMain"] != .boolean(true)
+            !chat.canonical && !OpenClawSession.isLegacyBotChat(chat.key) && chat.row["pinned"] != .boolean(true) && chat.row["isMain"] != .boolean(true)
                 && chat.worktreeBranch == nil
         }
         func remove(_ targets: [OpenClawSession]) async throws -> JSON {
@@ -770,7 +802,7 @@ extension OpenClawGateway {
                 throw WorkspaceClientError.unavailable(.unsupportedOperation)
             }
             let cutoff = (Date().timeIntervalSince1970 - days * 86_400) * 1_000
-            // The Bot Chat is the bot's ongoing chat, however long ago it last spoke.
+            // Retain Main and legacy Bot Chats regardless of the last activity date.
             let old = chats.filter {
                 mayGo($0) && (body["include_archived"] == .boolean(true) || $0.row["archived"] != .boolean(true))
                     && ($0.row["lastActivityAt"]?.number ?? $0.row["updatedAt"]?.number ?? .infinity) < cutoff
@@ -809,10 +841,8 @@ extension OpenClawGateway {
                 default: if session.isPutAway { return false }
                 }
                 if let prefix = q["cwd_prefix"]?.string, session.summary["cwd"]?.string?.hasPrefix(prefix) != true { return false }
-                // Archiving a Bot Chat hides it too. Archived Chats is the one place it can come back from.
-                let listed = !session.hidden || (q["archived"] == .string("only") && OpenClawSession.isBotChatKey(session.key))
-                if !listed { hidden += 1 }
-                return listed
+                if session.hidden { hidden += 1 }
+                return !session.hidden
             }.sorted { lhs, rhs in
                 let date = q["order"]?.string == "created" ? "createdAt" : "updatedAt"
                 return (lhs.row[date]?.number ?? 0) > (rhs.row[date]?.number ?? 0)

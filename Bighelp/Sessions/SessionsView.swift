@@ -835,7 +835,7 @@ struct SessionsView: View {
             }
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if model.canManageConversation(session) {
+            if model.canManageConversation(session), !session.isMainChat {
                 if model.canDeleteConversation {
                     Button(role: .destructive) {
                         actionDialog = .delete(session)
@@ -869,7 +869,7 @@ struct SessionsView: View {
 
     /// One agent's own chat, on a computer that can move chats.
     private func canMoveToProject(_ session: SessionSummary) -> Bool {
-        projectMove != nil && session.kind == .direct && session.agentIDs.count == 1
+        projectMove != nil && !session.isMainChat && session.kind == .direct && session.agentIDs.count == 1
     }
 
     /// Move to Project…, showing the project the chat is in now, as the chat's ⋯ menu does,
@@ -896,15 +896,17 @@ struct SessionsView: View {
     @ViewBuilder
     private func sessionActions(_ session: SessionSummary, model: SessionsModel) -> some View {
         if model.canManageConversation(session) {
-            Button {
-                renameDraft = session.title
-                actionDialog = .rename(session)
-            } label: {
-                Label("Rename", systemImage: "pencil")
-            }
-            .accessibilityIdentifier("session.action.rename.\(session.id)")
+            if !session.isMainChat {
+                Button {
+                    renameDraft = session.title
+                    actionDialog = .rename(session)
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .accessibilityIdentifier("session.action.rename.\(session.id)")
 
-            moveToProjectButton(session)
+                moveToProjectButton(session)
+            }
 
             Button {
                 performMutation(sessionID: session.id) {
@@ -927,23 +929,25 @@ struct SessionsView: View {
                 .accessibilityIdentifier("session.action.unread.\(session.id)")
             }
 
-            Button {
-                performMutation(sessionID: session.id) {
-                    try await model.archiveSession(id: session.id)
-                }
-            } label: {
-                Label("Archive", systemImage: "archivebox")
-            }
-            .accessibilityIdentifier("session.action.archive.\(session.id)")
-
-            if model.canDeleteConversation {
-                Divider()
-                Button(role: .destructive) {
-                    actionDialog = .delete(session)
+            if !session.isMainChat {
+                Button {
+                    performMutation(sessionID: session.id) {
+                        try await model.archiveSession(id: session.id)
+                    }
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label("Archive", systemImage: "archivebox")
                 }
-                .accessibilityIdentifier("session.action.delete.\(session.id)")
+                .accessibilityIdentifier("session.action.archive.\(session.id)")
+
+                if model.canDeleteConversation {
+                    Divider()
+                    Button(role: .destructive) {
+                        actionDialog = .delete(session)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("session.action.delete.\(session.id)")
+                }
             }
         }
     }
@@ -952,12 +956,13 @@ struct SessionsView: View {
     /// `sessionActions` as a pinned tile's right-click menu (see `MacTileMenu`).
     private func macPinnedMenu(_ session: SessionSummary, model: SessionsModel) -> [MacTileMenu.Item] {
         guard model.canManageConversation(session), !mutatingSessionIDs.contains(session.id) else { return [] }
-        var items = [
-            MacTileMenu.Item(title: "Rename", systemImage: "pencil") {
+        var items: [MacTileMenu.Item] = []
+        if !session.isMainChat {
+            items.append(MacTileMenu.Item(title: "Rename", systemImage: "pencil") {
                 renameDraft = session.title
                 actionDialog = .rename(session)
-            },
-        ]
+            })
+        }
         if canMoveToProject(session) {
             items.append(MacTileMenu.Item(title: "Move to Project…", systemImage: "folder") {
                 projectMoveTarget = session
@@ -977,6 +982,7 @@ struct SessionsView: View {
                 }
             })
         }
+        guard !session.isMainChat else { return items }
         items.append(MacTileMenu.Item(title: "Archive", systemImage: "archivebox") {
             performMutation(sessionID: session.id) {
                 try await model.archiveSession(id: session.id)
@@ -1155,68 +1161,7 @@ struct SessionsView: View {
                                     .buttonStyle(.plain)
                                     .disabled(mutatingSessionIDs.contains(session.id))
                                     .contextMenu {
-                                        if model.canManageConversation(session) {
-                                            Button {
-                                                renameDraft = session.title
-                                                actionDialog = .rename(session)
-                                            } label: {
-                                                Label("Rename", systemImage: "pencil")
-                                            }
-                                            .accessibilityIdentifier("session.action.rename.\(session.id)")
-
-                                            moveToProjectButton(session)
-
-                                            Button {
-                                                performMutation(sessionID: session.id) {
-                                                    try await model.setSessionPinned(
-                                                        id: session.id,
-                                                        pinned: !session.isPinned
-                                                    )
-                                                }
-                                            } label: {
-                                                Label(
-                                                    session.isPinned ? "Unpin" : "Pin",
-                                                    systemImage: session.isPinned ? "pin.slash" : "pin"
-                                                )
-                                            }
-                                            .accessibilityIdentifier("session.action.pin.\(session.id)")
-
-                                            if session.tracksUnread {
-                                                Button {
-                                                    performMutation(sessionID: session.id) {
-                                                        try await model.setSessionUnread(
-                                                            id: session.id,
-                                                            unread: !session.isUnread
-                                                        )
-                                                    }
-                                                } label: {
-                                                    Label(
-                                                        session.isUnread ? "Mark Read" : "Mark Unread",
-                                                        systemImage: session.isUnread ? "message" : "message.badge"
-                                                    )
-                                                }
-                                                .accessibilityIdentifier("session.action.unread.\(session.id)")
-                                            }
-
-                                            Button {
-                                                performMutation(sessionID: session.id) {
-                                                    try await model.archiveSession(id: session.id)
-                                                }
-                                            } label: {
-                                                Label("Archive", systemImage: "archivebox")
-                                            }
-                                            .accessibilityIdentifier("session.action.archive.\(session.id)")
-
-                                            if model.canDeleteConversation {
-                                                Divider()
-                                                Button(role: .destructive) {
-                                                    actionDialog = .delete(session)
-                                                } label: {
-                                                    Label("Delete", systemImage: "trash")
-                                                }
-                                                .accessibilityIdentifier("session.action.delete.\(session.id)")
-                                            }
-                                        }
+                                        sessionActions(session, model: model)
                                     }
                                     if index < section.sessions.count - 1 {
                                         Divider().padding(.vertical, BighelpTokens.space12)

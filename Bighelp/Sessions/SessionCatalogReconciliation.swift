@@ -134,6 +134,7 @@ enum SessionCatalogReconciliation {
         var promoted = local
         promoted.remoteStoredID = incoming.remoteStoredID
         promoted.remoteSource = incoming.remoteSource
+        promoted.openClawMain = incoming.openClawMain
         promoted.agentIDs = incoming.agentIDs
         return promoted
     }
@@ -190,6 +191,9 @@ enum SessionCatalogReconciliation {
         let hasSameTranscriptOwner = (local.remoteStoredID == merged.remoteStoredID
             && DirectHermesIdentity.sameSessionSource(local.remoteSource, merged.remoteSource))
             || hasExactNativeAppIdentity
+        if hasSameTranscriptOwner, local.agentIDs == merged.agentIDs, merged.openClawMain == nil {
+            merged.openClawMain = local.openClawMain
+        }
         if hasSameTranscriptOwner, local.agentIDs == merged.agentIDs,
            let roster = local.sessionSubagents,
            roster.updatedAt >= (merged.sessionSubagents?.updatedAt ?? 0) {
@@ -329,13 +333,13 @@ enum SessionCatalogReconciliation {
         // Prior builds unconditionally set `hasAcceptedMessage = true` on every Bot Chat and cached
         // that to disk. When an authoritative host refresh confirms a Bot Chat has no messages,
         // preview, or active work, clear the stale cached flag so unchatted bots leave Chats.
-        let clearStaleEmptyBotChat = incoming.isBotChat
+        let clearStaleEmptyPrimaryChat = incoming.isPrimaryChat
             && !local.isActive
             && !incoming.hasAcceptedMessage
             && merged.items.isEmpty
             && (local.catalogPreview ?? "").isEmpty
             && (incoming.catalogPreview ?? "").isEmpty
-        merged.hasAcceptedMessage = (!clearStaleEmptyBotChat && hasSameTranscriptOwner && local.hasAcceptedMessage)
+        merged.hasAcceptedMessage = (!clearStaleEmptyPrimaryChat && hasSameTranscriptOwner && local.hasAcceptedMessage)
             || incoming.hasAcceptedMessage
             || merged.items.contains(where: { $0.role == .human })
         if hasSameTranscriptOwner && !preferIncomingTranscript {

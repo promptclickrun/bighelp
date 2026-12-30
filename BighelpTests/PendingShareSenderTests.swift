@@ -32,6 +32,27 @@ struct PendingShareSenderTests {
 
     private var savedIDs: [String] { inbox.entries().map(\.id) }
 
+    @Test func onlyHermesCanReuseATitledBotChatOrFallBackToANewOne() async throws {
+        let legacy = SessionRecord(id: "old", kind: .direct, agentIDs: ["alpha"], title: "Bot Chat")
+        let main = try await PendingShareSender.ongoingID(for: "alpha", needsMain: true, cached: [legacy]) { id in
+            #expect(id == "alpha")
+            return "native"
+        }
+        #expect(main == "native")
+        let hermes = try await PendingShareSender.ongoingID(for: "alpha", needsMain: false, cached: [legacy]) { _ in
+            throw WorkspaceClientError.invalidResponse
+        }
+        #expect(hermes == "old")
+        for needsMain in [true, false] {
+            let expected: PendingShareSender.Failure = needsMain ? .unreachable : .noOngoingChat
+            await #expect(throws: expected) {
+                _ = try await PendingShareSender.ongoingID(for: "alpha", needsMain: needsMain, cached: []) { _ in
+                    throw WorkspaceClientError.invalidResponse
+                }
+            }
+        }
+    }
+
     private func placement(_ id: String) -> PendingSharePlacement? {
         guard case .share(_, let placement)? = inbox.entries().first(where: { $0.id == id }) else { return nil }
         return placement

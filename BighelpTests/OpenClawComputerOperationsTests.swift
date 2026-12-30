@@ -380,7 +380,7 @@ struct OpenClawComputerOperationsTests {
         #expect(stats.messages == 3)
         let listed = try await client.sessions(profileID: "clerk")
         #expect(Set(listed.map(\.id)) == [Self.blankOne, Self.blankTwo, Self.appleOrder, Self.pearOrder, Self.botChat])
-        #expect(listed.filter(\.hidden).map(\.id) == [Self.botChat])
+        #expect(listed.filter(\.hidden).isEmpty)
         #expect(listed.filter(\.archived).map(\.id) == [Self.appleOrder])
     }
 
@@ -483,19 +483,20 @@ struct OpenClawComputerOperationsTests {
 
     /// The bot's OpenClaw main chat: the Gateway never deletes it.
     @Test func theBotsMainChatNeverStopsACleanUp() async throws {
-        let main: Object = ["isMain": .boolean(true)]
-        let (scripted, client) = try chats(change: [Self.pearOrder: main, Self.blankOne: main])
-        let empty = try await client.prepareEmptyDelete(profileID: "clerk")
+        let main: Object = ["key": .string("agent:clerk:main"), "isMain": .boolean(true), "classification": .string("main")]
+        let (_, blank) = try chats(change: [Self.blankOne: main])
+        let empty = try await blank.prepareEmptyDelete(profileID: "clerk")
         #expect(empty.count == 1)
-        #expect(try await client.deleteEmpty(reviewed: empty).deleted == 1)
+        #expect(try await blank.deleteEmpty(reviewed: empty).deleted == 1)
+        let (scripted, client) = try chats(change: [Self.pearOrder: main])
         #expect(try await client.preparePrune(profileID: "clerk", filter: .init()).sessions.isEmpty)
         // Picked by hand, it is refused by name before any chat beside it goes.
         let before = deletions(scripted)
         let review = try await client.prepareBulkDelete(profileID: "clerk", sessionIDs: [Self.appleOrder, Self.pearOrder])
         let words = try await refusal { try await client.deleteBulk(reviewed: review) }
-        #expect(words == "“pear order” is the bot's main chat and can't be deleted. Take it out of the selection")
+        #expect(words == "“Main Chat” is the bot's main chat and can't be deleted. Take it out of the selection")
         #expect(deletions(scripted) == before)
-        #expect(try await client.statistics(profileID: "clerk").total == 4)
+        #expect(try await client.statistics(profileID: "clerk").total == 5)
     }
 
     /// A chat that starts to work between the review and its turn.

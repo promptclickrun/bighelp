@@ -402,10 +402,28 @@ extension PendingShareSender {
         }
     }
 
+    /// Only Hermes names its primary chat by title. OpenClaw must verify the current agent’s
+    /// Main key on every try. A failed lookup must never redirect the share to New chat.
+    static func ongoingID(for agentID: String, needsMain: Bool, cached: [SessionRecord],
+                          resolve: @MainActor (String) async throws -> String) async throws -> String {
+        if !needsMain, let saved = cached.first(where: { $0.isBotChat && $0.agentIDs == [agentID] }) {
+            return saved.id
+        }
+        do {
+            return try await resolve(agentID)
+        } catch let error as WorkspaceClientError where !needsMain && gaveNone(error) {
+            log.notice("No ongoing chat to give: \(String(describing: error), privacy: .public)")
+            throw Failure.noOngoingChat
+        } catch {
+            throw Failure.unreachable
+        }
+    }
+
     /// The live path: the computer in use, as Shortcuts reach it, and its default bot. `botChat`
     /// gives the bot's ongoing chat, made when it has none (`WorkspaceConnectionStore.openCanonicalSession`).
     static func live(_ workspace: @escaping @MainActor () async throws -> BighelpShortcutWorkspace,
                      scope: @escaping @MainActor () -> String?,
+                     isOpenClaw: @escaping @MainActor () -> Bool = { false },
                      botChat: @escaping @MainActor (_ agentID: String) async throws -> String) -> Open {
         { earlier, into in
             let connected: BighelpShortcutWorkspace
@@ -416,14 +434,15 @@ extension PendingShareSender {
             } catch {
                 throw Failure.unreachable
             }
-            guard let scope = scope() else { throw Failure.notReady }
+            guard let initialScope = scope() else { throw Failure.notReady }
+            let needsMain = isOpenClaw()
             // The bot the widgets, and so the share sheet, name (`BighelpWidgetSnapshotPublisher`).
             guard let agent = connected.agents.resolvedAgent(explicitID: nil) ?? connected.agents.profiles.first else {
                 throw Failure.needsReview
             }
             let target = { (opened: (sessionID: String, chat: ChatModel)) in
                 Target(chat: opened.chat,
-                       destination: PendingShareDestination(scope: scope, agentID: agent.id, sessionID: opened.sessionID),
+                       destination: PendingShareDestination(scope: initialScope, agentID: agent.id, sessionID: opened.sessionID),
                        agentName: agent.name, flush: { connected.featureStore.flushChatPersistence() })
             }
             // A chat this computer has, opened the way a tap opens it, then ready for a message. Only a
@@ -439,40 +458,28 @@ extension PendingShareSender {
                 return (id, chat)
             }
             if into == .botChat {
-                // The one the app has saved, as a tap on the bot opens it; else the computer's, which
-                // makes one when the bot has none.
-                let saved = connected.catalog.records.first { $0.isBotChat && $0.agentIDs == [agent.id] }?.id
-                var id = saved
-                if id == nil {
-                    do {
-                        id = try await botChat(agent.id)
-                    } catch let error as WorkspaceClientError where gaveNone(error) {
-                        // Some computers can't give a bot its ongoing chat, and a busy one says so the
-                        // same way: tried again, and the last try goes to a new chat.
-                        log.notice("No ongoing chat to give: \(String(describing: error), privacy: .public)")
-                        throw Failure.noOngoingChat
-                    } catch {
-                        throw Failure.unreachable
-                    }
+                let id = try await ongoingID(for: agent.id, needsMain: needsMain,
+                                             cached: connected.catalog.records, resolve: botChat)
+                // Never another chat in its place: readyChat makes one for a chat it doesn't know.
+                guard scope() == initialScope, let record = connected.catalog.session(id: id), record.kind == .direct,
+                      !needsMain || record.isMainChat, record.agentIDs == [agent.id] else {
+                    log.notice("Ongoing chat not in the chat list")
+                    throw Failure.unreachable
                 }
-                if let id {
-                    // Never another chat in its place: `readyChat` makes one for a chat it doesn't know.
-                    guard let record = connected.catalog.session(id: id), record.kind == .direct,
-                          record.agentIDs == [agent.id] else {
-                        log.notice("Ongoing chat not in the chat list")
+                do {
+                    let opened = try await open(id)
+                    guard scope() == initialScope, !needsMain || opened.chat.isOpenClawMainChat else {
                         throw Failure.unreachable
                     }
-                    do {
-                        return target(try await open(id))
-                    } catch {
-                        log.notice("Ongoing chat didn't connect: \(String(describing: error), privacy: .public)")
-                        throw Failure.unreachable
-                    }
+                    return target(opened)
+                } catch {
+                    log.notice("Ongoing chat didn't connect: \(String(describing: error), privacy: .public)")
+                    throw Failure.unreachable
                 }
             }
             // Never the bot's ongoing chat: an earlier try in that mode put it there.
-            let reused = earlier.flatMap { $0.scope == scope && $0.agentID == agent.id ? $0.sessionID : nil }
-                .flatMap { id in connected.catalog.session(id: id).flatMap { $0.isBotChat ? nil : id } }
+            let reused = earlier.flatMap { $0.scope == initialScope && $0.agentID == agent.id ? $0.sessionID : nil }
+                .flatMap { id in connected.catalog.session(id: id).flatMap { $0.isPrimaryChat ? nil : id } }
             do {
                 // The earlier try's chat, unless it was used since (the person found it, or its bot
                 // wrote): then a new one.

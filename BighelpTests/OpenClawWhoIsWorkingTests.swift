@@ -10,7 +10,12 @@ struct OpenClawWhoIsWorkingTests {
     typealias JSON = BighelpJSONValue
     typealias Object = [String: JSON]
 
-    static let botChatKey = "agent:main:bighelp:bot-chat"
+    /// Reuse the recorded runs with the keys and classification of the native Main Chats.
+    private static func asMain(_ recorded: String) -> String {
+        recorded.replacingOccurrences(of: ":bighelp:bot-chat", with: ":main")
+            .replacingOccurrences(of: #""isMain":false"#, with: #""isMain":true"#)
+            .replacingOccurrences(of: #""classification":"direct""#, with: #""classification":"main""#)
+    }
 
     /// `sessions.list {activeOnly: true}` with nothing running.
     static let idle = #"""
@@ -63,7 +68,7 @@ struct OpenClawWhoIsWorkingTests {
             case "sessions.list":
                 #expect(params["activeOnly"] == .boolean(true))
                 return try OpenClawScriptedGateway.json(active)
-            case "question.list": return try OpenClawScriptedGateway.json(active == Self.waiting ? Self.question : #"{"questions":[]}"#)
+            case "question.list": return try OpenClawScriptedGateway.json(active == Self.asMain(Self.waiting) ? Self.asMain(Self.question) : #"{"questions":[]}"#)
             case "exec.approval.list", "plugin.approval.list": return .array([])
             default: throw DirectHermesError.invalidResponse
             }
@@ -83,10 +88,16 @@ struct OpenClawWhoIsWorkingTests {
         #expect(scripted.methods == ["sessions.list"])
     }
 
-    @Test func aWorkingBotSaysWhichToolItIsIn() async throws {
+    @Test func aLegacyBotChatDoesNotReportMainChatActivity() async throws {
         let scripted = try watcher(Self.working)
-        _ = try scripted.events(Self.runBegan)
-        _ = try scripted.events(Self.toolBegan)
+        #expect(try await states(scripted).compactMap { $0["state"]?.string } == ["idle", "idle"])
+        #expect(scripted.methods == ["sessions.list"])
+    }
+
+    @Test func aWorkingBotSaysWhichToolItIsIn() async throws {
+        let scripted = try watcher(Self.asMain(Self.working))
+        _ = try scripted.events(Self.asMain(Self.runBegan))
+        _ = try scripted.events(Self.asMain(Self.toolBegan))
         #expect(try await states(scripted) == [
             ["agentId": .string("default"), "state": .string("working"), "tool": .string("terminal")],
             ["agentId": .string("helper"), "state": .string("working")]])
@@ -94,17 +105,17 @@ struct OpenClawWhoIsWorkingTests {
         #expect(Set(scripted.methods).isSubset(of: ["sessions.list", "exec.approval.list", "plugin.approval.list", "question.list"]))
         #expect(scripted.gateway.sessions.isEmpty)
         // The step ended with its run: the next turn must not start in the old tool.
-        _ = try scripted.events(Self.runStopped)
-        _ = try scripted.events(Self.toolEnded)
+        _ = try scripted.events(Self.asMain(Self.runStopped))
+        _ = try scripted.events(Self.asMain(Self.toolEnded))
         #expect(try await states(scripted, ["default"]).first?["tool"] == nil)
     }
 
     @Test func aBotThatAsksAQuestionNeedsYou() async throws {
-        let scripted = try watcher(Self.waiting)
+        let scripted = try watcher(Self.asMain(Self.waiting))
         #expect(try await states(scripted) == [["agentId": .string("default"), "state": .string("idle")],
                                                ["agentId": .string("helper"), "state": .string("waiting")]])
         // A pairing that may not answer questions is not told one waits: the bot reads as working.
-        let reader = try watcher(Self.waiting, scopes: ["operator.read"])
+        let reader = try watcher(Self.asMain(Self.waiting), scopes: ["operator.read"])
         #expect(try await states(reader, ["helper"]) == [["agentId": .string("helper"), "state": .string("working")]])
         #expect(reader.methods == ["sessions.list"])
     }
@@ -113,13 +124,13 @@ struct OpenClawWhoIsWorkingTests {
         let scripted = try OpenClawScriptedGateway(methods: ["openclaw.approval.list", "approval.resolve"],
                                                    scopes: ["operator.read", "operator.approvals"])
         scripted.answer = { method, _ in
-            if method == "sessions.list" { return try OpenClawScriptedGateway.json(Self.working) }
+            if method == "sessions.list" { return try OpenClawScriptedGateway.json(Self.asMain(Self.working)) }
             guard method == "openclaw.approval.list" else { throw DirectHermesError.invalidResponse }
             let expiry: JSON = .integer(Int(Date.now.timeIntervalSince1970 * 1_000) + 60_000)
             return .array([
-                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string(Self.botChatKey),
+                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string("agent:main:main"),
                        "runId": .string("37069521-47e9-4119-a06e-f2e42e1c03df")])]),
-                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string("agent:helper:bighelp:bot-chat"),
+                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string("agent:helper:main"),
                        "runId": .string("not-the-active-run")])])])
         }
         #expect(try await states(scripted) == [["agentId": .string("default"), "state": .string("waiting")],

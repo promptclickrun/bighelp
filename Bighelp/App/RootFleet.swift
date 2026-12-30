@@ -282,7 +282,7 @@ extension RootShellView {
                 storedSessionID: sessionCatalog.session(id: summary.id)?.remoteStoredID ?? summary.id,
                 appSessionID: summary.id, title: summary.title, preview: summary.preview,
                 updatedAt: summary.updatedAt, isActive: summary.isActive, origin: summary.origin,
-                isPinned: summary.isPinned
+                isPinned: summary.isPinned, openClawMain: summary.openClawMain
             )
         }
         let agentRows = key.agents.map { profile in

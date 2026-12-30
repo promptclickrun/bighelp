@@ -41,6 +41,33 @@ final class OpenClawWorkspace {
         let id: String
         let profile: String
         let row: Object
+        let mainSessionKey: String?
+
+        /// The Gateway also classifies shared, channel and background rows. Never infer a
+        /// bot's conversation from a label, a key suffix, or the default agent alone.
+        func ownsMain(_ session: Object) -> Bool {
+            guard let mainSessionKey else { return false }
+            return session["agentId"] == .string(id) && session["key"] == .string(mainSessionKey)
+                && session["isMain"] == .boolean(true) && session["kind"] == .string("direct")
+                && session["sessionId"]?.string?.isEmpty == false
+                && (session["classification"] == nil || session["classification"] == .string("main"))
+                && session["isBackground"] != .boolean(true) && session["isDock"] != .boolean(true)
+        }
+
+        /// The literal "main" can be an alias even when a different suffix is configured.
+        /// It must never slip through as a separate, editable operator-created chat.
+        func listsChat(_ session: Object) -> Bool {
+            let prefix = "agent:\(id):"
+            guard let key = session["key"]?.string, key.hasPrefix(prefix),
+                  session["agentId"] == .string(id), session["kind"] == .string("direct"),
+                  session["isBackground"] != .boolean(true), session["isDock"] != .boolean(true),
+                  !key.hasPrefix(prefix + "bighelp-side:"), !key.hasPrefix(prefix + "bighelp-room:") else { return false }
+            if key == mainSessionKey || key == prefix + "main" || session["isMain"] == .boolean(true) {
+                return ownsMain(session)
+            }
+            return key.hasPrefix(prefix + "bighelp:") || session["createdVia"] == .string("operator")
+        }
+
         var model: (provider: String, id: String) {
             OpenClawWorkspace.splitModel(row["model"]?.object?["primary"]?.string ?? row["model"]?.string)
         }
@@ -71,6 +98,11 @@ final class OpenClawWorkspace {
         guard let primary = envelope?["defaultId"]?.string, !rows.isEmpty, rows.count <= 128 else {
             throw WorkspaceClientError.invalidResponse
         }
+        // agents.list reports the effective routing configuration. A global session is
+        // shared across agents and cannot safely stand in for an individual bot's chat.
+        let main = envelope?["mainKey"]?.string
+        let perAgent = envelope?["scope"] == .string("per-sender")
+            && main?.wholeMatch(of: /[a-z0-9._-]{1,128}/) != nil
         var names = Set<String>()
         let result = try rows.map { row -> Agent in
             guard let id = row["id"]?.string, id.utf8.count <= 64,
@@ -81,11 +113,15 @@ final class OpenClawWorkspace {
             // Escape names reserved by the app without conflating two real agents.
             let profile = id == primary ? "default" : (["all", "default"].contains(id) ? "oc." + id : id)
             guard names.insert(profile).inserted else { throw WorkspaceClientError.invalidResponse }
-            return Agent(id: id, profile: profile, row: row)
+            return Agent(id: id, profile: profile, row: row,
+                         mainSessionKey: perAgent ? main.map { "agent:\(id):\($0)" } : nil)
         }
         guard names.contains("default") else { throw WorkspaceClientError.unavailable(.identityContextUnavailable) }
         if !directory.isEmpty, directory.first(where: { $0.profile == "default" })?.id != primary {
             throw WorkspaceClientError.ownerChanged
+        }
+        for previous in directory where result.first(where: { $0.profile == previous.profile })?.mainSessionKey != previous.mainSessionKey {
+            canonicalSessions[previous.profile] = nil
         }
         directory = result
         return result
@@ -93,6 +129,10 @@ final class OpenClawWorkspace {
 
     /// The app's name for a bot the roster has listed; nil for one it hasn't.
     func listedProfile(_ agentID: String) -> String? { directory.first { $0.id == agentID }?.profile }
+
+    func ownsMain(_ row: Object, profile: String) -> Bool {
+        directory.first(where: { $0.profile == profile })?.ownsMain(row) == true
+    }
 
     func agent(_ profile: String) async throws -> Agent {
         let agents = try await roster()
@@ -218,7 +258,8 @@ final class OpenClawWorkspace {
                 ?? (ephemeralAvatars[agent.id] != nil)),
         ]
         if let key = canonicalSessions[agent.profile] {
-            row["canonical_session"] = .object(["id": .string(key)])
+            row["canonical_session"] = .object(["id": .string(key), "profile": .string(agent.profile), "title": .string("Main Chat"),
+                                                 "openclaw_main": .boolean(true)])
         }
         if let skillCount {
             row["skill_count"] = .integer(skillCount)

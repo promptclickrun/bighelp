@@ -436,9 +436,12 @@ change in both repos.
   make, and a name is a `label`, unique per agent (`name`). Recorded answers:
   `BighelpTests/Fixtures/OpenClawChat` (`OpenClawChatKeepsTests`); `OpenClawRecording(ordered: false)` answers
   requests the adapter makes beside a turn.
-- **One Bot Chat per bot on OpenClaw:** the app knows a bot's ongoing chat by its title alone (`isBotChat`), and a
-  chat keeps the title it was made with on the Gateway. So `OpenClawSession.title` gives "Bot Chat" only to the
-  `canonical` one, the newest that wasn't retired, and any other the title of one set aside, as on Hermes.
+- **OpenClaw Main Chat** uses the Gateway's effective `agents.list` scope and main key for the actual agent.
+  Verify `sessions.describe` against that agent, key, `isMain` and physical session ID. A reset can change the
+  ID while keeping the key. Global scope has no separate Main Chat per agent. Never select one by title,
+  use a legacy `bighelp:bot-chat` receipt, or fall through to New chat. Existing Bighelp conversations keep
+  their own history and IDs. The app's `openclaw_main` flag and display title stay local. Hermes still uses
+  its own Bot Chat registry. Keep the plugin's private tools out of a potentially shared Main Chat.
 - **A read that failed after an OpenClaw restart says nothing:** the Gateway takes connections some seconds before
   its plugin's routes answer (503). Keep what was known and ask again for a while (`OpenClawGatewayStatus`).
 - **A reply's time comes from the phone until a reread:** Hermes' live events carry no time, and nothing reads
@@ -620,9 +623,9 @@ change in both repos.
   in a new chat or in the bot's ongoing chat as Settings › Chat › From other apps › Shares go to says
   (`PendingShareTarget`, #1071; kept in the app group so the sheet's line names it, a new chat until changed),
   the share into that chat's message box, then `send`, so the ledger below owns it as it owns every share. The
-  ongoing chat is found as a bot tap finds it: the saved Bot Chat, else `openCanonicalSession` (which makes one
-  when the bot has none). A computer that refuses one (its gateway can't store it) gets the share in a new chat,
-  as the tap then opens the latest chat or a new one; only a lost connection makes it wait.
+  ongoing chat is found as a bot tap finds it. On OpenClaw, verify Main Chat each time and wait for review
+  if it cannot be verified. On Hermes, use the saved Bot Chat or `openCanonicalSession`. A Hermes host
+  that refuses one gets the share in a new chat. A lost connection makes it wait.
   It is the person's own chat, so the share goes in only while its message box is empty (`isFree`: Send takes
   the whole box) and waits otherwise (`Failure.busy`: not a try, looked at again every 30 s while the app is
   open, then the review after ten minutes); while the bot works there it goes to Hermes' queue

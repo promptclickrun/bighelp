@@ -100,7 +100,9 @@ extension DirectHermesConversationClient {
     /// the speaker. Later turns read the note when they reach the model, well after the message
     /// lands, so they go at once (a far host added round trips to each).
     func noteSpeaker() async {
-        guard let speakerNote, let speaker = speakerNote.speaker else { return }
+        // OpenClaw's Main Chat may also carry messages from channels. The private
+        // Bighelp companion deliberately excludes it from speaker notes and tools.
+        guard workspaceRecord?.isMainChat != true, let speakerNote, let speaker = speakerNote.speaker else { return }
         let agentID = profile, storedID = storedID, generation = generation
         let note = Task { @MainActor [weak self] in
             // A failed or refused note, or one that lands after the chat moved to another

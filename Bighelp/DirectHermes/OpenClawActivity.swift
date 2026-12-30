@@ -1,7 +1,7 @@
 import Foundation
 
 extension OpenClawGateway {
-    /// The plugin's `agents/activity` answer from what the Gateway lists: each bot's Bot Chat state
+    /// The plugin's `agents/activity` answer from what the Gateway lists: each bot's Main Chat state
     /// and the work it left running. No chat is opened, resumed or read to learn it.
     func botActivity(_ payload: Object) async throws -> Object {
         guard let asked = payload["agentIds"]?.array?.compactMap(\.string), !asked.isEmpty, asked.count <= 64 else {
@@ -16,17 +16,11 @@ extension OpenClawGateway {
         var seen = Set<String>()
         for profile in asked where seen.insert(profile).inserted {
             // A bot that isn't on this computer is left out: the app shows nothing for it.
-            guard let agent = agents.first(where: { $0.profile == profile })?.id else { continue }
-            let prefix = "agent:\(agent):"
-            let mine = active.filter { $0["agentId"] == .string(agent) && $0["key"]?.string?.hasPrefix(prefix) == true }
+            guard let agent = agents.first(where: { $0.profile == profile }) else { continue }
+            let prefix = "agent:\(agent.id):"
+            let mine = active.filter { $0["agentId"] == .string(agent.id) && $0["key"]?.string?.hasPrefix(prefix) == true }
             var row: Object = ["agentId": .string(profile), "state": .string("idle")]
-            let botChat = mine.first { chat in
-                guard let key = chat["key"]?.string, key.hasPrefix(prefix + "bighelp:"), let id = chat["sessionId"]?.string else {
-                    return false
-                }
-                return sessions[id]?.superseded != true && OpenClawSession(id: id, profile: profile, key: key, row: chat).canonical
-            }
-            if let key = botChat?["key"]?.string {
+            if let key = mine.first(where: { agent.ownsMain($0) })?["key"]?.string {
                 // A bot that asks has a run that waits, so the four lists are read only now.
                 if waiting == nil { waiting = await waitingChats(active: active) }
                 if waiting?.contains(key) == true {

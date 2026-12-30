@@ -479,6 +479,31 @@ struct FleetStoreTests {
 
     // MARK: Reading a host's session list
 
+    @Test func primaryChatActionsAndActivityUseHostAndAgentIdentity() throws {
+        func chat(_ title: String, main: Bool?, host: UUID, agent: String) throws -> FleetChat {
+            var fields: [String: BighelpJSONValue] = [
+                "id": .string("stored"), "title": .string(title), "started_at": .number(1_790_000_000)
+            ]
+            fields["openclaw_main"] = main.map(BighelpJSONValue.boolean)
+            return try #require(RegistryFleetReader.chat(.object(fields), hostID: host, profileID: agent, live: [:]))
+        }
+        let main = try chat("Main Chat", main: true, host: studio, agent: "writer")
+        let restored = try JSONDecoder().decode(FleetChat.self, from: JSONEncoder().encode(main))
+        let row = ChatsInboxRow(fleetChat: restored, computerTag: nil)
+        #expect(row.activityKey == FleetID.make(studio, "writer"))
+        #expect(!row.isBotChat && !row.canRename && !row.canArchive)
+        for title in ["Main Chat", "Bot Chat", "Bot Chat (legacy)"] {
+            let ordinary = try chat(title, main: false, host: studio, agent: "writer")
+            let other = ChatsInboxRow(fleetChat: ordinary, computerTag: nil)
+            #expect(other.activityKey == nil && !other.isBotChat)
+            #expect(other.canRename && other.canArchive)
+        }
+        let hermes = try chat("Bot Chat", main: nil, host: home, agent: "writer")
+        let bot = ChatsInboxRow(fleetChat: hermes, computerTag: nil)
+        #expect(bot.activityKey == FleetID.make(home, "writer") && bot.activityKey != row.activityKey)
+        #expect(bot.isBotChat && bot.canRename && bot.canArchive)
+    }
+
     @Test func sessionRowsBecomeChatsWithWhatTheyAreDoingNow() throws {
         let row: BighelpJSONValue = .object([
             "id": .string("abc"), "title": .string("Trip"), "preview": .string("Book the flight"),

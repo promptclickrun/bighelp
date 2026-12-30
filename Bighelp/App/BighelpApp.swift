@@ -484,6 +484,7 @@ struct BighelpApp: App {
         let shortcuts = composition.shortcutService
         let live = PendingShareSender.live({ try await shortcuts.connectedWorkspace(needs: .chats) },
                                            scope: { connections.owner?.cacheScopeID },
+                                           isOpenClaw: { connections.workspace?.usesOpenClaw == true },
                                            botChat: { agentID in
             guard let owner = connections.owner else { throw WorkspaceClientError.ownerChanged }
             return try await connections.openCanonicalSession(agentID, owner)

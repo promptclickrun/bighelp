@@ -192,8 +192,8 @@ session take text only, so + offers no attachments for them. The To row, the lis
 first message is sent.
 
 A chat is a pushed page with one header: Back, the bot (its face and name; a tap opens its bot page) and ⋯. Tapping a
-bot on the Bots view opens what Settings › Chat › A bot opens says: its ongoing Bot Chat (the same conversation as
-Hermes Desktop's bot entry), your last chat with it, or a new chat; Ask and Needs you open the Bot Chat. A group
+bot on the Bots view follows Settings › Chat › A bot opens. Choose its ongoing chat (Main Chat on OpenClaw,
+Bot Chat on Hermes), your last chat with it, or a new chat. Ask and Needs you open the ongoing chat. A group
 chat's name opens its Group Settings (Chat Info for a group Hermes doesn't run). The line under the name says the
 agent's activity while it works, and otherwise the chat's title when Settings › Chat › Chat title is on (off by
 default; never "New chat" or "Bot Chat"). The bot page is the same for every bot from every door: a chat's header,
@@ -530,9 +530,11 @@ selected agent's default for new chats. Fast Mode may cost more. Read the host's
 unknown modes stay labeled as host-managed. A model/provider without verified support shows Unavailable and a
 reason, not an effective On switch. A running reply locks chat speed changes just like model and reasoning.
 
-Agent entries (including the Bots view and Show every computer) use the canonical Bot Chat resolver. New chat still
-creates an ordinary conversation, and picking a saved chat still opens that exact conversation. A failed Bot Chat
-lookup offers a retry rather than silently falling back to an unrelated chat; stale navigation results are ignored.
+For an OpenClaw bot's ongoing chat, Bighelp opens that agent's existing Main Chat on the selected Gateway.
+The Gateway owns the name and session. Bighelp displays “Main Chat” and leaves out Rename, Archive, Move
+and New Bot Chat. Older Bighelp Bot Chats remain separate in Chats or Archived Chats. A failed Main Chat
+lookup leaves the person in place. Hermes keeps Bot Chat and New Bot Chat. On both hosts, New chat creates
+a separate conversation and selecting a saved chat opens its own history.
 
 A chat's model and thinking level (`ChatModelSummaryRow`) show at the top of a chat's Info and at the top of
 the context pop-up, each with Change into Model settings. Showing them reads the level once, never while the agent

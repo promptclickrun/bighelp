@@ -965,6 +965,7 @@ final class ChatModel {
             sessionTodos = nil
             taskDrawer = nil
         }
+        if session.isMainChat || sourceSession?.isMainChat == true { sessionTitle = session.title }
         sourceSession = session
         if let snapshot = session.sessionTodos { reconcileTodos(snapshot) }
         companionHistoryRevision &+= 1
@@ -1058,6 +1059,8 @@ final class ChatModel {
               previous.remoteStoredID.map({ Data($0.utf8) }) == next.remoteStoredID.map({ Data($0.utf8) }),
               ownsReferenceSession(previous) else { return false }
         sourceSession?.remoteSource = next.remoteSource
+        sourceSession?.openClawMain = next.openClawMain
+        if next.isMainChat { sessionTitle = next.title }
         return true
     }
 
@@ -1086,6 +1089,7 @@ final class ChatModel {
             sourceSession.agentIDs = [agentID]
             sourceSession.remoteStoredID = nil
             sourceSession.remoteSource = nil
+            sourceSession.openClawMain = nil
             self.sourceSession = sourceSession
         }
         persistSession()

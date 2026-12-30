@@ -356,6 +356,8 @@ extension NativeWorkspaceSessionBridge {
         var source = record
         let canSeedContext = DirectHermesIdentity.matches(record.remoteStoredID, stored)
         source.remoteStoredID = stored
+        source.openClawMain = resolved.record.openClawMain
+        if source.isMainChat { source.title = resolved.record.title }
         if !canSeedContext { source.sessionContext = nil }
         source.sessionRuntime = resolved.record.sessionRuntime ?? source.sessionRuntime
         try adapter.seedWorkspaceHistory(source)
@@ -378,6 +380,10 @@ extension NativeWorkspaceSessionBridge {
             !self.retired && self.connections.owner == owner && self.streams[record.id]?.lease === lease
         }
         source.remoteStoredID = adapter.storedID
+        if let refreshed = adapter.workspaceRecord, let main = refreshed.openClawMain {
+            source.openClawMain = main
+            source.title = refreshed.title
+        }
         if let refreshedTodos = streams[record.id]?.record.sessionTodos,
            refreshedTodos.supersedes(source.sessionTodos) {
             source.sessionTodos = refreshedTodos

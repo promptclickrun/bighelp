@@ -103,11 +103,19 @@ extension RootShellView {
         openCanonicalAgentChat(agent.id)
     }
 
-    /// The tapped agent's Bot Chat; if the host can't give one, its latest chat or a new one.
+    private var opensOpenClawMain: Bool {
+        workspaceConnections?.workspace?.usesOpenClaw
+            ?? workspaceConnections?.hosts.selectedHost?.isOpenClaw
+            ?? (currentWorkspaceOwner?.isOpenClaw == true)
+    }
+
+    /// OpenClaw resolves the configured Main Chat on each tap, including after a reconnect.
+    /// Hermes can use a saved Bot Chat or fall back to the latest chat.
     /// `startsVoice` opens voice on it. Cancelled only when the person moves on (another
     /// screen, tab or computer).
     func openCanonicalAgentChat(_ profileID: String, startsVoice: Bool = false, dissolvesOutgoing: Bool = false) {
-        let saved = sessionCatalog.records.first(where: { $0.isBotChat && $0.agentIDs == [profileID] })
+        let needsMain = opensOpenClawMain
+        let saved = needsMain ? nil : sessionCatalog.records.first { $0.isBotChat && $0.agentIDs == [profileID] }
         // The opening loader covers the lookup and the chat's first load if they're slow.
         let opening = simpleBotsChatOpening.begin(
             agentID: profileID, name: agents.profiles.first { $0.id == profileID }?.name,
@@ -119,13 +127,20 @@ extension RootShellView {
             simpleBotsChatOpening.endIfNothingOpened(opening)
             return
         }
-        guard let owner = currentWorkspaceOwner else {
+        guard let owner = currentWorkspaceOwner, !needsMain || owner.isOpenClaw else {
             simpleBotsChatOpening.endIfNothingOpened(opening)
             actionErrorMessage = String(localized: "Connect to this computer to open the bot’s chat.")
             return
         }
         let originTab = appState.selectedTab
         let originPath = appState.path
+        let unavailable: @MainActor @Sendable () -> Void = {
+            if needsMain {
+                actionErrorMessage = String(localized: "Couldn’t open this bot’s Main Chat. Try again.")
+            } else {
+                openLatestAgentChat(profileID, startsVoice: startsVoice, dissolvesOutgoing: dissolvesOutgoing)
+            }
+        }
         let lookup = canonicalChatCoordinator.open(profileID: profileID, owner: owner, resolve: { profile, expectedOwner in
             // Demo data only when no real computer is selected (tests add real ones to a demo launch).
             if usesWorkspaceFixtures, workspaceConnections?.isDirectSelected != true {
@@ -142,14 +157,12 @@ extension RootShellView {
                 && appState.selectedTab == originTab && appState.path == originPath
         }, present: { id in
             guard let record = sessionCatalog.session(id: id), record.kind == .direct,
-                  record.agentIDs == [profileID] else {
-                openLatestAgentChat(profileID, startsVoice: startsVoice, dissolvesOutgoing: dissolvesOutgoing)
+                  record.agentIDs == [profileID], !needsMain || record.isMainChat else {
+                unavailable()
                 return
             }
             showAgentChat(record, startsVoice: startsVoice, dissolvesOutgoing: dissolvesOutgoing)
-        }, failed: {
-            openLatestAgentChat(profileID, startsVoice: startsVoice, dissolvesOutgoing: dissolvesOutgoing)
-        })
+        }, failed: unavailable)
         Task { @MainActor in
             await lookup.value
             simpleBotsChatOpening.endIfNothingOpened(opening)
@@ -194,7 +207,7 @@ extension RootShellView {
 
     /// This chat › New Bot Chat, offered only in an agent's Bot Chat.
     func botChatRestart(_ conversationID: String) -> (() -> Void)? {
-        guard let record = sessionCatalog.session(id: conversationID), record.isBotChat else { return nil }
+        guard !opensOpenClawMain, let record = sessionCatalog.session(id: conversationID), record.isBotChat else { return nil }
         return { startNewBotChat(record) }
     }
 
@@ -204,7 +217,7 @@ extension RootShellView {
     /// (`NewChatCoordinator`); the rename and the computer making the next Bot Chat happen behind it.
     /// They once came first, and the old chat sat there for seconds with no sign of anything (#940).
     func startNewBotChat(_ record: SessionRecord) {
-        guard let agentID = record.agentIDs.first else { return }
+        guard !opensOpenClawMain, record.isBotChat, let agentID = record.agentIDs.first else { return }
         let origin = appState.path
         let signIn = currentWorkspaceOwner?.signIn
         runNewChatStart(retry: { startNewBotChat(record) }) {

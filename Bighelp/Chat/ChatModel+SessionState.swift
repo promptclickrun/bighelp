@@ -71,7 +71,7 @@ extension ChatModel {
                 observedAt: isLive ? Date() : .distantPast
             ))
         }
-        if let title = snapshot.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if !isOpenClawMainChat, let title = snapshot.title?.trimmingCharacters(in: .whitespacesAndNewlines),
            !title.isEmpty {
             sessionTitle = title
         }
@@ -360,7 +360,9 @@ extension ChatModel {
 }
 
 extension ChatModel {
-    /// What an untitled chat holds until Hermes names it, and what every agent's home chat is called.
+    var isOpenClawMainChat: Bool { sourceSession?.isMainChat == true }
+
+    /// What an untitled chat holds until Hermes names it, and the title of a Hermes bot's home chat.
     static let titlesThatNameNoChat: Set<String> = ["New chat", "Bot Chat"]
 
     static func headerSessionTitle(from title: String) -> String? {

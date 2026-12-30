@@ -3,6 +3,20 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.104
+
+### New
+
+- **Connected computer controls:** steer a reply more than once, queue messages, stop waiting messages, compact a chat, and use planning commands on supported computers.
+- **More tools for bots:** see helpers and their background commands, open a bot's files, set up projects, and manage chat cleanup and the gateway. The optional Bighelp companion adds cards, scheduled work, questions and approvals.
+- **Voice options:** use the voices and speech models the computer offers. Read longer replies aloud, or listen with your computer.
+
+### Fixed
+
+- **Chat history:** resetting a chat keeps its old and new messages separate. Long replies stay whole when you reopen them. Reactions refresh without reading the entire chat again.
+- **Sending after a stop:** queued messages keep their text. A failed, stopped or reconnected chat can accept the next message.
+- **Cards and instructions:** large cards render correctly. A card with an error tells the bot what to fix. Outdated instruction edits are refused, and new bots with the same name keep separate identities.
+
 ## 2.6.103
 
 ### New

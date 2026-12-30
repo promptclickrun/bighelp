@@ -563,10 +563,18 @@ private final class OpenClawDiscoveryModel {
     let service: OpenClawAdministration
     let plugins: OpenClawPluginsModel
     var loadedQuery: C.Query?
-    var items: [C.Item] = [], categories: [C.Category] = [], featured: [C.Item] = [], trending: [C.Item] = [], official: [C.Item] = []
+    var items: [C.Item] = []
+    var categories: [C.Category] = []
+    var featured: [C.Item] = []
+    var trending: [C.Item] = []
+    var official: [C.Item] = []
     var cursor: String?
-    var loading = false, failed = false, localLoading = false, localFailed = false
-    var localSkills: [C.LocalSkill] = [], toolGroups: [C.ToolGroup] = []
+    var loading = false
+    var failed = false
+    var localLoading = false
+    var localFailed = false
+    var localSkills: [C.LocalSkill] = []
+    var toolGroups: [C.ToolGroup] = []
     private var generation = UUID()
     init(service: OpenClawAdministration, host: String) {
         self.service = service; self.plugins = OpenClawPluginsModel(service: service, host: host)
@@ -640,7 +648,10 @@ private struct OpenClawDiscoveryDetailView: View {
     let selection: C.Item
     let profileName: String
     @State private var detail: C.Detail?
-    @State private var failed = false, busy = false, review = false, completed = false
+    @State private var failed = false
+    @State private var busy = false
+    @State private var review = false
+    @State private var completed = false
     @State private var message: String?
 
     var body: some View {

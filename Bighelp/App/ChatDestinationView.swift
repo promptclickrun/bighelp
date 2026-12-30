@@ -402,7 +402,12 @@ struct ChatDestinationView: View {
         .environment(\.openURL, chatOpenURLAction)
         .background(ResponseHapticsSurface(controller: responseHaptics))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .toolbar(.hidden, for: .navigationBar)
+        #if DEBUG
+        .background {
+            Color.clear.accessibilityElement().accessibilityIdentifier("chat.safe-area")
+                .allowsHitTesting(false)
+        }
+        #endif
         .overlay {
             // Navigation destinations sit above the root shell, so the root
             // edge gesture surface cannot receive a swipe while a chat is
@@ -410,10 +415,11 @@ struct ChatDestinationView: View {
             // through the same user-configured actions as the root shell.
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    chatEdgeGestureSurface(
-                        side: .left,
-                        containerWidth: geometry.size.width
-                    )
+                    // The default Chats gesture commits on release even after a cancelled pop.
+                    // Leave the leading edge to native Back here. Keep explicit custom actions.
+                    if activityBar == .inline || settings.leftEdgeSwipeAction != .sessions {
+                        chatEdgeGestureSurface(side: .left, containerWidth: geometry.size.width)
+                    }
                     Spacer(minLength: 0)
                     chatEdgeGestureSurface(
                         side: .right,
@@ -941,6 +947,7 @@ struct ChatDestinationView: View {
         isNativeAttentionPresented = true
     }
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.bighelpActivityBar) private var activityBar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
 

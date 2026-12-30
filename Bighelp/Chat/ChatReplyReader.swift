@@ -180,6 +180,7 @@ struct ChatSpeakReplyButton: View {
     let replyReader: ChatReplyReader
     let makeHostReplySpeech: @MainActor () -> (any VoiceSpeechOutput)?
     let rate: Float
+    var inToolbar = false
     @BighelpThemeReader private var theme
 
     var body: some View {
@@ -194,14 +195,19 @@ struct ChatSpeakReplyButton: View {
                     replyReader.toggleSpeaking(reply, rate: rate, makeOutput: makeHostReplySpeech)
                 }
             } label: {
-                Image(systemName: isReading ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.bighelp(.body).weight(.semibold))
-                    .foregroundStyle(theme.primaryText)
-                    .frame(width: HeaderButtonMetrics.glass, height: HeaderButtonMetrics.glass)
-                    .contentShape(Circle())
-                    .bighelpNavigationGlass(in: Circle(), isInteractive: true)
-                    .padding(HeaderButtonMetrics.slop)
-                    .contentShape(.rect)
+                let symbol = isReading ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                if inToolbar {
+                    Label(isReading ? "Stop reading the reply" : "Read the newest reply", systemImage: symbol)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.bighelp(.body).weight(.semibold))
+                        .foregroundStyle(theme.primaryText)
+                        .frame(width: HeaderButtonMetrics.glass, height: HeaderButtonMetrics.glass)
+                        .contentShape(Circle())
+                        .bighelpNavigationGlass(in: Circle(), isInteractive: true)
+                        .padding(HeaderButtonMetrics.slop)
+                        .contentShape(.rect)
+                }
             }
             .buttonStyle(.plain)
             .disabled(isSending)

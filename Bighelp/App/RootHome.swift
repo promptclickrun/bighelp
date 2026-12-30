@@ -486,21 +486,26 @@ struct HomeBars: ViewModifier {
     let tint: Color
 
     @Environment(\.bighelpScreen) private var screen
+    @Environment(\.bighelpVerticalBarEdge) private var verticalBarEdge
     @Environment(\.bighelpSplitColumn) private var splitColumn
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var showsBar: Bool {
-        isAtRoot && !isKeyboardVisible && !BighelpPlatform.usesTabOrnament && !screen.usesSideBar
+    private var placesWithList: Bool {
+        screen.placesGoWithTheList(listIsShown: splitColumn?.isShown == true)
     }
 
-    /// Where the system's strip carries the places, or nothing when the list beside the page does.
-    private var showsStripTabs: Bool {
-        isAtRoot && !isKeyboardVisible && screen.usesSideBar
-            && !screen.placesGoWithTheList(listIsShown: splitColumn?.isShown == true)
+    private var activityBar: BighelpActivityBar {
+        BighelpActivityBar(edge: placesWithList ? nil : verticalBarEdge, isCurrent: isAtRoot)
+    }
+
+    private var showsBar: Bool {
+        isAtRoot && !isKeyboardVisible && !BighelpPlatform.usesTabOrnament
+            && activityBar == .inline && !placesWithList
     }
 
     func body(content: Content) -> some View {
         content
+            .environment(\.bighelpActivityBar, activityBar)
             #if os(visionOS)
             // Beside the window, not along its bottom edge by the close control.
             .ornament(visibility: isAtRoot ? .visible : .hidden,
@@ -517,8 +522,10 @@ struct HomeBars: ViewModifier {
             }
             // The iPhone Duo: the places go down the side strip with the screen's own buttons.
             .toolbar {
-                if showsStripTabs {
-                    HomeStripTabs(selection: selection, items: items, onNewChat: onNewChat,
+                if activityBar == .active && !isKeyboardVisible {
+                    // Bots and Chats already offer New chat in the Add menu on this bar.
+                    HomeStripTabs(selection: selection, items: items,
+                                  onNewChat: selection.wrappedValue == .conversations ? nil : onNewChat,
                                   selectedTint: selectedTint, tint: tint)
                 }
             }

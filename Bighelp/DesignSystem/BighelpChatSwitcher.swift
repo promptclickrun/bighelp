@@ -54,8 +54,34 @@ struct BighelpChatSwitcherColumn: View {
     let stops: [BighelpChatSwitcherStop]
 
     @State private var taps = 0
+    @Environment(\.bighelpActivityBar) private var activityBar
 
     var body: some View {
+        if activityBar == .active {
+            Menu {
+                ForEach(stops.prefix(BighelpChatSwitcher.limit)) { stop in
+                    Button {
+                        guard !stop.isCurrent else { return }
+                        BighelpKeyboard.dismiss()
+                        stop.open()
+                    } label: {
+                        Text(stop.title)
+                        if !stop.state.isEmpty { Text(stop.state) }
+                        if stop.isCurrent { Image(systemName: "checkmark") }
+                    }
+                    .accessibilityIdentifier("chat-switcher.stop")
+                }
+            } label: {
+                Label("Switch chats", systemImage: "bubble.left.and.bubble.right")
+            }
+            .menuOrder(.fixed)
+            .accessibilityIdentifier("chat-switcher")
+        } else {
+            faces
+        }
+    }
+
+    private var faces: some View {
         VStack(spacing: BighelpTokens.space4) {
             ForEach(stops.prefix(BighelpChatSwitcher.limit)) { stop in
                 Button {

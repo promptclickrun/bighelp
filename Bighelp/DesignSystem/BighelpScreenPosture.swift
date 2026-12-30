@@ -30,8 +30,14 @@ enum BighelpScreenPosture: String, Equatable, Sendable {
         isPhone: Bool,
         horizontal: UserInterfaceSizeClass?,
         vertical: UserInterfaceSizeClass?,
-        size: CGSize
+        size: CGSize,
+        verticalBarEdge: HorizontalEdge? = nil
     ) -> BighelpScreenPosture {
+        // A rotated outer display can be compact in height. The bar's actual edge is a
+        // stronger signal than the aspect of the window, including in Split View.
+        if verticalBarEdge != nil {
+            return horizontal == .regular && vertical == .regular ? .open : .cover
+        }
         guard isPhone, size.width > 0, size.height > 0 else { return .standard }
         // Only the inner screen gives a phone regular width and height; any other iPhone on its
         // side is compact height.
@@ -162,8 +168,34 @@ struct BighelpScreenGeometry: Equatable, Sendable {
     }
 }
 
+/// A screen revealed under an interactive Back swipe already has its final layout. Only the
+/// destination at the top of the stack contributes items. SwiftUI owns their presentation and
+/// overflow, so there is no asynchronous anchor or timeout that can expire during a long swipe.
+enum BighelpActivityBar: Equatable, Sendable {
+    case inline, reserved, active
+
+    init(edge: HorizontalEdge?, isCurrent: Bool) {
+        self = edge == nil ? .inline : (isCurrent ? .active : .reserved)
+    }
+}
+
 extension EnvironmentValues {
     @Entry var bighelpScreen = BighelpScreenGeometry()
+    @Entry var bighelpActivityBar = BighelpActivityBar.inline
+
+    /// Read at the owning stack or destination. The detail and the list can have different bars.
+    var bighelpVerticalBarEdge: HorizontalEdge? {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        if #available(iOS 27.1, *) {
+            #if DEBUG
+            if BighelpScreenDebug.posture == .openUpright
+                || UserDefaults.standard.bool(forKey: "bighelp.debug.no-activity-bar") { return nil }
+            #endif
+            return toolbarVerticalEdge
+        }
+        #endif
+        return nil
+    }
 }
 
 /// Half-folded, the half under the fold belongs to no page: the screen's other half faces away, and
@@ -197,6 +229,7 @@ struct BighelpFoldBoundary: ViewModifier {
 /// Works out the posture from the window's size, size classes and the fold, and hands it to every
 /// screen, pushed chats included. Apply it outside the navigation stack, around the whole window.
 struct BighelpScreenPostureReader: ViewModifier {
+    @Environment(\.bighelpVerticalBarEdge) private var verticalBarEdge
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
@@ -222,7 +255,7 @@ struct BighelpScreenPostureReader: ViewModifier {
                 Self.measure(proxy, isRightToLeft: isRightToLeft)
             } action: { measured = $0 }
             .environment(\.bighelpScreen, Self.geometry(measured, horizontal: horizontalSizeClass,
-                                                        vertical: verticalSizeClass))
+                                                        vertical: verticalSizeClass, verticalBarEdge: verticalBarEdge))
             #if DEBUG
             .overlay(alignment: .topLeading) {
                 // The simulated fold, drawn so screenshots show what lies across it.
@@ -249,14 +282,15 @@ struct BighelpScreenPostureReader: ViewModifier {
     }
 
     static func geometry(_ measured: Measured, horizontal: UserInterfaceSizeClass?,
-                         vertical: UserInterfaceSizeClass?) -> BighelpScreenGeometry {
+                         vertical: UserInterfaceSizeClass?, verticalBarEdge: HorizontalEdge? = nil) -> BighelpScreenGeometry {
         var measured = measured
         if BighelpScreenDebug.withholdsOcclusion {
             measured.leadingOcclusion = nil
             measured.occlusion = nil
         }
         let posture = BighelpScreenDebug.posture ?? BighelpScreenPosture.classify(
-            isPhone: BighelpScreenPosture.isPhone, horizontal: horizontal, vertical: vertical, size: measured.size)
+            isPhone: BighelpScreenPosture.isPhone, horizontal: horizontal, vertical: vertical, size: measured.size,
+            verticalBarEdge: verticalBarEdge)
         let isLandscape = measured.size.width > measured.size.height
         // Everywhere but the Duo, only which way up the window is: resizing a Mac window or
         // dragging iPad's Split View doesn't redraw every screen that reads this.

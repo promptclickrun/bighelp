@@ -27,6 +27,7 @@ struct ChatHeaderLiveActivityPresentation: Equatable {
 struct ChatView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bighelpScreen) private var screen
+    @Environment(\.bighelpActivityBar) private var activityBar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.providerUsage) private var providerUsage
     @Environment(\.companionStore) private var companionStore
@@ -597,7 +598,22 @@ struct ChatView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            // Leave Back to NavigationStack so dragging back can be held, cancelled or completed.
+            .toolbar(activityBar == .inline ? .hidden : .visible, for: .navigationBar)
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if #available(iOS 27.1, *), activityBar == .active {
+                    chatToolbar
+                }
+            }
+            #endif
+            .background(alignment: .top) { sessionControlsAnchor }
+            .background(alignment: .topTrailing) {
+                if activityBar != .inline { contextWindowAnchor.frame(width: 1, height: 1) }
+            }
+            .modifier(ChatFastModeLoader(controls: model.runtimeControls,
+                                         isAllocating: model.isAwaitingAuthoritativeSessionAllocation))
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
             } action: { screenHeight = $0 }
@@ -657,10 +673,24 @@ struct ChatView: View {
 
     /// Each control samples the transcript, never an opaque toolbar slab.
     /// The table alone reserves the measured header and composer insets.
+    @ViewBuilder
     private var floatingHeader: some View {
+        if activityBar == .inline {
+            inlineHeader
+        } else if let toRow = newChat?.toRow {
+            toRow
+                .frame(maxWidth: horizontalSizeClass == .regular ? ChatCanvasLayout.regularLaneMaximumWidth : .infinity)
+                .frame(maxWidth: .infinity)
+                .background(theme.canvas)
+        } else {
+            // Keep the measurement alive on rotation, including the change from a header to zero.
+            Color.clear.frame(height: 0).allowsHitTesting(false)
+        }
+    }
+
+    private var inlineHeader: some View {
         let toRow = newChat?.toRow
         return pushedHeader(toRow: toRow)
-        .background(alignment: .bottom) { sessionControlsAnchor }
         .foregroundStyle(theme.primaryText)
         // The To row ends in its own line, and the people list starts right under it.
         .padding(.bottom, toRow == nil ? 8 : 0)
@@ -685,6 +715,41 @@ struct ChatView: View {
         resolvedIdentityParticipants.first?.stableID ?? model.memberIDs.first ?? agentName
     }
 
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    @available(iOS 27.1, *)
+    @ToolbarContentBuilder
+    private var chatToolbar: some ToolbarContent {
+        if newChat?.toRow == nil {
+            ToolbarItem(placement: .topBarPinnedTrailing) {
+                if model.isBotMode { groupConversationIdentityButton } else { simpleBotIdentityButton }
+            }
+            .axisBehavior(.verticalPreferred)
+            if model.isBotMode, let teamCallAction {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Team call", systemImage: "phone.fill") { teamCallAction.start() }
+                        .accessibilityIdentifier("chat.team-call")
+                }
+            }
+            if let speakReplyAction {
+                ToolbarItem(placement: .topBarTrailing) { speakReplyAction }
+                    .axisBehavior(.verticalPreferred)
+            }
+        }
+        if let attachmentAction {
+            ToolbarItem(placement: .bottomBar) {
+                ChatAttachmentMenu(model: model, perform: attachmentAction) {
+                    Label("Add to message", systemImage: "plus")
+                }
+                .accessibilityIdentifier("chat.attachment")
+                .disabled(model.isComposerAttachmentInputDisabled)
+            }
+            .axisBehavior(.verticalPreferred)
+            .visibilityPriority(.high)
+        }
+        ToolbarOverflowMenu { chatOptionItems }
+    }
+    #endif
+
     /// One home: Back, who the chat is with (a bot's pill opens its page) and ⋯; a new chat with
     /// nothing sent has its To row instead. Back pops to wherever the chat was opened from.
     private func pushedHeader(toRow: AnyView?) -> some View {
@@ -704,7 +769,8 @@ struct ChatView: View {
             model: model,
             replyReader: replyReader,
             makeHostReplySpeech: makeHostReplySpeech,
-            rate: replySpeechRate
+            rate: replySpeechRate,
+            inToolbar: activityBar != .inline
         ))
     }
 
@@ -877,8 +943,18 @@ struct ChatView: View {
             dismissKeyboard()
             homeChrome.onProfile(agentID)
         } label: {
-            ChatAgentIdentityPill(agentID: agentID, name: agentName, imageURL: participant?.imageURL,
-                                  sessionTitle: shownSessionTitle)
+            if activityBar == .inline {
+                ChatAgentIdentityPill(agentID: agentID, name: agentName, imageURL: participant?.imageURL,
+                                      sessionTitle: shownSessionTitle)
+            } else {
+                Label {
+                    Text(agentName)
+                    if let shownSessionTitle { Text(shownSessionTitle) }
+                } icon: {
+                    SimpleBotFace(agentID: agentID, name: agentName, imageURL: participant?.imageURL, size: 32)
+                }
+                .labelStyle(.iconOnly)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(agentName)
@@ -923,14 +999,18 @@ struct ChatView: View {
             dismissKeyboard()
             if let onGroupSettingsTap { onGroupSettingsTap() } else { onPeopleTap() }
         } label: {
-            ChatConversationIdentityLabel(
-                title: model.botModeRoomTitle,
-                subtitle: model.botModeLeadName.map { "Lead: \($0)" },
-                participants: resolvedIdentityParticipants,
-                theme: theme,
-                showsCaption: true,
-                memberCount: resolvedIdentityParticipants.count + 1
-            )
+            if activityBar == .inline {
+                ChatConversationIdentityLabel(
+                    title: model.botModeRoomTitle,
+                    subtitle: model.botModeLeadName.map { "Lead: \($0)" },
+                    participants: resolvedIdentityParticipants,
+                    theme: theme,
+                    showsCaption: true,
+                    memberCount: resolvedIdentityParticipants.count + 1
+                )
+            } else {
+                Label(model.botModeRoomTitle, systemImage: "person.2.fill")
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(model.botModeRoomTitle), \(groupParticipantSummary)")
@@ -979,51 +1059,56 @@ struct ChatView: View {
     /// One list: a Bot Chat's New Bot Chat, then This chat (with File changes), Model (Model & speed,
     /// Usage) and More (Bot page, Advanced). Folded, This chat, Agent and More hold all but Model &
     /// speed, so no level needs scrolling without reducing the font.
+    @ViewBuilder
+    private var chatOptionItems: some View {
+        if foldsChatOptions {
+            modelAndSpeedMenu
+            Menu {
+                chatItems
+            } label: {
+                Label("This chat", systemImage: "bubble.left")
+            }
+            .accessibilityIdentifier("chat.options.this-chat")
+            if onNewBotChat != nil || showsBotPageItem {
+                Menu {
+                    newChatItems
+                    botPageItem
+                } label: {
+                    Label("Bot", systemImage: "person.crop.circle")
+                }
+                .accessibilityIdentifier("chat.options.agent")
+            }
+            Menu {
+                // Here, not in This chat: four rows there need scrolling at the largest sizes.
+                fileChangesMenuItem
+                usageMenu
+                advancedMenu
+            } label: {
+                Label("More", systemImage: "ellipsis")
+            }
+            .accessibilityIdentifier("chat.options.more")
+        } else {
+            // Lines, not titles, between the groups: titles made the list taller than iOS lets a
+            // menu grow, so it scrolled.
+            Section { newChatItems }
+            Section {
+                chatItems
+                fileChangesMenuItem
+            }
+            Section {
+                modelAndSpeedMenu
+                usageMenu
+            }
+            Section {
+                botPageItem
+                advancedMenu
+            }
+        }
+    }
+
     private var chatOptionsMenu: some View {
         Menu {
-            if foldsChatOptions {
-                modelAndSpeedMenu
-                Menu {
-                    chatItems
-                } label: {
-                    Label("This chat", systemImage: "bubble.left")
-                }
-                .accessibilityIdentifier("chat.options.this-chat")
-                if onNewBotChat != nil || showsBotPageItem {
-                    Menu {
-                        newChatItems
-                        botPageItem
-                    } label: {
-                        Label("Bot", systemImage: "person.crop.circle")
-                    }
-                    .accessibilityIdentifier("chat.options.agent")
-                }
-                Menu {
-                    // Here, not in This chat: four rows there need scrolling at the largest sizes.
-                    fileChangesMenuItem
-                    usageMenu
-                    advancedMenu
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-                .accessibilityIdentifier("chat.options.more")
-            } else {
-                // Lines, not titles, between the groups: titles made the list taller than iOS lets a
-                // menu grow, so it scrolled.
-                Section { newChatItems }
-                Section {
-                    chatItems
-                    fileChangesMenuItem
-                }
-                Section {
-                    modelAndSpeedMenu
-                    usageMenu
-                }
-                Section {
-                    botPageItem
-                    advancedMenu
-                }
-            }
+            chatOptionItems
         } label: {
             Image(systemName: "ellipsis")
                 #if targetEnvironment(macCatalyst)
@@ -1044,8 +1129,6 @@ struct ChatView: View {
         .accessibilityLabel("Conversation options")
         .accessibilityHint("This chat, file changes, model and speed, usage and advanced options")
         .accessibilityIdentifier("chat.options")
-        .modifier(ChatFastModeLoader(controls: model.runtimeControls,
-                                    isAllocating: model.isAwaitingAuthoritativeSessionAllocation))
     }
 
     @ViewBuilder

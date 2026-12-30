@@ -7,10 +7,12 @@ struct HomeViewSwitch {
     let select: @MainActor (HomeConversationsView) -> Void
 }
 
-/// Search in the header: a round button that opens a search page, or a field on the row under the buttons.
+/// Search in the header, either beside the title or on the row under the buttons.
 enum HomeHeaderSearch {
     case button(label: LocalizedStringKey, identifier: String = "home.search", action: () -> Void)
     case field(Binding<String>, prompt: String, identifier: String = "home.search")
+    /// Bots puts its list options and computer filter beside search.
+    case row(AnyView)
 }
 
 /// The computer that Today and Work show, and the others to switch to. Only drawn with two or more.
@@ -63,6 +65,7 @@ struct HomeHeaderContext {
     var search: HomeHeaderSearch? = nil
     /// The + menu, in this order; empty leaves + out.
     var newItems: [SimpleBotsNewItem] = []
+    var newMenuIdentifier = "home.new"
     var onNew: (SimpleBotsNewItem) -> Void = { _ in }
     /// Today's Edit, for example. Sits before +.
     var trailing: AnyView? = nil
@@ -97,6 +100,7 @@ struct HomeHeaderContext {
 struct HomeHeaderBar: View {
     let context: HomeHeaderContext
 
+    @Environment(\.bighelpActivityBar) private var activityBar
     @BighelpThemeReader private var theme
 
     var body: some View {
@@ -108,6 +112,8 @@ struct HomeHeaderBar: View {
             if case .field(let text, let prompt, let identifier) = context.search {
                 BighelpSearchField(text: text, prompt: prompt, accessibilityLabel: prompt,
                                    accessibilityIdentifier: identifier)
+            } else if case .row(let row) = context.search {
+                row
             }
         }
         // The slop each glass button would carry, so the placement puts the glass where the top bar does.
@@ -117,6 +123,17 @@ struct HomeHeaderBar: View {
         .background { HomeHeaderBackground() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.header")
+        // A root revealed during Back already has its final layout. It receives the toolbar
+        // item only when the stack hands it the bar.
+        .toolbar {
+            if activityBar == .active, !context.newItems.isEmpty {
+                ToolbarItem(placement: .bottomBar) {
+                    Menu { newMenuItems } label: { Label("Add", systemImage: "plus") }
+                        .menuOrder(.fixed)
+                        .accessibilityIdentifier(context.newMenuIdentifier)
+                }
+            }
+        }
     }
 
     // MARK: Layouts
@@ -203,21 +220,23 @@ struct HomeHeaderBar: View {
             if let trailing = context.trailing {
                 trailing
             }
-            if !context.newItems.isEmpty {
+            if activityBar == .inline, !context.newItems.isEmpty {
                 newMenu
             }
         }
         .fixedSize()
     }
 
-    /// + : New Chat, New Bot, New Group Chat, New Section, each only where it can work (the caller decides).
+    /// The inline and toolbar menus offer the same actions in the same order.
+    private var newMenuItems: some View {
+        ForEach(context.newItems) { item in
+            Button(item.title, systemImage: item.systemImage) { context.onNew(item) }
+                .accessibilityIdentifier("\(context.newMenuIdentifier).\(item.rawValue)")
+        }
+    }
+
     private var newMenu: some View {
-        Menu {
-            ForEach(context.newItems) { item in
-                Button(item.title, systemImage: item.systemImage) { context.onNew(item) }
-                    .accessibilityIdentifier("home.new.\(item.rawValue)")
-            }
-        } label: {
+        Menu { newMenuItems } label: {
             Image(systemName: "plus")
                 .font(.bighelp(.title3, weight: .medium))
                 .foregroundStyle(.primary)
@@ -228,7 +247,7 @@ struct HomeHeaderBar: View {
         .menuOrder(.fixed)
         .buttonStyle(.plain)
         .accessibilityLabel("Add")
-        .accessibilityIdentifier("home.new")
+        .accessibilityIdentifier(context.newMenuIdentifier)
     }
 }
 

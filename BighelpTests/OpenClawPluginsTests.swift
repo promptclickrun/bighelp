@@ -492,3 +492,52 @@ extension OpenClawPluginsTests {
         }
     }
 }
+
+extension OpenClawPluginsTests {
+    @Test func scopedSkillInstallUsesReviewedVersionAndReadbackOnly() async throws {
+        typealias C = OpenClawDiscovery
+        var installed = false
+        var calls: [Object] = []
+        let detail: Object = ["installRef": .string("@fixture/example"), "source": .string("clawhub"),
+            "selectedRelease": .object(["version": .string("1.0.0")]),
+            "downloadability": .object(["status": .string("downloadable")]),
+            "card": .object(["content": .string("Synthetic fixture only")]),
+            "security": .object(["status": .string("available"), "scanStatus": .string("clean"),
+                "hasScanResult": .boolean(true), "hasWarnings": .boolean(false)])]
+        func row(_ deployed: Bool) -> Object {
+            ["kind": .string("skill"), "registry": .string("https://clawhub.ai"),
+                "id": .string("@fixture/example"), "installRef": .string("@fixture/example"),
+                "catalog": .object(["name": .string("Example"), "official": .boolean(true), "categories": .array([.string("research")]),
+                    "latestVersion": .string("1.0.0")]),
+                "local": .object(["agentId": .string("studio"), "installed": .boolean(deployed), "enabled": .boolean(deployed),
+                    "eligible": .boolean(deployed)])]
+        }
+        let gateway = OpenClawGateway(scope: "discovery-fixture") { method, params in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([
+                    .object(["id": .string("main")]), .object(["id": .string("studio")])])])
+            case "skills.detail": return .object(detail)
+            case "skills.install":
+                calls.append(params)
+                installed = true
+                return .object(["ok": .boolean(true)])
+            case "catalog.browse":
+                #expect(params["agentId"] == .string("studio"))
+                return .object(["mode": .string("search"), "items": .array([.object(row(installed))])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "skills.detail", "skills.install", "catalog.browse"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let service = OpenClawAdministration(gateway: gateway, profile: "studio") { true }
+        let listing = try C.Item(row(false), query: .init(kind: .skill, feed: .all, term: "", category: nil), agent: "studio")
+        let reviewed = try await service.discoveryDetail(listing)
+        try await service.installDiscoverySkill(reviewed)
+        #expect(calls == [["source": .string("clawhub"), "slug": .string("@fixture/example"), "version": .string("1.0.0"),
+            "agentId": .string("studio"), "force": .boolean(false), "timeoutMs": .integer(180_000)]])
+    }
+}

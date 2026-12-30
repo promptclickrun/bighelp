@@ -256,8 +256,13 @@ extension MarketplaceUITests {
         XCTAssertTrue(install.waitForExistence(timeout: 10) && install.isHittable, "The install action follows the actual security/release review")
         evidence("openclaw-obsidian-install-action", app)
         install.tap()
-        let confirm = app.buttons["Install & enable"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.tap()
+        XCTAssertTrue(app.staticTexts["Install this listing?"].waitForExistence(timeout: 10))
+        // UIKit's dialog action has the same label as the underlying SwiftUI
+        // row. Target the dialog's actual button, never the covered row.
+        let confirm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+            "Install & enable", "openclaw.discovery.install")).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10) && confirm.isHittable)
+        confirm.tap()
         let manage = app.buttons["Manage installed plugin"].firstMatch
         XCTAssertTrue(manage.waitForExistence(timeout: 180), "The open detail reconciles the installed manifest")
         for _ in 0..<4 where !manage.isHittable { app.swipeUp() }

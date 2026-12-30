@@ -233,6 +233,53 @@ struct OpenClawBotChatTests {
         #expect(Set(chats.scripted.methods).isSubset(of: ["sessions.describe", "sessions.list"]))
     }
 
+    @Test func aPreviouslyOrdinaryChatPromotedToMainIsNotEditableFromItsStaleRow() async throws {
+        for (method, fields) in [("session.title", ["title": JSON.string("Other")]),
+                                 ("session.archive", ["archived": .boolean(true)]),
+                                 ("session.set_hidden", ["hidden": .boolean(true)]),
+                                 ("session.delete", [:])] as [(String, Object)] {
+            let chats = try Chats()
+            let gateway = try #require(chats.scripted.gateway)
+            chats.seed("agent:main:desk", "ordinary", fields: ["createdVia": .string("operator"), "archived": .boolean(true)])
+            let session = try #require(try await gateway.inventory("default").first)
+            #expect(!session.canonical && !session.isProtectedMain)
+            session.attached = true
+            chats.scripted.mainKey = "desk"
+            chats.change("ordinary", ["isMain": .boolean(true), "classification": .string("main")])
+            await #expect(throws: DirectHermesError.self) {
+                _ = try await gateway.rpc(method, fields.merging(["session_id": .string("ordinary")]) { $1 })
+            }
+            #expect(chats.scripted.methods == ["sessions.list", "sessions.describe"])
+            #expect(session.isProtectedMain)
+            #expect(!chats.scripted.methods.contains("sessions.patch") && !chats.scripted.methods.contains("sessions.delete"))
+        }
+    }
+
+    @Test func aChatPromotedToMainHasNoMoveDestinationsFromItsStaleRow() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [
+            "projects.list", "projects.moveSession", "projects.moveSessionOptions", "sessions.describe"
+        ], scopes: ["operator.admin"])
+        let gateway = try #require(scripted.gateway)
+        let original: Object = ["agentId": .string("helper"), "key": .string("agent:helper:desk"),
+                                "sessionId": .string("ordinary"), "kind": .string("direct"),
+                                "createdVia": .string("operator"), "isMain": .boolean(false), "classification": .string("direct")]
+        scripted.answer = { method, _ in
+            if method == "sessions.list" { return .object(["sessions": .array([.object(original)])]) }
+            if method == "sessions.describe" {
+                return .object(["session": .object(original.merging(["isMain": .boolean(true), "classification": .string("main")]) { $1 })])
+            }
+            throw DirectHermesError.invalidResponse
+        }
+        _ = try await gateway.inventory("helper")
+        scripted.mainKey = "desk"
+        #expect(try await gateway.moveDestinations(stored: "ordinary", profile: "helper").isEmpty)
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            _ = try await gateway.rpc("session.workspace.move", ["profile": .string("helper"),
+                "session_key": .string("ordinary"), "cwd": .string("/srv/fixture")])
+        }
+        #expect(scripted.methods == ["sessions.list", "sessions.describe"])
+    }
+
     @Test func mainChatCannotBeMovedIntoAProjectEvenByAnAdmin() async throws {
         let scripted = try OpenClawScriptedGateway(methods: [
             "projects.list", "projects.moveSession", "projects.moveSessionOptions", "sessions.describe"

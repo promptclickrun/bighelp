@@ -124,6 +124,11 @@ final class OpenClawSession {
 
     /// Set only from a verified Gateway row and the corresponding agent's routing configuration.
     var canonical = false
+    /// A fresh native row may classify an ordinary chat as Main after the routing configuration
+    /// changes. Protect it from edits even before the roster has verified its new canonical key.
+    var isProtectedMain: Bool {
+        canonical || row["isMain"] == .boolean(true) || row["classification"] == .string("main")
+    }
     // A previous Bot Chat may have been hidden from Chats because tapping the bot
     // opened it. Once that tap opens Main, the old chat needs its own visible row.
     var hidden: Bool { !canonical && !Self.isLegacyBotChat(key) && row["category"] == .string("bighelp-hidden") }
@@ -578,6 +583,15 @@ extension OpenClawGateway {
         guard fields["expected_revision"] == nil, fields["expected_generation"] == nil else {
             throw DirectHermesError.rpcRejected(code: 4090)
         }
+        let affectsMain = delete || fields["hidden"] != nil || fields["archived"] != nil || fields["title"] != nil
+        if affectsMain {
+            let refusal = delete ? "A bot's main chat can't be deleted" : "The Main Chat is managed by OpenClaw"
+            if session.isProtectedMain { throw Self.kept(refusal) }
+            // The key may have become Main since this row was listed. Check the live
+            // native identity and classification before any protected mutation, not on sends.
+            try await refresh(session)
+            if session.isProtectedMain { throw Self.kept(refusal) }
+        }
         var patch: Object = ["key": .string(session.key), "expectedSessionId": .string(id)]
         if delete {
             try requireDeletable(session)
@@ -586,9 +600,6 @@ extension OpenClawGateway {
             guard reply.object?["deleted"]?.boolean == true else { throw DirectHermesError.invalidResponse }
             retire(id)
             return .object(["ok": .boolean(true), "deleted": .string(id), "session_id": .string(id)])
-        }
-        if session.canonical, fields["hidden"] != nil || fields["archived"] != nil || fields["title"] != nil {
-            throw Self.kept("The Main Chat is managed by OpenClaw")
         }
         if OpenClawSession.isLegacyBotChat(session.key), fields["hidden"] == .boolean(true) {
             throw Self.kept("Archive this older chat to put it away")
@@ -601,8 +612,8 @@ extension OpenClawGateway {
         }
         // The Gateway pins no archived chat, and one it archived itself would stay its own and not the person's.
         if fields["pinned"] == .boolean(true) || fields["archived"] == .boolean(true) { try await bringBack(session) }
+        if affectsMain, session.isProtectedMain { throw Self.kept("The Main Chat is managed by OpenClaw") }
         let title = fields["title"]?.string
-        if fields["hidden"] != nil || fields["archived"] != nil { try await refresh(session) }
         if let title, title != session.title { patch["label"] = .string(title) }
         if let hides = fields["hidden"]?.boolean, hides != session.hidden {
             // Preserve categories managed by other clients.
@@ -651,7 +662,7 @@ extension OpenClawGateway {
     /// Takes a chat that OpenClaw archived by itself out of the archive. The Gateway starts no work in an archived
     /// chat ("Restore it before starting new work"), and a worktree the chat had comes back with it.
     func bringBack(_ session: OpenClawSession) async throws {
-        if session.canonical, session.row["archived"] == .boolean(true) {
+        if session.isProtectedMain, session.row["archived"] == .boolean(true) {
             throw Self.kept("This Main Chat is archived. Restore it in OpenClaw before sending a message")
         }
         guard session.isSwept else { return }
@@ -670,7 +681,7 @@ extension OpenClawGateway {
     /// The Gateway never deletes a bot's main chat, and deletes a chat that isn't archived only for an admin
     /// pairing. Said before anything is sent, in plain words.
     private func requireDeletable(_ session: OpenClawSession) throws {
-        if session.row["isMain"] == .boolean(true) {
+        if session.isProtectedMain {
             throw Self.kept("A bot's main chat can't be deleted")
         }
         if !scopes.contains("operator.admin"), session.row["archived"] != .boolean(true) {

@@ -251,6 +251,25 @@ struct OpenClawProjectTests {
         #expect(answer.object?["project"] == .null && answer.object?["cwd"] == .string("/srv/worktrees/pear-tree"))
     }
 
+    @Test func directProjectMoveRechecksNativeMainClassificationBeforeWriting() async throws {
+        let fixture = Fixture()
+        fixture.session["key"] = .string("agent:main:desk")
+        fixture.session["createdVia"] = .string("operator")
+        fixture.session["isMain"] = .boolean(false)
+        fixture.session["classification"] = .string("direct")
+        fixture.session["projectId"] = nil
+        let gateway = try fixture.gateway()
+        _ = try await gateway.projectRPC("projects.create", create())
+        _ = try await gateway.inventory("default")
+        // Another client changed the effective Main key after inventory, with the same physical ID.
+        fixture.session["isMain"] = .boolean(true)
+        fixture.session["classification"] = .string("main")
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            _ = try await gateway.projectRPC("session.workspace.move", ["session_key": .string("one"), "cwd": .string("/srv/fixture")])
+        }
+        #expect(fixture.writes == ["projects.register"])
+    }
+
     @Test func carriesOnlyTheReviewedCheckout() async throws {
         let fixture = Fixture()
         let gateway = try fixture.gateway()

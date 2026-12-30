@@ -466,14 +466,16 @@ extension OpenClawGateway {
 
     /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
     static func secondsToAnswer(_ method: String) -> TimeInterval {
-        checkouts.contains(method) ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
+        if method == "mcp.authLogin" { return 120 }
+        return checkouts.contains(method) ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
     }
 
     /// Whether a call that ran out of time fails by itself. Any other ends the connection, so that a
     /// fresh one settles what the chats hold. These leave nothing to settle, a late answer is dropped,
     /// and the heartbeat has ended a dead connection before they run out.
     static func expiresAlone(_ method: String) -> Bool {
-        voiceWork.contains(method) || pageReads.contains(method) || checkouts.contains(method)
+        method == "mcp.authLogin" || method == "mcp.authStatus" ||
+            voiceWork.contains(method) || pageReads.contains(method) || checkouts.contains(method)
     }
 
     /// Makes a call that has to reach the Gateway, and be answered, although its task was cancelled. The

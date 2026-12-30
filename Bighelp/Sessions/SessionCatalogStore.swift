@@ -536,19 +536,27 @@ final class SessionCatalogStore {
               !record.agentIDs.isEmpty, record.agentIDs.count <= BotModeRoom.maximumMembers else {
             throw SessionCatalogError.invalidSession
         }
+        var installed = record
         if var existing = session(id: record.id) {
             guard existing.kind == record.kind, existing.agentIDs == record.agentIDs,
                   existing.botModeRoomID == record.botModeRoomID else { throw SessionCatalogError.invalidSession }
             existing.title = record.title
             existing.remoteStoredID = record.remoteStoredID ?? existing.remoteStoredID
             existing.remoteSource = record.remoteSource ?? existing.remoteSource
-            upsert(existing)
-            persistChangesIfNeeded()
-            return existing
+            existing.openClawMain = record.openClawMain ?? existing.openClawMain
+            installed = existing
         }
-        upsert(record)
+        if record.isMainChat {
+            // A tap can finish before the full list refresh. A cached Bot Chat or
+            // previous Main keeps its own history but no longer owns the bot.
+            for index in records.indices where records[index].id != record.id
+                && records[index].agentIDs == record.agentIDs && records[index].isPrimaryChat {
+                records[index].openClawMain = false
+            }
+        }
+        upsert(installed)
         persistChangesIfNeeded()
-        return record
+        return installed
     }
 
     var hasLoadedState: Bool {
@@ -1069,6 +1077,7 @@ final class SessionCatalogStore {
         reassigned.agentIDs = [agentID]
         reassigned.remoteStoredID = nil
         reassigned.remoteSource = nil
+        reassigned.openClawMain = nil
         reassigned.updatedAt = .now
         records[index] = reassigned
         guard repositoryAllowsWrites else {

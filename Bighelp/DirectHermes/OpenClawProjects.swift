@@ -283,6 +283,7 @@ extension OpenClawGateway {
         ]) else { return [:] }
         let agent = try await workspace.agentID(profile)
         let session = try await resolve(id: stored, profile: profile)
+        guard !session.canonical else { return [:] }
         try await refresh(session)
         guard !session.running, !admitting.contains(stored), session.row["projectId"] == nil else { return [:] }
         let options = try await call("projects.moveSessionOptions", [
@@ -321,6 +322,7 @@ extension OpenClawGateway {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         let session = try await resolve(id: stored, profile: profile)
+        guard !session.canonical else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
         guard !session.running, !admitting.contains(stored) else { throw WorkspaceClientError.conflict }
         let projectState = try await projectSnapshot(agent)
         let roots = try await projectRecords(agent).filter { $0["repoRoot"]?.string?.utf8.elementsEqual(path.utf8) == true }

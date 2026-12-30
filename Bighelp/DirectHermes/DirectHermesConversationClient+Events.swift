@@ -157,14 +157,13 @@ extension DirectHermesConversationClient {
             if let value = event.payload["service_tier"]?.string {
                 model?.reconcileNativeFastMode(value, isLive: !isReplayingActivity, from: self)
             }
-            if let value = event.payload["title"]?.string, !value.isEmpty { title = value; model?.applyRenamedSessionTitle(value) }
+            if let value = event.payload["title"]?.string, !value.isEmpty { applySessionTitle(value) }
             if let value = event.payload["stored_session_id"]?.string { adoptStoredID(value) }
         }
         if ["session.info", "session.usage", "message.complete"].contains(event.type),
            let usage = event.payload["usage"]?.object { acceptUsage(usage) }
         if event.type == "session.title", let value = event.payload["title"]?.string {
-            title = value
-            model?.applyRenamedSessionTitle(value)
+            applySessionTitle(value)
         }
         if !isReplayingActivity { trackCompaction(event, status: change.statusUpdate) }
         if let update = change.statusUpdate { status = update.text.isEmpty ? "Working" : update.text }

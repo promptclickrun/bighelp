@@ -71,6 +71,7 @@ extension ChatModel {
             unsupportedNativeReactionGeneration = nil
             advanceNativeMessageReactionRevision()
         }
+        if session.isMainChat || sourceSession?.isMainChat == true { sessionTitle = session.title }
         sourceSession = session
         if let snapshot = session.sessionTodos { reconcileTodos(snapshot) }
         if let snapshot = session.sessionSubagents { reconcileSubagents(snapshot) }

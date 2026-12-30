@@ -26,7 +26,11 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     private let currentOwner: @MainActor () -> WorkspaceOwner?
     private(set) var capabilities: WorkspaceCapabilities
     private var nativePlugin: DirectHermesNativePluginClient?
-    var usesOpenClaw: Bool { (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw == true }
+    var usesOpenClaw: Bool {
+        (rpc as? DirectHermesClient)?.savedConnection.isOpenClaw
+            ?? (rpc as? DirectHermesOwnedRPC)?.usesOpenClaw
+            ?? capturedOwner.isOpenClaw
+    }
     var openClawModelCatalogRevision: UUID? { (rpc as? DirectHermesClient)?.openClaw?.modelCatalogRevision }
     var openClawMethods: Set<String> { (rpc as? DirectHermesClient)?.openClaw?.methods ?? [] }
     func moveDestinations(stored: String, profile: String) async throws -> [String: [OpenClawMoveCheckout]] {
@@ -373,6 +377,14 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
     static func route(_ operation: WorkspaceOperation, payload: [String: BighelpJSONValue], openClaw: Bool = false) throws -> Route {
         try DirectHermesWire.validateValueSize(.object(payload),
                                               limit: operation == .profilesSetAsset ? 2_800_000 : 1_048_576)
+        // Main is an OpenClaw-only selector. No normal title or project
+        // options can be combined with a lookup or creation of this key.
+        if let main = payload["openclaw_main"], operation == .sessionCreate || operation == .nativeSessionList {
+            guard openClaw, main == .boolean(true) else { throw WorkspaceClientError.invalidRequest }
+            let required: Set<String> = ["profile", "openclaw_main"]
+            let allowed = operation == .sessionCreate ? required.union(["idempotency_key"]) : required
+            return try rpc(operation, payload, allowed: allowed, required: required)
+        }
         switch operation {
         case .hostHealth:
             guard payload.isEmpty else { throw WorkspaceClientError.invalidRequest }

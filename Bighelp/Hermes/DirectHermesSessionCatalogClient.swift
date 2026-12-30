@@ -175,6 +175,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     }
 
     private let workspace: any WorkspaceOperationPerforming
+    /// An older Hermes connection may have a provider named "openclaw".
+    /// The selected transport owns the decision when one is available.
+    private var usesOpenClaw: Bool {
+        (workspace as? DirectHermesWorkspaceClient)?.usesOpenClaw ?? owner.isOpenClaw
+    }
     private let owner: WorkspaceOwner
     private let currentOwner: @MainActor () -> WorkspaceOwner?
     private let selectedFolderPath: SelectedFolderPath?
@@ -314,7 +319,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         guard !creatingProfiles.contains(key), creations[key] == nil,
               creations.count < 128 else { throw WorkspaceClientError.conflict }
         creations[key] = state
-        if let stored = state.canonicalRegistryID {
+        if !usesOpenClaw, let stored = state.canonicalRegistryID {
             canonicalIDs[key] = Registry(id: stored, resolvedID: nil)
         }
     }
@@ -572,7 +577,8 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                    let refreshed = try? canonicalRecord(profile: profile, canonical: canonical, existing: rows[index].record) {
                     rows[index].record = refreshed
                 }
-            } else if let canonical = canonicalBotChat(profile, represented: represented) {
+            } else if !(usesOpenClaw && rows.contains { $0.record.isMainChat }),
+                      let canonical = canonicalBotChat(profile, represented: represented) {
                 rows.append(canonical)
                 represented.insert(canonical.record.id)
             }
@@ -649,13 +655,17 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     }
 
     func resolveCanonicalChat(profileID: String, previouslyKnownID: String? = nil) async throws -> DirectHermesCanonicalChatResolution {
-        let profile = try await requireProfile(profileID)
+        // OpenClaw's Main lookup refreshes the roster and describes this agent’s key.
+        // A warm tap need not enumerate every other agent’s conversations first.
+        let profile: Profile
+        if usesOpenClaw { profile = try await knownProfile(profileID) }
+        else { profile = try await requireProfile(profileID) }
         let key = DirectHermesSessionIdentity.key(profileID)
-        if let previouslyKnownID {
+        if !usesOpenClaw, let previouslyKnownID {
             try DirectHermesSessionValidation.coordinate(previouslyKnownID)
             if canonicalIDs[key] == nil { canonicalIDs[key] = .init(id: previouslyKnownID, resolvedID: nil) }
         }
-        if let canonical = profile.canonical {
+        if !usesOpenClaw, let canonical = profile.canonical {
             canonicalIDs[key] = canonical
             return .resolved(try await openRegistry(canonical, profile: profile))
         }
@@ -663,6 +673,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             canonicalIDs[key] = canonical
             return .resolved(try await openRegistry(canonical, profile: profile))
         }
+        // Old OpenClaw creation receipts can name a separate Bighelp Bot Chat. The
+        // gateway's current Main key is the only authority, including on reconnect.
+        if usesOpenClaw { return .notCreated(profileID: profile.id) }
         // Hermes' exact-title lookup skips a Bot Chat someone retired (archived) and
         // restores one archived by accident, so none means the agent has none: the
         // caller makes one. (Resuming "Bot Chat" by title here reopened retired ones.)
@@ -692,6 +705,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     /// the agent's Bot Chat. Shown in the list, it's a regular chat to rename, and the
     /// agent's next Bot Chat is a new one.
     private func releaseBotChat(_ registryID: String, profileID: String) async throws {
+        guard !usesOpenClaw else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
         let receipt = try await sessionEdits.setHidden(registryID, profile: profileID, hidden: false)
         guard receipt.response["ok"]?.boolean == true else { throw WorkspaceClientError.invalidResponse }
         forgetBotChat(profileKey: DirectHermesSessionIdentity.key(profileID))
@@ -815,7 +829,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         // or the title never landed. Either way a new chat is safe. One whose title was never
         // asked for can't hold the agent's Bot Chat, so it doesn't hold up a new chat either
         // (#440: refusing here locked an agent out of every new chat after one lost reply).
-        if var pending = creations[key], pending.purpose == .firstCanonical,
+        if !usesOpenClaw, var pending = creations[key], pending.purpose == .firstCanonical,
            pending.phase == .titleRequested || pending.phase == .awaitingRegistry {
             if let found = try await registry(profileID: profileID) {
                 canonicalIDs[key] = found
@@ -862,6 +876,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                 try retain(pending)
             }
             return resolved
+        }
+        if usesOpenClaw {
+            return try await ensureOpenClawMain(profile)
         }
         if let known = canonicalIDs[key] {
             throw DirectHermesSessionError.canonicalMissing(profileID: profileID, knownID: known.id)
@@ -948,6 +965,25 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let resolved = try await openRegistry(registered, profile: profile)
         state.phase = .canonicalResolved
         state.canonicalRegistryID = registered.id
+        try retain(state)
+        return resolved
+    }
+
+    /// The adapter ensures the agent's native Main key. Never retry as an ordinary
+    /// chat, ask Hermes to claim a title, or apply a selected project to this key.
+    private func ensureOpenClawMain(_ profile: Profile) async throws -> DirectHermesResolvedSession {
+        var state = try await newCreation(profile: profile, purpose: .firstCanonical, inProjectFolder: false)
+        try persistBeforeDispatch(state)
+        let receipt = try await performReceipt(.sessionCreate, [
+            "profile": .string(profile.id), "openclaw_main": .boolean(true),
+            "idempotency_key": .string(state.intentID.lowercased()),
+        ])
+        let stored = try DirectHermesSessionValidation.string(receipt.response["stored_session_id"])
+        let main = Registry(id: stored, resolvedID: nil)
+        let resolved = try await openRegistry(main, profile: profile, receipt: receipt)
+        canonicalIDs[DirectHermesSessionIdentity.key(profile.id)] = main
+        state.phase = .canonicalResolved
+        state.canonicalRegistryID = stored
         try retain(state)
         return resolved
     }
@@ -1162,6 +1198,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         var child = SessionRecord(
             id: childID, kind: .direct, agentIDs: [binding.coordinate.profileID],
             title: returnedTitle, remoteStoredID: childStored, remoteSource: hydrated.remoteSource,
+            openClawMain: usesOpenClaw ? false : nil,
             workspaceID: hydrated.workspaceID, workspaceName: hydrated.workspaceName,
             parentSessionID: hydrated.id, items: branchMessages.map { $0.0 },
             activityVisibility: hydrated.activityVisibility, isActive: running,
@@ -1190,6 +1227,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             "offset": .integer(offset), "order": .string(order), "include_compacted": .boolean(true),
         ])
         let stored = try DirectHermesSessionValidation.string(response["session_id"])
+        // Hermes can follow compacted lineage. A different OpenClaw session ID
+        // means a different transcript, even when it now uses the same key.
+        if usesOpenClaw, !DirectHermesSessionValidation.same(stored, binding.anchorID) {
+            throw WorkspaceClientError.invalidResponse
+        }
         if let profile = response["profile"] {
             guard let profile = profile.string,
                   DirectHermesSessionValidation.same(profile, binding.coordinate.profileID) else {
@@ -1225,6 +1267,8 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         }
         record.remoteStoredID = binding.coordinate.storedSessionID
         record.remoteSource = binding.record.remoteSource
+        record.openClawMain = binding.record.openClawMain
+        if record.isMainChat { record.title = "Main Chat" }
         record.hasAcceptedMessage = record.hasAcceptedMessage || rows.contains { $0.role == "user" && $0.isVisible }
         if record.updatedAt == .distantPast,
            let latest = projection.messages.compactMap(\.metadata.timestamp).max() {
@@ -1366,6 +1410,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     func rename(_ record: SessionRecord, title: String) async throws {
         let title = try SessionTitleRules.validated(title)
         var binding = try candidate(for: record)
+        guard !binding.record.isMainChat else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
         if binding.isLiveDiscoveryOnly {
             // A hidden Bot Chat isn't in Hermes' saved list, only among its live chats, so after a
             // reconnect it looks unsaved here. Hermes' own row decides; a draft without one waits.
@@ -1379,7 +1424,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         // Hermes won't rename a hidden "Bot Chat", an agent's canonical one, so each row the rename
         // touches is unhidden first. After a compaction the live row is the newest of the chat's
         // history, not the registry's root, and is hidden too.
-        let isBotChat = record.isBotChat || binding.record.isBotChat
+        let isBotChat = !usesOpenClaw && (record.isBotChat || binding.record.isBotChat)
         let profileID = binding.coordinate.profileID
         var unhidden: Set<String> = []
         if let canonical = binding.canonicalRegistryID {
@@ -1456,7 +1501,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
 
     func archive(_ record: SessionRecord) async throws {
         let target = try candidate(for: record)
-        let botChat = target.canonicalRegistryID != nil
+        let botChat = !usesOpenClaw && target.canonicalRegistryID != nil
         // Archived and hidden, a Bot Chat is retired as Hermes Desktop retires one:
         // the agent's next Bot Chat is new, and takes over its title.
         try await setFlags(record, flags: .init(archived: true, hidden: botChat ? true : nil))
@@ -1484,6 +1529,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             }
             for row in rows {
                 guard let object = row.object, Self.isDeliberatelyArchived(object),
+                      !usesOpenClaw || object["openclaw_main"]?.boolean != true,
                       let stored = try? DirectHermesSessionValidation.string(object["id"]) else { continue }
                 let title = (try? DirectHermesSessionValidation.optionalText(object["title"], maximum: 800)) ?? nil
                 let preview = (try? DirectHermesSessionValidation.optionalText(object["preview"], maximum: 2_000)) ?? nil
@@ -1494,7 +1540,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                     profileID: profile.id, storedID: stored,
                     title: title.flatMap { $0.isEmpty ? nil : $0 } ?? preview ?? "Chat",
                     source: source, preview: preview, lastActive: lastActive,
-                    worktreeBranch: object["openclaw_worktree_branch"]?.string, isOpenClaw: owner.isOpenClaw))
+                    worktreeBranch: object["openclaw_worktree_branch"]?.string, isOpenClaw: usesOpenClaw))
             }
         }
         return chats.sorted { ($0.lastActive ?? .distantPast) > ($1.lastActive ?? .distantPast) }
@@ -1543,6 +1589,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
 
     func setFlags(_ record: SessionRecord, flags: DirectHermesSessionFlags) async throws {
         let binding = try candidate(for: record)
+        if binding.record.isMainChat, flags.archived != nil || flags.hidden != nil {
+            throw WorkspaceClientError.unavailable(.unsupportedOperation)
+        }
         guard binding.durability == .persisted else { throw DirectHermesSessionError.sessionNotPersisted }
         let targetID = binding.canonicalRegistryID ?? binding.catalog?.lineageRootID ?? binding.anchorID
         var fields: [String: BighelpJSONValue] = [:]
@@ -1588,6 +1637,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     @discardableResult
     func deleteNativeRow(_ record: SessionRecord) async throws -> DirectHermesNativeRowDeletionReceipt {
         let binding = try candidate(for: record)
+        guard !binding.record.isMainChat else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }
         let catalog = try await refreshedCatalogCoordinate(for: binding)
         let response = try await sessionEdits.delete(catalog.rowID, profile: binding.coordinate.profileID)
         guard response["ok"]?.boolean == true,
@@ -1641,11 +1691,11 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             let key = DirectHermesSessionIdentity.key(id)
             guard map[key] == nil else { throw WorkspaceClientError.invalidResponse }
             let label = try DirectHermesSessionValidation.optionalText(object["display_name"], maximum: 800)
-            let canonical = try registryValue(object["canonical_session"])
+            let canonical = try registryValue(object["canonical_session"], profileID: id)
             let profile = Profile(id: id, displayName: label.flatMap { $0.isEmpty ? nil : $0 } ?? id, canonical: canonical)
             loaded.append(profile)
             map[key] = profile
-            if let canonical { canonicalIDs[key] = canonical }
+            if usesOpenClaw || canonical != nil { canonicalIDs[key] = canonical }
         }
         profiles = map
         return loaded
@@ -1668,12 +1718,19 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         return profile
     }
 
-    private func registryValue(_ value: BighelpJSONValue?) throws -> Registry? {
+    private func registryValue(_ value: BighelpJSONValue?, profileID: String) throws -> Registry? {
         guard let value, value != .null else { return nil }
         guard let row = value.object else { throw WorkspaceClientError.invalidResponse }
         let id = try DirectHermesSessionValidation.string(row["id"])
         let resolved = try DirectHermesSessionValidation.optionalText(row["resolved_id"], maximum: 512)
         if let resolved { try DirectHermesSessionValidation.coordinate(resolved) }
+        if usesOpenClaw {
+            guard row["openclaw_main"]?.boolean == true, let profile = row["profile"]?.string,
+                  DirectHermesSessionValidation.same(profile, profileID),
+                  resolved.map({ DirectHermesSessionValidation.same($0, id) }) ?? true else {
+                throw WorkspaceClientError.invalidResponse
+            }
+        }
         let startedAt = try positiveDate(row["started_at"])
         let lastActive = try positiveDate(row["last_active"] ?? row["last_activity_at"])
         let preview = HermesUserMessageDisplay.preview(
@@ -1708,16 +1765,19 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
     }
 
     private func registry(profileID: String) async throws -> Registry? {
-        let response = try await perform(.nativeSessionList, [
-            "profile": .string(profileID), "title": .string("Bot Chat"),
-            "include_hidden": .boolean(true), "limit": .integer(200),
-        ])
+        let selector: [String: BighelpJSONValue] = usesOpenClaw
+            ? ["profile": .string(profileID), "openclaw_main": .boolean(true)]
+            : ["profile": .string(profileID), "title": .string("Bot Chat"),
+               "include_hidden": .boolean(true), "limit": .integer(200)]
+        let response = try await perform(.nativeSessionList, selector)
         guard let rows = response["sessions"]?.array, rows.count <= 1 else {
             throw WorkspaceClientError.invalidResponse
         }
         guard let value = rows.first else { return nil }
-        guard value.object?["title"]?.string == "Bot Chat" else { throw WorkspaceClientError.invalidResponse }
-        return try registryValue(value)
+        guard usesOpenClaw || value.object?["title"]?.string == "Bot Chat" else {
+            throw WorkspaceClientError.invalidResponse
+        }
+        return try registryValue(value, profileID: profileID)
     }
 
     /// The agent's Bot Chat, made by Hermes itself through the plugin (`native-bot-chat-v1`): Hermes'
@@ -1781,7 +1841,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                               receipt resumed: (response: [String: BighelpJSONValue], epoch: String?)? = nil)
         async throws -> DirectHermesResolvedSession {
         let appID = try DirectHermesSessionIdentity.appID(owner: owner, profileID: profile.id, anchorID: registry.id)
-        if resumed == nil, let current = bindings[appID], current.coordinate.runtimeSessionID != nil {
+        if !usesOpenClaw, resumed == nil, let current = bindings[appID], current.coordinate.runtimeSessionID != nil {
             return try await resolveSession(current.record)
         }
         let record = try canonicalRecord(profile: profile, canonical: registry, existing: bindings[appID]?.record)
@@ -1794,6 +1854,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let receipt: (response: [String: BighelpJSONValue], epoch: String?)
         if let resumed { receipt = resumed } else { receipt = try await resume(profileID: profile.id, storedID: registry.id) }
         let binding = try attachedBinding(receipt.response, original: candidate, profile: profile, receiptEpoch: receipt.epoch)
+        guard !usesOpenClaw || binding.record.isMainChat else { throw WorkspaceClientError.invalidResponse }
         setBinding(binding, for: appID)
         return descriptor(binding)
     }
@@ -1824,7 +1885,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         }
         if var known = bindings[record.id] {
             let nativeSource = known.record.remoteSource
+            let main = known.record.openClawMain
             known.record = record
+            known.record.openClawMain = main ?? record.openClawMain
             known.record.remoteStoredID = known.coordinate.storedSessionID
             known.record.remoteSource = nativeSource
             return hasOwnership(known) ? known : removingLiveBinding(known)
@@ -1887,6 +1950,13 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             }
         }
         var binding = original
+        if usesOpenClaw {
+            guard DirectHermesSessionValidation.same(stored, original.anchorID),
+                  DirectHermesSessionValidation.same(runtime, stored),
+                  info["profile_name"] != nil else { throw WorkspaceClientError.invalidResponse }
+            binding.record.openClawMain = info["openclaw_main"]?.boolean == true
+            if binding.record.isMainChat { binding.record.title = "Main Chat" }
+        }
         binding.coordinate = try .init(owner: owner, profileID: profile.id, sessionID: original.record.id,
                                        storedSessionID: stored, runtimeSessionID: runtime)
         binding.runtimeSessionKey = stored
@@ -1928,13 +1998,23 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         } else {
             lineage = nil
         }
-        let matchesCanonical = profile.canonical.map { canonical in
-            DirectHermesSessionValidation.same(canonical.id, id)
-                || canonical.resolvedID.map { DirectHermesSessionValidation.same($0, id) } == true
-                || lineageRoot.map { DirectHermesSessionValidation.same($0, canonical.id) } == true
-                || lineage?.contains(where: { DirectHermesSessionValidation.same($0, canonical.id) }) == true
-        } ?? false
-        let anchor = matchesCanonical ? (profile.canonical?.id ?? id) : (lineageRoot ?? id)
+        let openClawMain: Bool? = usesOpenClaw ? value["openclaw_main"]?.boolean == true : nil
+        let matchesCanonical: Bool
+        let anchor: String
+        if let openClawMain {
+            guard lineageRoot.map({ DirectHermesSessionValidation.same($0, id) }) ?? true,
+                  lineage == nil || lineage?.count == 1 else { throw WorkspaceClientError.invalidResponse }
+            matchesCanonical = openClawMain
+            anchor = id
+        } else {
+            matchesCanonical = profile.canonical.map { canonical in
+                DirectHermesSessionValidation.same(canonical.id, id)
+                    || canonical.resolvedID.map { DirectHermesSessionValidation.same($0, id) } == true
+                    || lineageRoot.map { DirectHermesSessionValidation.same($0, canonical.id) } == true
+                    || lineage?.contains(where: { DirectHermesSessionValidation.same($0, canonical.id) }) == true
+            } ?? false
+            anchor = matchesCanonical ? (profile.canonical?.id ?? id) : (lineageRoot ?? id)
+        }
         let appID = try DirectHermesSessionIdentity.appID(owner: owner, profileID: profile.id, anchorID: anchor)
         guard let started = try DirectHermesSessionValidation.date(value["started_at"]) else {
             throw WorkspaceClientError.invalidResponse
@@ -1956,13 +2036,14 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         // Hermes renames an app-created Bot Chat to `Bot Chat (<source> <id>)` when another agent
         // delivers into that agent's chat, and starts a fresh one. Show the kept chat as an ordinary
         // chat, as after New Bot Chat. Display only: the host title is never written back.
-        let setAside = !matchesCanonical
+        let setAside = !usesOpenClaw && !matchesCanonical
             && DirectHermesIdentity.sameSessionSource(source, "bighelp")
             && SessionRecord.isDisplacedBotChatTitle(title)
         let shownTitle = setAside ? SessionRecord.retiredBotChatTitle(at: updated) : (title.isEmpty ? "Untitled" : title)
         var record = SessionRecord(
-            id: appID, kind: .direct, agentIDs: [profile.id], title: shownTitle,
-            remoteStoredID: id, remoteSource: source, isPinned: try DirectHermesSessionValidation.flag(value["pinned"]) ?? false,
+            id: appID, kind: .direct, agentIDs: [profile.id], title: openClawMain == true ? "Main Chat" : shownTitle,
+            remoteStoredID: id, remoteSource: source, openClawMain: openClawMain,
+            isPinned: try DirectHermesSessionValidation.flag(value["pinned"]) ?? false,
             // A host whose rows don't say keeps no read state; one that says it oddly is read as not saying.
             isUnread: try? DirectHermesSessionValidation.flag(value["unread"]),
             createdAt: started, updatedAt: updated, hasAcceptedMessage: count > 0
@@ -1975,7 +2056,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
             cwd: DirectHermesSessionValidation.optionalText(value["cwd"], maximum: 4096),
             canonicalRegistryID: matchesCanonical ? anchor : nil,
             catalog: .init(owner: owner, profileID: profile.id, rowID: id, lineageRootID: lineageRoot,
-                           lineageIDs: lineage, canonicalRegistryID: matchesCanonical ? profile.canonical?.id : nil)
+                           lineageIDs: lineage, canonicalRegistryID: matchesCanonical ? anchor : nil)
         )
     }
 
@@ -2004,6 +2085,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         var record = current.record
         record.remoteStoredID = incoming.record.remoteStoredID
         record.remoteSource = incoming.record.remoteSource
+        record.openClawMain = incoming.record.openClawMain
         record.workspaceID = incoming.record.workspaceID
         record.workspaceName = incoming.record.workspaceName
         record.title = incoming.record.title
@@ -2346,6 +2428,7 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
                 agentIDs: [profile.id],
                 title: item.title.isEmpty ? "Untitled" : item.title,
                 remoteStoredID: item.sessionKey,
+                openClawMain: usesOpenClaw ? profile.canonical?.id == item.sessionKey : nil,
                 createdAt: item.startedAt,
                 updatedAt: item.lastActive,
                 hasAcceptedMessage: item.messageCount > 0
@@ -2575,6 +2658,10 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let hasRemoteMessage = (canonical.visibleMessageCount.map { $0 > 0 } ?? false) || !canonical.preview.isEmpty
         if var record = existing {
             record.remoteStoredID = storedID
+            if usesOpenClaw {
+                record.openClawMain = true
+                record.title = "Main Chat"
+            }
             if let source = canonical.source { record.remoteSource = source }
             if let updatedAt = canonical.effectiveUpdatedAt {
                 record.updatedAt = record.isActive ? max(record.updatedAt, updatedAt) : updatedAt
@@ -2596,8 +2683,8 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let started = canonical.startedAt ?? canonical.lastActive ?? .distantPast
         let updated = canonical.effectiveUpdatedAt ?? .distantPast
         var record = SessionRecord(
-            id: appID, kind: .direct, agentIDs: [profile.id], title: "Bot Chat",
-            remoteStoredID: storedID, remoteSource: canonical.source,
+            id: appID, kind: .direct, agentIDs: [profile.id], title: usesOpenClaw ? "Main Chat" : "Bot Chat",
+            remoteStoredID: storedID, remoteSource: canonical.source, openClawMain: usesOpenClaw ? true : nil,
             createdAt: started, updatedAt: updated,
             hasAcceptedMessage: hasRemoteMessage
         )
@@ -2715,6 +2802,9 @@ final class DirectHermesSessionCatalogClient: SessionCatalogClient {
         let runtime = try DirectHermesSessionValidation.string(response["session_id"])
         guard let returnedProfile = response["info"]?.object?["profile_name"]?.string,
               DirectHermesSessionValidation.same(returnedProfile, profile.id) else {
+            throw WorkspaceClientError.invalidResponse
+        }
+        if usesOpenClaw, response["info"]?.object?["openclaw_main"]?.boolean != false {
             throw WorkspaceClientError.invalidResponse
         }
         // A chosen model must be the one the session reports, or the work would run on another.

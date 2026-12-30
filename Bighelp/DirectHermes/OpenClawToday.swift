@@ -70,6 +70,7 @@ extension OpenClawGateway {
         var children: [Object] = []
         var offset = 0
         let prefix = "agent:\(agent):"
+        let owner = try await workspace.agent(profile)
         repeat {
             let page = try await call("sessions.list", ["offset": .integer(offset), "limit": .integer(200),
                 "archived": .string("all"), "excludeCron": .boolean(true)]).object
@@ -77,11 +78,10 @@ extension OpenClawGateway {
             guard rows.count <= 200 else { throw WorkspaceClientError.invalidResponse }
             for row in rows {
                 guard let key = row["key"]?.string, let session = row["sessionId"]?.string, !session.isEmpty else { continue }
-                if key.hasPrefix(prefix), row["kind"] == .string("direct"), row["agentId"] == .string(agent),
-                   row["isBackground"] != .boolean(true), row["isDock"] != .boolean(true),
-                   !key.hasPrefix(prefix + "bighelp-side:"), !key.hasPrefix(prefix + "bighelp-room:"),
-                   key.hasPrefix(prefix + "bighelp:") || row["createdVia"] == .string("operator") || row["isMain"] == .boolean(true) {
-                    parents[key] = OpenClawSession(id: session, profile: profile, key: key, row: row)
+                if owner.listsChat(row) {
+                    let parent = OpenClawSession(id: session, profile: profile, key: key, row: row)
+                    parent.canonical = owner.ownsMain(row)
+                    parents[key] = parent
                 } else if row["spawnedBy"]?.string?.hasPrefix(prefix) == true {
                     children.append(row)
                 }

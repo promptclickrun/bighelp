@@ -146,6 +146,7 @@ struct SessionSummary: Identifiable, Equatable, Sendable {
     let hostedRoomID: String?
     /// Hermes' `source` for this chat (where it started); see `SessionOrigin`.
     let origin: String?
+    let openClawMain: Bool?
     var isKanbanSession: Bool { origin?.caseInsensitiveCompare(SessionRecord.kanbanSource) == .orderedSame }
 
     init(
@@ -165,7 +166,8 @@ struct SessionSummary: Identifiable, Equatable, Sendable {
         workspaceID: String? = nil,
         workspaceName: String? = nil,
         hostedRoomID: String? = nil,
-        origin: String? = nil
+        origin: String? = nil,
+        openClawMain: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -184,6 +186,7 @@ struct SessionSummary: Identifiable, Equatable, Sendable {
         self.workspaceName = workspaceName
         self.hostedRoomID = hostedRoomID
         self.origin = origin
+        self.openClawMain = openClawMain
     }
 }
 
@@ -194,6 +197,8 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
     /// in-memory catalog mapping.
     var remoteStoredID: String?
     var remoteSource: String?
+    /// Gateway identity, independent of title. False identifies ordinary OpenClaw sessions.
+    var openClawMain: Bool?
     var workspaceID: String?
     var workspaceName: String?
     var sessionContext: SessionContextSnapshot?
@@ -263,6 +268,7 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
         case id
         case remoteStoredID
         case remoteSource
+        case openClawMain
         case workspaceID
         case workspaceName
         case sessionContext
@@ -305,6 +311,7 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
         title: String,
         remoteStoredID: String? = nil,
         remoteSource: String? = nil,
+        openClawMain: Bool? = nil,
         workspaceID: String? = nil,
         workspaceName: String? = nil,
         sessionContext: SessionContextSnapshot? = nil,
@@ -332,6 +339,7 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
         self.id = id
         self.remoteStoredID = remoteStoredID
         self.remoteSource = remoteSource
+        self.openClawMain = openClawMain
         self.workspaceID = workspaceID
         self.workspaceName = workspaceName
         self.sessionContext = sessionContext
@@ -383,7 +391,8 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
             workspaceName: workspaceName,
             hostedRoomID: remoteSource == HostedRoomSessionProjection.remoteSource
                 ? botModeRoomID : nil,
-            origin: remoteSource
+            origin: remoteSource,
+            openClawMain: openClawMain
         )
     }
 
@@ -420,6 +429,7 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         remoteStoredID = try container.decodeIfPresent(String.self, forKey: .remoteStoredID)
         remoteSource = try container.decodeIfPresent(String.self, forKey: .remoteSource)
+        openClawMain = try container.decodeIfPresent(Bool.self, forKey: .openClawMain)
         workspaceID = try container.decodeIfPresent(String.self, forKey: .workspaceID)
         workspaceName = try container.decodeIfPresent(String.self, forKey: .workspaceName)
         sessionContext = try container.decodeIfPresent(SessionContextSnapshot.self, forKey: .sessionContext)
@@ -487,6 +497,7 @@ struct SessionRecord: Identifiable, Codable, Equatable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encodeIfPresent(remoteStoredID, forKey: .remoteStoredID)
         try container.encodeIfPresent(remoteSource, forKey: .remoteSource)
+        try container.encodeIfPresent(openClawMain, forKey: .openClawMain)
         try container.encodeIfPresent(workspaceID, forKey: .workspaceID)
         try container.encodeIfPresent(workspaceName, forKey: .workspaceName)
         try container.encodeIfPresent(sessionContext, forKey: .sessionContext)
@@ -761,7 +772,9 @@ extension SessionCatalogClient {
 
 extension SessionRecord {
     /// An agent's Bot Chat: Hermes names it by this exact title, one per agent.
-    var isBotChat: Bool { kind == .direct && agentIDs.count == 1 && title == "Bot Chat" }
+    var isBotChat: Bool { openClawMain == nil && kind == .direct && agentIDs.count == 1 && title == "Bot Chat" }
+    var isMainChat: Bool { openClawMain == true && kind == .direct && agentIDs.count == 1 }
+    var isPrimaryChat: Bool { isBotChat || isMainChat }
 
     /// What a Bot Chat is called once New Bot Chat sets it aside as a regular chat.
     static func retiredBotChatTitle(at date: Date) -> String {
@@ -785,7 +798,9 @@ extension SessionRecord {
 }
 
 extension SessionSummary {
-    var isBotChat: Bool { kind == .direct && agentIDs.count == 1 && title == "Bot Chat" }
+    var isBotChat: Bool { openClawMain == nil && kind == .direct && agentIDs.count == 1 && title == "Bot Chat" }
+    var isMainChat: Bool { openClawMain == true && kind == .direct && agentIDs.count == 1 }
+    var isPrimaryChat: Bool { isBotChat || isMainChat }
 }
 
 extension SessionRecord {

@@ -211,8 +211,13 @@ extension OpenClawGateway {
     /// waiting behind it alike. The first to send a frame is the reply; the others wait, and Stop takes
     /// them back with it.
     func open(_ session: OpenClawSession) async throws {
-        let joins = !session.attached
         try await refresh(session)
+        attachVerifiedSession(session)
+    }
+
+    /// A first Main Chat request can rejoin another device's live conversation.
+    func attachVerifiedSession(_ session: OpenClawSession) {
+        let joins = !session.attached
         session.attached = true
         guard joins, session.runs.isEmpty, session.acceptedRun == nil else { return }
         let listed = (session.row["activeRunIds"]?.array ?? []).compactMap(\.string)

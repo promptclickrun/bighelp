@@ -261,7 +261,7 @@ final class OpenClawGateway {
         case "session.list", "session.active_list", "session.most_recent": return try await list(method, params)
         case "profiles.list" where params["include_sessions"]?.boolean == true:
             // The catalog reads profiles before the first session page. Include
-            // the hidden Bot Chat on a cold connection as well as on refresh.
+            // the Gateway's Main Chat on a cold connection as well as on refresh.
             guard let directory = try await workspace.rpc(method, params)?.object?["profiles"]?.array else {
                 throw DirectHermesError.invalidResponse
             }
@@ -416,7 +416,10 @@ final class OpenClawGateway {
             supported.formUnion([.chatSend, .chatQueue, .attachmentsUpload])
             if methods.contains("tts.speak") || methods.contains("talk.speak") { supported.insert(.voiceOutput) }
             if methods.contains("commands.list") { supported.insert(.slashCommands) }
-            if methods.contains("sessions.create") { supported.formUnion([.sessionsCreate, .canonicalAgentChat]) }
+            if methods.contains("sessions.create") {
+                supported.insert(.sessionsCreate)
+                if methods.contains("sessions.describe") { supported.insert(.canonicalAgentChat) }
+            }
             if methods.contains("sessions.patch") { supported.formUnion([.sessionsEdit, .sessionModelEdit, .reasoningEdit]) }
             if methods.contains("sessions.describe") || methods.isSuperset(of: ["sessions.steerActive", "sessions.steerTarget"]) {
                 supported.insert(.chatSteer)

@@ -488,18 +488,26 @@ final class OpenClawWorkspace {
               receipt?["changedPaths"]?.array == [.string("agents.entries." + reviewed.agent.id)] else {
             throw WorkspaceClientError.outcomeUnknown
         }
-        let current = try await call("config.get", [:]).object
-        guard current?["valid"] == .boolean(true), current?["applyFailed"] != .boolean(true),
-              let revision = current?["configRevisionHash"]?.string, !revision.isEmpty,
-              current?["appliedConfigHash"] == .string(revision),
-              let entries = current?["sourceConfig"]?.object?["agents"]?.object?["entries"]?.object,
-              entries[reviewed.agent.id] == nil else { throw WorkspaceClientError.outcomeUnknown }
-        let readback = try await roster(refresh: true)
+        // A config.patch may hot-reload asynchronously. Confirm its effect
+        // with reads only; never replay the mutation on a timeout/reconnect.
         let expectedIDs = Set(reviewed.roster.map(\.id)).subtracting([reviewed.agent.id])
-        guard Set(readback.map(\.id)) == expectedIDs else { throw WorkspaceClientError.outcomeUnknown }
-        forgetDeviceChoices(of: reviewed.agent.id)
-        canonicalSessions[profile] = nil
-        return .object(["ok": .boolean(true)])
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            let current = try await call("config.get", [:]).object
+            guard current?["valid"] == .boolean(true), current?["applyFailed"] != .boolean(true),
+                  let revision = current?["configRevisionHash"]?.string, !revision.isEmpty,
+                  let entries = current?["sourceConfig"]?.object?["agents"]?.object?["entries"]?.object,
+                  entries[reviewed.agent.id] == nil else { throw WorkspaceClientError.outcomeUnknown }
+            if current?["appliedConfigHash"] == .string(revision),
+               Set(try await roster(refresh: true).map(\.id)) == expectedIDs {
+                forgetDeviceChoices(of: reviewed.agent.id)
+                canonicalSessions[profile] = nil
+                return .object(["ok": .boolean(true)])
+            }
+            guard ContinuousClock.now < deadline else { break }
+            try await Task.sleep(for: .milliseconds(250))
+        } while true
+        throw WorkspaceClientError.outcomeUnknown
     }
 
     /// A new bot has nothing that was saved for an earlier one of its name, on this device or, with the plugin,

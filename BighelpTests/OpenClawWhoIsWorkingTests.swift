@@ -109,6 +109,24 @@ struct OpenClawWhoIsWorkingTests {
         #expect(reader.methods == ["sessions.list"])
     }
 
+    @Test func delegatedOpenClawApprovalMarksOnlyTheCurrentOriginatingBotAsWaiting() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["openclaw.approval.list", "approval.resolve"],
+                                                   scopes: ["operator.read", "operator.approvals"])
+        scripted.answer = { method, _ in
+            if method == "sessions.list" { return try OpenClawScriptedGateway.json(Self.working) }
+            guard method == "openclaw.approval.list" else { throw DirectHermesError.invalidResponse }
+            let expiry: JSON = .integer(Int(Date.now.timeIntervalSince1970 * 1_000) + 60_000)
+            return .array([
+                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string(Self.botChatKey),
+                       "runId": .string("37069521-47e9-4119-a06e-f2e42e1c03df")])]),
+                .object(["expiresAtMs": expiry, "request": .object(["sessionKey": .string("agent:helper:bighelp:bot-chat"),
+                       "runId": .string("not-the-active-run")])])])
+        }
+        #expect(try await states(scripted) == [["agentId": .string("default"), "state": .string("waiting")],
+                                               ["agentId": .string("helper"), "state": .string("working")]])
+        #expect(scripted.gateway.sessions.isEmpty)
+    }
+
     @Test func workLeftRunningIsCountedWhileTheBotIsIdle() async throws {
         let scripted = try watcher(Self.background)
         // The chat list is what the app has already read: the Bot Chat's row counts its commands.

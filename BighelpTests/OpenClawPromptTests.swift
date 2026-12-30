@@ -195,7 +195,7 @@ struct OpenClawPromptTests {
         await bridge.pending(key, sessionID: runtime) { method, params in
             #expect(params.isEmpty)
             if method == "question.list" { return .object(["questions": .array([.object(other), .object(question([city]))])]) }
-            if method == "plugin.approval.list" { return .array([]) }
+            if ["plugin.approval.list", "openclaw.approval.list"].contains(method) { return .array([]) }
             #expect(method == "exec.approval.list")
             return .array([.object(exec)])
         }

@@ -164,7 +164,7 @@ final class OpenClawGateway {
         if let id = payload["id"]?.string, name.hasSuffix(".requested") || name.hasSuffix(".resolved") {
             let request = String(name.prefix(while: { $0 != "." })) + ":" + id
             uncheckedPrompts[request] = nil
-            if name.hasSuffix(".requested"), let session = uncheckedSession(payload) {
+            if name.hasSuffix(".requested"), let session = uncheckedSession(payload, systemAgent: name == "openclaw.approval.requested") {
                 let token = UUID()
                 uncheckedPrompts[request] = token
                 Task { @MainActor [weak self] in
@@ -183,28 +183,38 @@ final class OpenClawGateway {
     }
 
     /// The conversation a prompt would show in, when only its routing key says so.
-    private func uncheckedSession(_ payload: Object) -> OpenClawSession? {
+    private func uncheckedSession(_ payload: Object, systemAgent: Bool = false) -> OpenClawSession? {
         let source = payload["request"]?.object ?? payload
-        guard let key = source["sessionKey"]?.string, sideTasks[key] == nil,
-              let id = keyIndex[key], promptParent(id) != nil, let session = sessions[id],
-              (source["sessionId"] ?? payload["sessionId"])?.string == nil else { return nil }
+        guard let key = source["sessionKey"]?.string, (systemAgent || sideTasks[key] == nil),
+              let id = keyIndex[key], promptParent(id) != nil, let session = sessions[id] else { return nil }
+        if systemAgent { return session }
+        guard (source["sessionId"] ?? payload["sessionId"])?.string == nil else { return nil }
         if let run = (source["runId"] ?? payload["runId"])?.string, session.owns(run) { return nil }
         return session
     }
 
+    /// A delegated system-agent approval can outlive a routing-key reset. The Gateway explicitly
+    /// names the originating run. Only the current physical session's active run can own this card.
+    func isActiveSystemRun(_ physical: String, _ run: String) -> Bool {
+        guard methods.contains("approval.resolve"), scopes.contains("operator.approvals") || scopes.contains("operator.admin"),
+              let session = sessions[physical], keyIndex[session.key] == physical, promptParent(physical) != nil,
+              !session.commands.contains(run) else { return false }
+        return session.row["activeRunIds"]?.array?.contains(.string(run)) == true
+    }
+
     private func prompt(_ name: String, _ payload: Object) -> [Wire] {
-        if ["exec.approval.requested", "plugin.approval.requested"].contains(name), prompts.needsEvidence(payload) {
+        if ["exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested"].contains(name), prompts.needsEvidence(payload) {
             guard methods.contains("approval.get"), let key = payload["request"]?.object?["sessionKey"]?.string,
                   let id = keyIndex[key], let parent = promptParent(id) else { return [] }
             Task { @MainActor [weak self] in
                 guard let self, let evidence = await self.prompts.review(payload, call: self.call),
                       self.keyIndex[key] == id, self.promptParent(id) === parent else { return }
                 self.publish?(self.prompts.receive(name, payload: payload, evidence: evidence,
-                    presenting: { self.promptParent($0)?.id }, sessionID: { $0 == key ? id : nil }))
+                    presenting: { self.promptParent($0)?.id }, systemRun: self.isActiveSystemRun, sessionID: { $0 == key ? id : nil }))
             }
             return []
         }
-        return prompts.receive(name, payload: payload, presenting: { self.promptParent($0)?.id }) { key in
+        return prompts.receive(name, payload: payload, presenting: { self.promptParent($0)?.id }, systemRun: isActiveSystemRun) { key in
             guard let id = self.keyIndex[key] else { return nil }
             if let task = self.sideTasks[key],
                let run = (payload["request"]?.object?["runId"] ?? payload["runId"])?.string,
@@ -308,7 +318,7 @@ final class OpenClawGateway {
             case "session.resume", "session.activate":
                 try await open(session)
                 if method == "session.resume" {
-                    await prompts.pending(session.key, sessionID: id, call: promptLists)
+                    await prompts.pending(session.key, sessionID: id, systemRun: isActiveSystemRun, call: promptLists)
                 }
                 let omit = params["omit_messages"]?.boolean == true || params["defer_history"]?.boolean == true
                 if !omit {
@@ -425,7 +435,7 @@ final class OpenClawGateway {
             supported.formUnion([.agentToday, .agentTodayDetail])
         }
         if admin || scopes.contains("operator.approvals") {
-            if !methods.isDisjoint(with: ["exec.approval.resolve", "plugin.approval.resolve"]) {
+            if !methods.isDisjoint(with: ["exec.approval.resolve", "plugin.approval.resolve", "approval.resolve"]) {
                 supported.formUnion([.approvalsRead, .approvalsRespond])
             }
         }

@@ -167,6 +167,147 @@ struct OpenClawRecordedPromptTests {
 
     private static let once = DirectHermesServerResponse.result(.object(["choice": .string("once"), "all": .boolean(false)]))
 
+    // Actual system-agent inventory from stock 2026.12.22 and .24. Its `sessionId` is the
+    // private delegation session, and the event adds `approvalKind` (inventory omits it).
+    private static func systemApprovalPayload() throws -> Object {
+        let source = try json(#"{"title":"OpenClaw change","description":"set config agents.defaults.userTimezone to \"America/Chicago\"","command":"set config agents.defaults.userTimezone to \"America/Chicago\"","proposalHash":"7ff8971eb7ebb5f0d33207f99bddf06ff921471f200432ae4a4932c2daf96f6f","allowedDecisions":["allow-once","deny"],"agentId":"main","sessionId":"delegate-8050a8202c375fa9cd833623026553b3","runId":"37295140-b1db-41ff-b630-569d3dabaaaf"}"#)
+        var request = try #require(source.object)
+        request["sessionKey"] = .string(key)
+        return ["id": .string("system-agent:ff13dc48-22f1-41cd-9bab-12a8d46b2a7f"),
+                "request": .object(request), "expiresAtMs": .integer(Int(Date.now.timeIntervalSince1970 * 1_000) + 600_000)]
+    }
+
+    private func systemRecorded(scopes: [String] = ["operator.read", "operator.write", "operator.approvals"]) throws -> Recorded {
+        let recorded = try Recorded(scopes: scopes, extraMethods: ["openclaw.approval.list", "approval.resolve"])
+        recorded.row["activeRunIds"] = .array([.string("37295140-b1db-41ff-b630-569d3dabaaaf")])
+        recorded.row["hasActiveRun"] = .boolean(true)
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(recorded.row)]))]
+        recorded.replies["openclaw.approval.list"] = [.ok(.array([.object(try Self.systemApprovalPayload())]))]
+        recorded.replies["approval.resolve"] = [.ok(.object(["ok": .boolean(true)]))]
+        return recorded
+    }
+
+    private static func systemEvent(_ payload: Object) -> JSON {
+        var event = payload
+        event["approvalKind"] = .string("system-agent")
+        return .object(["type": .string("event"), "event": .string("openclaw.approval.requested"), "payload": .object(event)])
+    }
+
+    @Test func systemAgentApprovalRendersExactOperationAndResolvesOnlyTheOriginatingRun() async throws {
+        let recorded = try systemRecorded()
+        let pending = try Self.systemApprovalPayload()
+        let request = try await recorded.request(frame: Self.systemEvent(pending))
+        #expect(request.sessionID == Self.sessionID)
+        let visible = try await card(request)
+        #expect(visible.approval?.command == pending["request"]?.object?["description"]?.string)
+        #expect(visible.approval?.choices == [.once, .deny])
+        #expect(visible.approval?.toolName == "openclaw_setup")
+        #expect(try recorded.gateway.receive(Self.systemEvent(pending)).isEmpty)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(recorded.requests.isEmpty)
+        #expect(await recorded.gateway.answer(request, response: Self.once))
+        #expect(recorded.calls.last?.method == "approval.resolve")
+        #expect(recorded.calls.last?.params == ["id": pending["id"]!, "kind": .string("system-agent"), "decision": .string("allow-once")])
+        let count = recorded.calls.count
+        #expect(await recorded.gateway.answer(request, response: Self.once))
+        #expect(recorded.calls.count == count)
+    }
+
+    @Test func systemAgentApprovalReconnectReadsInventoryAndDenyIsExact() async throws {
+        let recorded = try systemRecorded()
+        let result = try await recorded.gateway.rpc("session.resume", ["session_id": .string(Self.sessionID), "profile": .string("default"), "omit_messages": .boolean(true)])
+        #expect(result.object != nil)
+        let entries = recorded.gateway.prompts.openRequests(Self.sessionID)
+        let entry = try #require(entries.first?.object)
+        #expect(entries.count == 1)
+        let request = DirectHermesServerRequest(id: try #require(entry["id"]?.string), method: "approval",
+                                                params: try #require(entry["params"]?.object))
+        _ = try recorded.gateway.receive(Self.systemEvent(try Self.systemApprovalPayload()))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).count == 1)
+        #expect(await recorded.gateway.answer(request, response: .result(.object(["choice": .string("deny"), "all": .boolean(false)]))))
+        #expect(recorded.calls.last?.method == "approval.resolve")
+        #expect(recorded.calls.last?.params["decision"] == .string("deny"))
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
+    }
+
+    @Test func delegatedApprovalCannotSurviveAnotherChatRunOrScope() async throws {
+        let original = try Self.systemApprovalPayload()
+        for invalid in ["other-run", "other-chat", "expired", "wrong-scope"] {
+            let recorded = try systemRecorded(scopes: invalid == "wrong-scope" ? ["operator.read", "operator.write"] : ["operator.read", "operator.approvals"])
+            var payload = original
+            var source = try #require(payload["request"]?.object)
+            if invalid == "other-run" { source["runId"] = .string("run-from-another-chat") }
+            if invalid == "other-chat" { source["sessionKey"] = .string("agent:main:other-chat") }
+            if invalid == "expired" { payload["expiresAtMs"] = .integer(1) }
+            payload["request"] = .object(source)
+            #expect(try recorded.gateway.receive(Self.systemEvent(payload)).isEmpty)
+            for _ in 0..<50 { await Task.yield() }
+            #expect(recorded.requests.isEmpty)
+            #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
+        }
+        let recorded = try systemRecorded()
+        let prompt = try await recorded.request(frame: Self.systemEvent(original))
+        recorded.row["activeRunIds"] = .array([.string("replacement-run")])
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(recorded.row)]))]
+        #expect(await recorded.gateway.answer(prompt, response: Self.once))
+        #expect(!recorded.methods.contains("approval.resolve"))
+    }
+
+    @Test func concurrentDelegatedPromptsStayInTheirOwnChatsAndRetireOnRefresh() async throws {
+        let recorded = try systemRecorded()
+        let firstPayload = try Self.systemApprovalPayload()
+        let first = try await recorded.request(frame: Self.systemEvent(firstPayload))
+        let otherKey = "agent:main:bighelp:8a41eee4-2519-4711-b50a-b82c32fd38fa"
+        let otherID = "40e6f153-3ab6-40c0-b828-d75415337033"
+        let otherRun = "d6818679-8093-4da8-8b77-5cbf836638fd"
+        let otherRow: Object = ["key": .string(otherKey), "sessionId": .string(otherID), "agentId": .string("main"),
+                                "activeRunIds": .array([.string(otherRun)]), "hasActiveRun": .boolean(true)]
+        let other = try recorded.gateway.remember(otherRow, profile: "default")
+        other.attached = true
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(otherRow)]))]
+        var secondPayload = firstPayload
+        var otherSource = try #require(secondPayload["request"]?.object)
+        otherSource["sessionKey"] = .string(otherKey)
+        otherSource["runId"] = .string(otherRun)
+        otherSource["sessionId"] = .string("delegate-047b30b2d46565f13cc22742dcc226bf")
+        secondPayload["request"] = .object(otherSource)
+        secondPayload["id"] = .string("system-agent:d96f7565-1351-4e2a-b01f-7acefdc9af36")
+        let second = try await recorded.request(frame: Self.systemEvent(secondPayload))
+        #expect(first.sessionID == Self.sessionID && second.sessionID == otherID)
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).count == 1)
+        #expect(recorded.gateway.prompts.openRequests(otherID).count == 1)
+        var stopped = otherRow
+        stopped["hasActiveRun"] = .boolean(false)
+        stopped["activeRunIds"] = .array([])
+        recorded.replies["sessions.describe"] = [.ok(.object(["session": .object(stopped)]))]
+        try await recorded.gateway.refresh(other)
+        #expect(recorded.gateway.prompts.openRequests(otherID).isEmpty)
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).count == 1)
+        #expect(recorded.published.contains { message in
+            if case .event(let event) = message { return event.type == "request.cancel" && event.payload["id"] == .string(second.id) }
+            return false
+        })
+        #expect(await recorded.gateway.answer(second, response: Self.once))
+        #expect(!recorded.methods.contains("approval.resolve"))
+    }
+
+    @Test func systemAgentResolutionCancelsTheCardAndNeverAllowsPermanentGrant() async throws {
+        let recorded = try systemRecorded()
+        let payload = try Self.systemApprovalPayload()
+        let prompt = try await recorded.request(frame: Self.systemEvent(payload))
+        #expect(await recorded.gateway.answer(prompt, response: .result(.object(["choice": .string("always"), "all": .boolean(false)]))))
+        #expect(!recorded.methods.contains("approval.resolve"))
+        let refreshed = try #require(recorded.requests.last)
+        #expect(refreshed.id != prompt.id)
+        let resolution: JSON = .object(["type": .string("event"), "event": .string("openclaw.approval.resolved"),
+                                       "payload": .object(["id": payload["id"]!, "decision": .string("deny")])])
+        let messages = try recorded.gateway.receive(resolution)
+        guard case .event(let cancelled) = try #require(messages.first) else { throw DirectHermesError.invalidResponse }
+        #expect(cancelled.type == "request.cancel" && cancelled.payload["id"] == .string(refreshed.id))
+        #expect(recorded.gateway.prompts.openRequests(Self.sessionID).isEmpty)
+    }
+
     @Test func aLateAnswerTheGatewayRefusesKeepsTheConnection() async throws {
         for refusal in [Self.alreadyResolved, Self.unknownApproval] {
             let recorded = try Recorded()

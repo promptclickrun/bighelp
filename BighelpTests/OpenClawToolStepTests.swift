@@ -32,6 +32,20 @@ struct OpenClawToolStepTests {
         try JSONDecoder().decode(Object.self, from: Data(try #require(text).utf8))
     }
 
+    @Test func systemAgentToolsReportTheirRealWorkWithoutQuotingSecretArguments() throws {
+        let cases = [("config set models.providers.fake.apiKey a-secret", "openclaw_config_change", "Requesting an OpenClaw settings change…"),
+                     ("config get agents.defaults.model", "openclaw_config_read", "Reading OpenClaw settings…"),
+                     ("config validate", "openclaw_config_validate", "Checking OpenClaw settings…"),
+                     ("Please repair provider configuration", "openclaw_setup", "Asking OpenClaw to set up or repair…")]
+        for (message, expectedName, label) in cases {
+            let arguments: BighelpJSONValue = .object(["message": .string(message)])
+            let call = OpenClawTool("openclaw", arguments)
+            #expect(call.name == expectedName)
+            let json = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
+            #expect(ChatToolPhrase.phrase(forTool: call.name, arguments: json).live == label)
+        }
+    }
+
     @Test func aStepSaysWhatTheBotDidLiveAndWhenTheChatIsReadAgain() async throws {
         let recording = try await recording("tools")
         let words = ["Wrote itinerary.md", "Read itinerary.md", "Edited itinerary.md", "Edited a file", "Searched files",

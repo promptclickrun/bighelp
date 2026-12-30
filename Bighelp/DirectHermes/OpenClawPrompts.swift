@@ -11,7 +11,8 @@ final class OpenClawPrompts {
 
     private struct Pending {
         let remoteID: String
-        let plugin: Bool
+        let kind: String
+        let originatingRun: String?
         let physicalID: String
         let expiresAtMs: Int
         let request: DirectHermesServerRequest
@@ -63,15 +64,18 @@ final class OpenClawPrompts {
     }
     private var now: Int { Int(Date.now.timeIntervalSince1970 * 1_000) }
 
-    /// Both snapshots are operator-wide. Only retain requests for the exact
+    /// All snapshots are operator-wide. Only retain requests for the exact
     /// resumed session. A resolution received while the RPC was in flight
     /// invalidates that snapshot. Retry once and prefer live events on churn.
     @discardableResult
     func pending(_ sessionKey: String, sessionID: String, presenting: (String) -> String? = { $0 },
+                 systemRun: (String, String) -> Bool = { _, _ in false },
                  call: OpenClawWorkspace.Call) async -> [DirectHermesServerRequest] {
         var admitted: [DirectHermesServerRequest] = []
-        for (rpc, method) in [("exec.approval.list", "approval"), ("plugin.approval.list", "approval"),
-                              ("question.list", "clarify")] {
+        for (rpc, method, kind) in [("exec.approval.list", "approval", "exec"),
+                                   ("plugin.approval.list", "approval", "plugin"),
+                                   ("openclaw.approval.list", "approval", "system-agent"),
+                                   ("question.list", "clarify", "question")] {
             for _ in 0..<2 {
                 let revision = resolutionRevision
                 guard !Task.isCancelled, let result = try? await call(rpc, [:]), !Task.isCancelled else { break }
@@ -83,8 +87,8 @@ final class OpenClawPrompts {
                     else { continue }
                     let evidence = needsEvidence(payload) ? await review(payload, call: call) : nil
                     guard revision == resolutionRevision else { break }
-                    if let request = admit(method, id: id, payload: payload, plugin: rpc == "plugin.approval.list",
-                                           evidence: evidence, presenting: presenting, sessionID: { key in
+                    if let request = admit(method, id: id, payload: payload, kind: kind,
+                                           evidence: evidence, presenting: presenting, systemRun: systemRun, sessionID: { key in
                         key.utf8.elementsEqual(sessionKey.utf8) ? sessionID : nil
                     }) { admitted.append(request) }
                 }
@@ -110,7 +114,8 @@ final class OpenClawPrompts {
     }
 
     func receive(_ event: String, payload: [String: JSON], evidence: String? = nil,
-                 presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
+                 presenting: (String) -> String? = { $0 },
+                 systemRun: (String, String) -> Bool = { _, _ in false }, sessionID: (String) -> String?) -> [DirectHermesWire.Message] {
         var messages: [Message] = []
         for (id, entry) in entries where entry.expiresAtMs <= now {
             entries.removeValue(forKey: id)
@@ -119,23 +124,24 @@ final class OpenClawPrompts {
         let method: String
         switch event {
         case "exec.approval.requested", "exec.approval.resolved",
-             "plugin.approval.requested", "plugin.approval.resolved": method = "approval"
+             "plugin.approval.requested", "plugin.approval.resolved",
+             "openclaw.approval.requested", "openclaw.approval.resolved": method = "approval"
         case "question.requested", "question.resolved": method = "clarify"
         default: return messages
         }
         guard let id = Self.text(payload["id"], limit: 4_096) else { return messages }
-        let plugin = event.hasPrefix("plugin.")
+        let kind = event.hasPrefix("openclaw.") ? "system-agent" : event.hasPrefix("plugin.") ? "plugin" : method == "approval" ? "exec" : "question"
         if event.hasSuffix(".resolved") {
             if method == "approval" { reviews[id] = nil }
             resolutionRevision &+= 1
-            if let existing = existing(id: id, method: method), existing.plugin == plugin {
+            if let existing = existing(id: id, method: method), existing.kind == kind {
                 entries.removeValue(forKey: existing.request.id)
                 messages.append(existing.cancellation)
             }
             return messages
         }
-        if let request = admit(method, id: id, payload: payload, plugin: plugin, evidence: evidence,
-                               presenting: presenting, sessionID: sessionID) {
+        if let request = admit(method, id: id, payload: payload, kind: kind, evidence: evidence,
+                               presenting: presenting, systemRun: systemRun, sessionID: sessionID) {
             messages.append(.request(request))
         }
         return messages
@@ -145,16 +151,30 @@ final class OpenClawPrompts {
         entries.values.first { $0.request.method == method && $0.remoteID.utf8.elementsEqual(id.utf8) }
     }
 
-    private func admit(_ method: String, id: String, payload: Object, plugin: Bool, evidence: String?,
-                       presenting: (String) -> String? = { $0 }, sessionID: (String) -> String?) -> DirectHermesServerRequest? {
+    private func admit(_ method: String, id: String, payload: Object, kind: String, evidence: String?,
+                       presenting: (String) -> String? = { $0 },
+                       systemRun: (String, String) -> Bool, sessionID: (String) -> String?) -> DirectHermesServerRequest? {
         let source = method == "approval" ? payload["request"]?.object : payload
         guard existing(id: id, method: method) == nil, entries.count < DirectHermesServerRequestState.maximumOpenRequests,
               let expires = payload["expiresAtMs"]?.integer, expires > now,
               let source, let key = Self.text(source["sessionKey"], limit: 4_096),
               let physical = sessionID(key), !physical.isEmpty,
               let runtime = presenting(physical), !runtime.isEmpty else { return nil }
-        for reported in [source["sessionId"], payload["sessionId"]].compactMap({ $0 }) where reported != .null {
-            guard reported == .string(physical) else { return nil }
+        var originatingRun: String?
+        if kind == "system-agent" {
+            // The system agent's sessionId is its private delegation conversation, NOT the chat
+            // requesting the change. Its explicit originating key and run ID must identify a
+            // currently active run of this exact physical chat, checked against Gateway inventory.
+            guard let run = Self.text(source["runId"], limit: 512),
+                  let delegation = Self.text(source["sessionId"], limit: 512), delegation != physical,
+                  let agent = source["agentId"]?.string, key.hasPrefix("agent:" + agent + ":"),
+                  systemRun(physical, run), payload["sessionId"] == nil || payload["sessionId"] == .string(delegation)
+            else { return nil }
+            originatingRun = run
+        } else {
+            for reported in [source["sessionId"], payload["sessionId"]].compactMap({ $0 }) where reported != .null {
+                guard reported == .string(physical) else { return nil }
+            }
         }
         if let agent = source["agentId"]?.string, !key.hasPrefix("agent:" + agent + ":") { return nil }
 
@@ -163,11 +183,14 @@ final class OpenClawPrompts {
         var questions: [Question] = []
         var locked = false
         if method == "approval" {
-            guard payload["approvalKind"] == .string(plugin ? "plugin" : "exec") || (!plugin && payload["approvalKind"] == nil),
+            guard payload["approvalKind"] == .string(kind) || (kind != "plugin" && payload["approvalKind"] == nil),
                   payload["canDecide"] == nil || payload["canDecide"] == .boolean(true),
                   !needsEvidence(payload) || evidence != nil,
                   source["reviewEvidence"] == nil else { return nil }
-            if plugin {
+            if kind == "system-agent" {
+                guard let approval = Self.systemApproval(source, id: id) else { return nil }
+                params = approval
+            } else if kind == "plugin" {
                 guard let approval = Self.pluginApproval(source, id: id) else { return nil }
                 params = approval
             } else {
@@ -229,7 +252,7 @@ final class OpenClawPrompts {
         }
         params["session_id"] = .string(runtime)
         let request = DirectHermesServerRequest(id: localID, method: method, params: params)
-        entries[request.id] = Pending(remoteID: id, plugin: plugin, physicalID: physical, expiresAtMs: expires,
+        entries[request.id] = Pending(remoteID: id, kind: kind, originatingRun: originatingRun, physicalID: physical, expiresAtMs: expires,
                                       request: request, questions: questions, locked: locked)
         if method == "approval" {
             asked.append(id)
@@ -266,7 +289,11 @@ final class OpenClawPrompts {
                 throw DirectHermesError.invalidResponse
             }
             let decision = choice == .string("once") ? "allow-once" : choice == .string("always") ? "allow-always" : "deny"
-            return (entry.plugin ? "plugin.approval.resolve" : "exec.approval.resolve",
+            if entry.kind == "system-agent" {
+                return ("approval.resolve", ["id": id, "kind": .string("system-agent"),
+                                             "decision": .string(decision)], entry.physicalID)
+            }
+            return (entry.kind == "plugin" ? "plugin.approval.resolve" : "exec.approval.resolve",
                     ["id": id, "decision": .string(decision)], entry.physicalID)
         }
         if fields.isEmpty || entry.locked {
@@ -295,6 +322,48 @@ final class OpenClawPrompts {
     private static func text(_ value: JSON?, limit: Int) -> String? {
         guard let text = value?.string, !text.isEmpty, text.utf8.count <= limit, !text.contains("\0") else { return nil }
         return text
+    }
+
+    func systemRun(for request: DirectHermesServerRequest) -> String? {
+        guard let entry = entries[request.id], entry.request == request else { return nil }
+        return entry.originatingRun
+    }
+
+    func end(systemRun: String, physicalID: String) -> [DirectHermesWire.Message] {
+        let ended = entries.filter { $0.value.physicalID == physicalID && $0.value.originatingRun == systemRun }
+        for id in ended.keys { entries.removeValue(forKey: id) }
+        if !ended.isEmpty { resolutionRevision &+= 1 }
+        return ended.values.map(\.cancellation)
+    }
+
+    /// A refreshed native session can tell us it finished while no terminal frame reached
+    /// this socket. Withdraw the stale delegated cards before replaying any pending requests.
+    func reconcileSystemRuns(physicalID: String, active: Set<String>) -> [DirectHermesWire.Message] {
+        let ended = entries.filter { entry in
+            entry.value.physicalID == physicalID && entry.value.originatingRun.map { !active.contains($0) } == true
+        }
+        for id in ended.keys { entries.removeValue(forKey: id) }
+        if !ended.isEmpty { resolutionRevision &+= 1 }
+        return ended.values.map(\.cancellation)
+    }
+
+    private static func systemApproval(_ row: Object, id: String) -> Object? {
+        guard id.hasPrefix("system-agent:"),
+              let title = text(row["title"], limit: 1_024),
+              let description = text(row["description"], limit: 65_536),
+              row["command"] == .string(description),
+              let hash = text(row["proposalHash"], limit: 64),
+              hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              let offered = row["allowedDecisions"]?.array, offered.contains(.string("deny")),
+              offered.allSatisfy({ $0 == .string("deny") || $0 == .string("allow-once") }) else { return nil }
+        let choices = [ ("allow-once", "once"), ("deny", "deny") ].compactMap { remote, local -> JSON? in
+            offered.contains(.string(remote)) && row["unavailableDecisions"]?.array?.contains(.string(remote)) != true
+                ? .string(local) : nil
+        }
+        guard choices.contains(.string("deny")) else { return nil }
+        return ["request_id": .string(id), "command": .string(description), "description": .string(title),
+                "tool_name": .string("openclaw_setup"), "choices": .array(choices),
+                "allow_permanent": .boolean(false), "allow_session": .boolean(false)]
     }
 
     /// Long-lived grants must be explicitly offered by the authority.
@@ -473,10 +542,11 @@ final class OpenClawPrompts {
 }
 
 extension OpenClawGateway {
-    /// The three lists are operator-wide. Read only what this pairing may read.
+    /// The four lists are operator-wide. Read only what this pairing may read.
     var promptLists: OpenClawWorkspace.Call {
         { [self] name, input in
-            guard methods.contains(name), scopes.contains("operator.admin") ||
+            guard methods.contains(name), (name != "openclaw.approval.list" || methods.contains("approval.resolve")),
+                  scopes.contains("operator.admin") ||
                     scopes.contains(name == "question.list" ? "operator.questions" : "operator.approvals") else {
                 throw DirectHermesError.unsupportedAuthentication
             }
@@ -532,6 +602,7 @@ extension OpenClawGateway {
             _ = try? prompts.resolve(request, response: response)
             return true
         }
+        let run = prompts.systemRun(for: request)
         let resolution: (method: String, params: Object, physicalID: String)
         do {
             guard let value = try prompts.resolve(request, response: response) else { return true }
@@ -542,7 +613,8 @@ extension OpenClawGateway {
         }
         do {
             try await refresh(origin)
-            guard promptParent(physical) === parent else { return true }
+            guard promptParent(physical) === parent,
+                  run.map({ isActiveSystemRun(physical, $0) }) ?? true else { return true }
             _ = try await call(resolution.method, resolution.params)
         } catch DirectHermesError.rpcRejected(let code, _) {
             // 4001: the chat is no longer the one that asked. Its next opening reads what waits.
@@ -558,7 +630,8 @@ extension OpenClawGateway {
     /// gone by now, so whatever the Gateway still waits for in this chat gets a new one.
     private func offerAgain(_ origin: OpenClawSession) async {
         let waiting = await prompts.pending(origin.key, sessionID: origin.id,
-                                            presenting: { self.promptParent($0)?.id }, call: promptLists)
+                                            presenting: { self.promptParent($0)?.id },
+                                            systemRun: isActiveSystemRun, call: promptLists)
         publish?(waiting.map(Wire.request))
     }
 }

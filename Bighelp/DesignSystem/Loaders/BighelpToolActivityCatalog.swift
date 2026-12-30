@@ -108,6 +108,10 @@ enum BighelpToolActivityCatalog {
         "iphone_health": make(.symbol("heart"), "Reading Apple Health…", "Read Apple Health"),
         // OpenClaw's Tool Search, on the way to a tool the model was not handed. The adapter gives it these
         // names: Hermes' own search is `tool_search` too, and keeps the words of any other tool.
+        "openclaw_setup": make(.glyph(.tools), "Asking OpenClaw to set up or repair…", "Asked OpenClaw to set up or repair"),
+        "openclaw_config_change": make(.glyph(.tools), "Requesting an OpenClaw settings change…", "Requested an OpenClaw settings change"),
+        "openclaw_config_read": make(.glyph(.tools), "Reading OpenClaw settings…", "Read OpenClaw settings"),
+        "openclaw_config_validate": make(.glyph(.tools), "Checking OpenClaw settings…", "Checked OpenClaw settings"),
         "openclaw_tool_search": lookingUpTool,
         "openclaw_tool_describe": lookingUpTool,
         // OpenClaw's own tools that Hermes has no equal for. The adapter gives the others Hermes' names (`OpenClawTool`).

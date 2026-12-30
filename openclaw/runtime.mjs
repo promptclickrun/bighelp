@@ -1,3 +1,4 @@
+import { setupCompanion } from "./companion/setup.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { brief, chatBrief, unattendedTools } from "./brief.mjs";
@@ -141,9 +142,9 @@ export function primaryAgent(sdk, config, agents) {
 }
 
 function start(api, sdk, { stateDir, config }) {
-  const options = api.pluginConfig;
-  if (!options?.companionPath || config.gateway?.auth?.mode !== "token") {
-    throw new Error("Configure a Bighelp companion and a personal token Gateway.");
+  const options = api.pluginConfig ?? {};
+  if (config.gateway?.auth?.mode !== "token") {
+    throw new Error("Bighelp requires a personal token Gateway.");
   }
   const agents = sdk.listAgentIds(config);
   const primary = primaryAgent(sdk, config, agents);
@@ -183,7 +184,8 @@ function start(api, sdk, { stateDir, config }) {
     gitPushTargets: options.gitPushTargets ?? [], gitRoots: options.gitRoots ?? [],
     allowWorkspaceWrites: options.allowWorkspaceWrites === true };
   runtime.init = init;
-  runtime.worker = new Worker(options, join(stateDir, "bighelp", primary), init, ({ tools }) => {
+  const workerOptions = options.companionPath ? options : { ...options, prepare: () => setupCompanion(stateDir, options, line => api.logger.info?.(line)) };
+  runtime.worker = new Worker(workerOptions, join(stateDir, "bighelp", primary), init, ({ tools }) => {
     const names = new Set(tools.map(tool => tool.name));
     if (names.size !== manifest.contracts.tools.length ||
         manifest.contracts.tools.some(name => !names.has(name))) {

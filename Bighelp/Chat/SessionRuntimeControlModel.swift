@@ -40,6 +40,7 @@ final class SessionRuntimeControlModel {
     private var reasoningLoadWaiters: [CheckedContinuation<Void, Never>] = []
     private var cachedModelProviders: [BighelpLinkModelProvider] = []
     private var modelCatalogReadAt = Date.distantPast
+    private var gatewayCatalogRevision: UUID?
     private var modelObservedAt = Date.distantPast
     private var reasoningObservedAt = Date.distantPast
     private var fastModeObservedAt = Date.distantPast
@@ -62,6 +63,7 @@ final class SessionRuntimeControlModel {
         self.modelHistory = modelHistory
         self.allowsAgentDefaults = allowsAgentDefaults
         self.now = now
+        gatewayCatalogRevision = (messaging as? any SessionRuntimeControlSupporting)?.modelCatalogRevision
         cachedModelProviders = (messaging as? any SessionRuntimeControlSupporting)?.cachedModelProviders(agentID: agentID) ?? []
     }
 
@@ -312,6 +314,12 @@ final class SessionRuntimeControlModel {
 
     func loadModelPickerIfNeeded() async {
         guard !isApplyingSelection, !hasPendingSelection else { return }
+        let revision = (messaging as? any SessionRuntimeControlSupporting)?.modelCatalogRevision
+        if gatewayCatalogRevision != revision {
+            gatewayCatalogRevision = revision
+            modelPicker = nil
+            cachedModelProviders = []
+        }
         let age = Date(timeIntervalSince1970: TimeInterval(now())).timeIntervalSince(modelCatalogReadAt)
         if modelPicker != nil, (0..<BighelpLinkModelPicker.catalogLifetime).contains(age) { return }
         await loadModelPicker()
@@ -331,6 +339,7 @@ final class SessionRuntimeControlModel {
         }
         modelLoadGeneration += 1
         let readStartedAt = Date()
+        let readRevision = (messaging as? any SessionRuntimeControlSupporting)?.modelCatalogRevision
         let generation = modelLoadGeneration
         isLoadingModel = true
         errorMessage = nil
@@ -357,6 +366,7 @@ final class SessionRuntimeControlModel {
                 throw BighelpLinkLiveSocketError.invalidPickerResponse
             }
             modelPicker = picker
+            gatewayCatalogRevision = readRevision
             modelCatalogReadAt = Date(timeIntervalSince1970: TimeInterval(now()))
             guard readStartedAt >= modelObservedAt else { return }
             modelObservedAt = readStartedAt

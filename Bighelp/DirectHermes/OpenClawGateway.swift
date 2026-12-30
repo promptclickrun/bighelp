@@ -8,6 +8,10 @@ final class OpenClawGateway {
     typealias Object = [String: JSON]
     typealias Wire = DirectHermesWire.Message
     let connectID = UUID().uuidString
+    /// All app model caches on this authenticated Gateway observe the same
+    /// revision, including other bots and already-open chats.
+    private(set) var modelCatalogRevision = UUID()
+    func invalidateModelCatalog() { modelCatalogRevision = UUID() }
     var challengeSent = false
     private(set) var methods = Set<String>()
     private(set) var scopes = Set<String>()
@@ -138,6 +142,9 @@ final class OpenClawGateway {
             eventSequence = seq
         }
         let payload = row["payload"]?.object ?? [:]
+        if name == "chat.metadata.changed", payload["modelCatalogChanged"] != .boolean(false) {
+            invalidateModelCatalog()
+        }
         if name == "talk.event" {
             for voice in talks.values { voice.receive(payload) }
             for dictation in dictations.values { dictation.receive(payload) }
@@ -477,6 +484,8 @@ extension OpenClawGateway {
     /// How long the app waits for an answer: what Hermes' voice routes get for voice work, else as always.
     static func secondsToAnswer(_ method: String) -> TimeInterval {
         if method == "mcp.authLogin" { return 120 }
+        // A native provider wizard can wait for device/browser approval for 15 minutes.
+        if method == "wizard.next" { return 910 }
         return (checkouts.contains(method) || method == "config.patch") ? 300 : voiceWork.contains(method) ? DirectHermesHTTP.longestVoiceRequestSeconds : 45
     }
 
@@ -485,6 +494,7 @@ extension OpenClawGateway {
     /// and the heartbeat has ended a dead connection before they run out.
     static func expiresAlone(_ method: String) -> Bool {
         method == "mcp.authLogin" || method == "mcp.authStatus" ||
+            method == "wizard.next" || method == "models.authLogin" || method == "wizard.cancel" ||
             voiceWork.contains(method) || pageReads.contains(method) || checkouts.contains(method)
     }
 

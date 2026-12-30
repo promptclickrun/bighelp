@@ -44,9 +44,11 @@ struct SessionRuntimeModelDeferred: Error, Equatable, Sendable {
 protocol SessionRuntimeControlSupporting: AnyObject {
     func selectionSupport(sessionID: String, agentID: String) -> SessionRuntimeControlSupport
     func cachedModelProviders(agentID: String) -> [BighelpLinkModelProvider]
+    var modelCatalogRevision: UUID? { get }
 }
 
 extension SessionRuntimeControlSupporting {
+    var modelCatalogRevision: UUID? { nil }
     func cachedModelProviders(agentID: String) -> [BighelpLinkModelProvider] { [] }
 }
 

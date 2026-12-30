@@ -21,7 +21,10 @@ struct WorkspaceManagementView: View {
     var body: some View {
         Group {
             if store.ownsScope {
-                content
+                if destination == .keys, let service = gatewayAdministration,
+                   service.gateway.methods.contains("models.authStatus") {
+                    OpenClawProviderAccountsView(service: service, host: store.hostName, onSaved: { await store.refresh() })
+                } else { content }
             } else {
                 WorkspaceUnavailableView(destination: destination, hostName: store.hostName,
                     reason: "This computer is no longer selected. Open this page again for the computer in use.")
@@ -30,7 +33,11 @@ struct WorkspaceManagementView: View {
         .navigationTitle(destination.title)
         .navigationBarTitleDisplayMode(.inline)
         .tint(theme.action)
-        .task(id: destination) { await store.load(destination) }
+        .task(id: destination) {
+            if destination != .keys || gatewayAdministration?.gateway.methods.contains("models.authStatus") != true {
+                await store.load(destination)
+            }
+        }
         .bighelpSheet(item: $store.review) { mutation in
             WorkspaceMutationReviewView(store: store, mutation: mutation)
                 .bighelpSheetSize(.standard)
@@ -100,8 +107,16 @@ struct WorkspaceManagementView: View {
             if let gatewayProviders {
                 Section {
                     NavigationLink("AI providers") {
-                        WorkspaceManagementView(store: gatewayProviders, destination: .keys,
-                                                gatewayAdministration: gatewayAdministration)
+                        if let service = gatewayAdministration, service.gateway.methods.contains("models.authStatus") {
+                            OpenClawProviderAccountsView(service: service, host: store.hostName, onSaved: {
+                                await store.refresh()
+                                await gatewayProviders.refresh()
+                                await gatewayDefaults?.refreshProviderCatalogs()
+                            })
+                        } else {
+                            WorkspaceManagementView(store: gatewayProviders, destination: .keys,
+                                                    gatewayAdministration: gatewayAdministration)
+                        }
                     }
                 }
                 if let gatewayDefaults { ModelsDefaultModelSection(defaults: gatewayDefaults) }

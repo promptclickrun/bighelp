@@ -197,7 +197,7 @@ struct OpenClawWorkspaceTests {
         let workspace = OpenClawWorkspace { method, params in
             if method == "agents.list" { return directory }
             #expect(method == "models.list")
-            #expect(params["view"] == .string("configured"))
+            #expect(params["view"] == .string("default"))
             #expect(params["agentId"] == .string("studio"))
             return .object(["models": .array([
                 .object(["id": .string("vendor/model"), "provider": .string("router"),

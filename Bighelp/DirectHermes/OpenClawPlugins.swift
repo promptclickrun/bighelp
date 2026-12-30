@@ -103,7 +103,8 @@ enum OpenClawPlugins {
             let runtime = row["runtime"]?.object?["state"]?.string
             return Entry(id: id, name: row["name"]?.string ?? id, description: row["description"]?.string ?? "",
                 origin: origin, package: row["packageName"]?.string, version: row["version"]?.string,
-                category: row["category"]?.string ?? row["kind"]?.string, installed: installed, enabled: enabled,
+                category: row["category"]?.string ?? row["kind"]?.string ??
+                    (row["kind"]?.array?.contains(.string("provider")) == true ? "provider" : nil), installed: installed, enabled: enabled,
                 failed: row["state"] == .string("error") || runtime == "error" || runtime == "failed",
                 removable: origin != "bundled" && row["removable"] == .boolean(true),
                 officialInstall: origin == "official" && install?["source"] == .string("official") &&

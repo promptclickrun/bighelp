@@ -41,6 +41,14 @@ final class ModelsBotDefaults {
         }
     }
 
+    /// Account setup changes only the catalogue; never reload/discard an
+    /// unsaved bot-default draft.
+    func refreshProviderCatalogs() async {
+        for agent in agents {
+            if let editor = editors[agent.id], editor.hasLoaded { await editor.refreshProviders() }
+        }
+    }
+
     /// "Hermes 4 405B · High": the model new chats use and how hard it thinks. Nil until read.
     func summary(for agentID: String) -> String? {
         guard let editor = editors[agentID], editor.hasLoaded else { return nil }

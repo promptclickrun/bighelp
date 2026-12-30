@@ -14,6 +14,7 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
     private var baselines: [String: Snapshot] = [:]
     private var providerCache: [String: [BighelpLinkModelProvider]] = [:]
     private var providerCacheFetchedAt: [String: Date] = [:]
+    private var gatewayCatalogRevision: UUID?
     /// The catalog read in flight for each agent, by its own ID: only that read fills the cache or clears this.
     private var providerLoads: [String: (id: UUID, task: Task<[BighelpLinkModelProvider], any Error>)] = [:]
     static let providerCacheLifetime: TimeInterval = 60
@@ -68,6 +69,12 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
         defer { if providerLoads[agentID]?.id == id { providerLoads[agentID] = nil } }
         let providers = try await task.value
         try service.requireOwner()
+        if let workspace = service.workspace as? DirectHermesWorkspaceClient, workspace.usesOpenClaw,
+           gatewayCatalogRevision != workspace.openClawModelCatalogRevision {
+            // The account or catalog changed while this read was in flight.
+            _ = cachedModelProviders(agentID: agentID)
+            return providers
+        }
         // A save since it started (`invalidateProviderCache`) retired this read: its answer isn't kept.
         if providerLoads[agentID]?.id == id {
             providerCache[agentID] = providers
@@ -110,6 +117,16 @@ final class DirectHermesAgentRuntimeDefaultsClient: AgentRuntimeDefaultsConfirmi
     }
 
     func cachedModelProviders(agentID: String) -> [BighelpLinkModelProvider]? {
+        if let workspace = service.workspace as? DirectHermesWorkspaceClient, workspace.usesOpenClaw {
+            let revision = workspace.openClawModelCatalogRevision
+            if gatewayCatalogRevision != revision {
+                gatewayCatalogRevision = revision
+                for flight in providerLoads.values { flight.task.cancel() }
+                providerLoads.removeAll()
+                providerCache.removeAll()
+                providerCacheFetchedAt.removeAll()
+            }
+        }
         guard service.currentOwner() == service.owner, service.workspace.owner == service.owner,
               let fetchedAt = providerCacheFetchedAt[agentID],
               now().timeIntervalSince(fetchedAt) >= 0,

@@ -205,7 +205,7 @@ struct OpenClawProviderAccountsTests {
             default: throw DirectHermesError.invalidResponse
             }
         }
-        let methods = ["agents.list", "models.authStatus", "models.authLogin", "wizard.next", "wizard.cancel"]
+        let methods = ["agents.list", "sessions.list", "chat.history", "models.authStatus", "models.authLogin", "wizard.next", "wizard.cancel"]
         _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
             "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
                 "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
@@ -228,8 +228,6 @@ struct OpenClawProviderAccountsTests {
         await accepted.cancelIfAdmitted()
         await accepted.cancelIfAdmitted()
         #expect(starts == 2 && cancels == [accepted.id])
-        #expect(Accounts.codexImportCommand(agent: "main") == "openclaw models auth login --provider openai --method oauth --agent main")
-        #expect(Accounts.codexImportCommand(agent: "main; echo bad") == nil)
     }
 
     @Test func sharedPrimaryLoginAndCatalogueReadbackDoNotChangeBotDefaultsOrCopySecrets() async throws {

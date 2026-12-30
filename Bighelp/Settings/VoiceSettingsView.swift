@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 enum VoiceSettingsField { case server, key, transcriptionKey }
 
@@ -991,9 +990,6 @@ struct OpenClawLiveVoiceSection: View {
     @State private var codexInventory: OpenClawProviderAccounts.Inventory?
     @State private var loginIdentity: String?
     @State private var signingIn: OpenClawProviderSignInLaunch?
-    @State private var awaitingImport = false
-    @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
 
     private var service: OpenClawAdministration? {
         guard let computer, connections?.owner?.cacheScopeID == computer else { return nil }
@@ -1035,16 +1031,6 @@ struct OpenClawLiveVoiceSection: View {
                                 OpenClawProviderWizardView(launch: launch) {}
                                     .bighelpSheetSize(.large)
                             }
-                            if let terminal = service.claudeCodeTerminalURL,
-                               let command = OpenClawProviderAccounts.codexImportCommand(agent: codexInventory.agent) {
-                                Button("Use existing Codex sign-in", systemImage: "terminal") {
-                                    UIPasteboard.general.string = command
-                                    awaitingImport = true
-                                    openURL(terminal)
-                                }
-                                .accessibilityIdentifier("voice.openclaw.codex-import")
-                                Text("Already signed into Codex on this computer? Bighelp copies the official import command and opens its secure terminal. Paste and run the command there to reuse that login.")
-                            }
                         } else {
                             Text("This bot needs a Codex sign-in. To connect it here, use a secure administrator connection to this computer.")
                         }
@@ -1084,12 +1070,6 @@ struct OpenClawLiveVoiceSection: View {
         }
         .task(id: identity) { await check() }
         .onChange(of: identity) { _, _ in signingIn = nil }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, awaitingImport {
-                awaitingImport = false
-                refresh += 1
-            }
-        }
         .confirmationDialog("Enable live voice on this computer?", isPresented: $review, titleVisibility: .visible) {
             Button("Enable") {
                 guard let service, let plan, planIdentity == identity else { return }

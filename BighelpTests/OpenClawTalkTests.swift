@@ -424,6 +424,47 @@ struct OpenClawTalkTests {
         #expect(disabled?.enableEntry == true)
     }
 
+    @Test func coldSubscriptionCatalogRechecksExactModelAfterAccountStatusWithoutBillingFallback() async throws {
+        var warmed = false
+        var actualSubscription = true
+        var accountReads = 0
+        var catalogReads = 0
+        let model = "gpt-live-1.1-codex"
+        let key = "agent:main:main"
+        let gateway = OpenClawGateway(scope: UUID().uuidString) { method, params in
+            switch method {
+            case "talk.catalog":
+                catalogReads += 1
+                #expect(params == ["sessionKey": .string(key), "provider": .string("openai"), "model": .string(model)])
+                return .object(["realtime": .object(["providers": .array([.object([
+                    "id": .string("openai"), "models": .array([.string(model)]),
+                    "configured": .boolean(warmed),
+                    "authRoute": .string(warmed && actualSubscription ? "chatgpt-sign-in" : "api-key"),
+                    "transports": .array([.string("webrtc")])
+                ])])])])
+            case "models.authStatus":
+                accountReads += 1
+                #expect(params == ["agentId": .string("main")])
+                warmed = true
+                return .object(["providers": .array([.object(["provider": .string("openai"), "status": .string("ok")])])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "sessions.list", "chat.history", "chat.send", "sessions.describe",
+                       "talk.catalog", "talk.client.create", "talk.client.close", "models.authStatus"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.read"), .string("operator.write")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        #expect(try await gateway.liveReadiness(key, model: model) == .ready)
+        #expect(accountReads == 1 && catalogReads == 2)
+        // A connected text/API account does not license the subscription.
+        warmed = false
+        actualSubscription = false
+        #expect(try await gateway.liveReadiness(key, model: model) == .accountNeeded)
+        #expect(accountReads == 2 && catalogReads == 4)
+    }
+
     @Test func subscriptionNeverFallsIntoTheAPIMediaCompanion() async throws {
         let computer = try Computer()
         #expect(try await computer.gateway.handlesTalk("native.voice.status", computer.fields([

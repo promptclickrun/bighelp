@@ -55,13 +55,6 @@ enum OpenClawProviderAccounts {
         case notAdmitted
     }
 
-    /// The stock host CLI can import an existing Codex credential; the
-    /// Gateway's credential-only wizard deliberately cannot do that import.
-    static func codexImportCommand(agent: String) -> String? {
-        guard identifier(agent) == agent else { return nil }
-        return "openclaw models auth login --provider openai --method oauth --agent \(agent)"
-    }
-
     static func codexLiveLogin(_ inventory: Inventory) -> Choice? {
         guard inventory.canLogin else { return nil }
         return inventory.accounts.first(where: { $0.id == "openai" })?.choices.first {

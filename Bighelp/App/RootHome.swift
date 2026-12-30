@@ -89,9 +89,15 @@ extension RootShellView {
     var chatsInboxContext: ChatsInboxContext {
         var header = homeHeaderContext(.chats)
         header.viewSwitch = homeViewSwitch
-        if let newGroupChatAction {
-            header.newItems = [.groupChat]
-            header.onNew = { _ in newGroupChatAction() }
+        let newGroup = newGroupChatAction
+        header.newItems = SimpleBotsNewItem.available(canCreateChat: true, canCreateBots: false,
+                                                      canCreateGroups: newGroup != nil, hasSections: false)
+        header.onNew = { item in
+            switch item {
+            case .chat: openNewChat()
+            case .groupChat: newGroup?()
+            case .bot, .section: break
+            }
         }
         let catalog = sessionCatalog
         let features = featureStore

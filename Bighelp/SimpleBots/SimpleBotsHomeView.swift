@@ -29,6 +29,8 @@ struct SimpleBotsContext {
     var onToggleSidebar: (() -> Void)? = nil
     /// The sections, and group chats' pins and hides (`FleetStore`); nil leaves sections out.
     var fleet: FleetStore? = nil
+    /// The ordinary New Chat screen with its To row, just like the bar's compose button.
+    var onNewConversation: (() -> Void)? = nil
     /// New Group Chat on the gateway in use; nil when it can't make group chats.
     var onNewGroupChat: (() -> Void)? = nil
     /// A group chat's settings on the gateway in use, by its room.
@@ -745,10 +747,11 @@ struct SimpleBotsHomeView: View {
         .background { HomeHeaderBackground() }
     }
 
-    /// New Bot, New Group Chat and New Section; each only where it can work.
+    /// New Chat, New Bot, New Group Chat and New Section; each only where it can work.
     @ViewBuilder
     private var newButton: some View {
-        let items = SimpleBotsNewItem.available(canCreateBots: context.canCreateBots,
+        let items = SimpleBotsNewItem.available(canCreateChat: context.onNewConversation != nil,
+                                                canCreateBots: context.canCreateBots,
                                                 canCreateGroups: context.onNewGroupChat != nil,
                                                 hasSections: context.fleet != nil)
         if !items.isEmpty {
@@ -774,6 +777,7 @@ struct SimpleBotsHomeView: View {
 
     private func startNew(_ item: SimpleBotsNewItem) {
         switch item {
+        case .chat: context.onNewConversation?()
         case .bot: sheet = .create
         case .groupChat: context.onNewGroupChat?()
         case .section: sectionPrompt = .new(picked: [])

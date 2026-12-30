@@ -210,7 +210,7 @@ struct HomeHeaderBar: View {
         .fixedSize()
     }
 
-    /// + : New bot, New group chat, New section, each only where it can work (the caller decides).
+    /// + : New Chat, New Bot, New Group Chat, New Section, each only where it can work (the caller decides).
     private var newMenu: some View {
         Menu {
             ForEach(context.newItems) { item in

@@ -383,14 +383,18 @@ struct SimpleBotsSectionsTests {
 
     // MARK: Menus
 
-    /// + has New Bot, New Group Chat and New Section, in that order, each only where it can work.
+    /// Both home menus always offer the ordinary New Chat when its action exists.
     @Test func plusOffersOnlyWhatCanWork() {
-        #expect(SimpleBotsNewItem.available(canCreateBots: true, canCreateGroups: true, hasSections: true)
-                == [.bot, .groupChat, .section])
-        #expect(SimpleBotsNewItem.available(canCreateBots: true, canCreateGroups: false, hasSections: true)
-                == [.bot, .section], "A computer that can't make group chats leaves it out")
-        #expect(SimpleBotsNewItem.available(canCreateBots: false, canCreateGroups: false, hasSections: true) == [.section])
-        #expect(SimpleBotsNewItem.available(canCreateBots: false, canCreateGroups: false, hasSections: false).isEmpty)
+        #expect(SimpleBotsNewItem.available(canCreateChat: true, canCreateBots: true, canCreateGroups: true, hasSections: true)
+                == [.chat, .bot, .groupChat, .section])
+        #expect(SimpleBotsNewItem.available(canCreateChat: true, canCreateBots: true, canCreateGroups: false, hasSections: true)
+                == [.chat, .bot, .section], "A computer that can't make group chats leaves it out")
+        #expect(SimpleBotsNewItem.available(canCreateChat: true, canCreateBots: false, canCreateGroups: true, hasSections: false)
+                == [.chat, .groupChat], "Chats offers both one-to-one and group chats")
+        #expect(SimpleBotsNewItem.available(canCreateChat: true, canCreateBots: false, canCreateGroups: false, hasSections: false)
+                == [.chat], "Chats still has + if group chat is unavailable")
+        #expect(SimpleBotsNewItem.available(canCreateChat: false, canCreateBots: false, canCreateGroups: false, hasSections: true) == [.section])
+        #expect(SimpleBotsNewItem.available(canCreateChat: false, canCreateBots: false, canCreateGroups: false, hasSections: false).isEmpty)
     }
 
     @Test func menusListTheirActionsInOrder() {

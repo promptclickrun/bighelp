@@ -2,12 +2,13 @@ import SwiftUI
 
 /// What the Bots view's + offers, in this order, each only where it can work: nothing is gray.
 enum SimpleBotsNewItem: String, Identifiable, CaseIterable {
-    case bot, groupChat = "group", section
+    case chat, bot, groupChat = "group", section
 
     var id: String { rawValue }
 
     var title: LocalizedStringKey {
         switch self {
+        case .chat: "New Chat"
         case .bot: "New Bot"
         case .groupChat: "New Group Chat"
         case .section: "New Section"
@@ -16,15 +17,17 @@ enum SimpleBotsNewItem: String, Identifiable, CaseIterable {
 
     var systemImage: String {
         switch self {
+        case .chat: "square.and.pencil"
         case .bot: "person.crop.circle.badge.plus"
         case .groupChat: "plus.bubble"
         case .section: "folder.badge.plus"
         }
     }
 
-    static func available(canCreateBots: Bool, canCreateGroups: Bool, hasSections: Bool) -> [SimpleBotsNewItem] {
+    static func available(canCreateChat: Bool, canCreateBots: Bool, canCreateGroups: Bool, hasSections: Bool) -> [SimpleBotsNewItem] {
         allCases.filter { item in
             switch item {
+            case .chat: canCreateChat
             case .bot: canCreateBots
             case .groupChat: canCreateGroups
             case .section: hasSections

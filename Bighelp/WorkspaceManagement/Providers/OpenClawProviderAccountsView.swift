@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 struct OpenClawProviderAccountsView: View {
@@ -90,6 +92,9 @@ private struct OpenClawProviderAccountView: View {
     @State private var modelsLoading = false
     @State private var problem: String?
     @State private var installing = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var awaitingClaudeTerminal = false
     @BighelpThemeReader private var theme
 
     private var account: Accounts.Account? { inventory?.accounts.first { $0.id == id } }
@@ -107,9 +112,9 @@ private struct OpenClawProviderAccountView: View {
                     } else if !account.isConnected || account.needsReconnect {
                         signInActions(account)
                     }
-                    if id == "anthropic" && !account.isConnected && !account.choices.contains(where: { $0.kind != .secret }) {
-                        Text("For a Claude subscription, sign in through Claude Code on this computer, then refresh. This Gateway doesn’t offer a remote Claude sign-in.")
-                            .foregroundStyle(.secondary)
+                    if id == "anthropic" && !account.choices.contains(where: { $0.kind != .secret }),
+                       inventory?.accounts.contains(where: { $0.id == "claude-cli" && $0.isConnected }) != true {
+                        claudeCodeSignIn
                     }
                     if account.plugin?.failed == true {
                         Text("The provider plugin failed to start. Check this computer’s plugin status.").foregroundStyle(.secondary)
@@ -145,6 +150,11 @@ private struct OpenClawProviderAccountView: View {
         }
         .task { await load(refresh: false) }
         .bighelpRefreshable { await load(refresh: true) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, awaitingClaudeTerminal {
+                Task { await load(refresh: true); await onSaved() }
+            }
+        }
         .bighelpSheet(item: $selected) { choice in
             if let inventory {
                 OpenClawProviderWizardView(service: service, choice: choice, reviewed: inventory) {
@@ -183,6 +193,40 @@ private struct OpenClawProviderAccountView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Install or enable this official provider plugin on \(host). The Gateway may restart. Other plugins and existing permissions are kept.")
+        }
+    }
+
+    @ViewBuilder private var claudeCodeSignIn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Claude subscription").font(.headline)
+            Text("Claude Code handles its own account sign-in. Run this command on your Gateway computer, open the URL it displays in your phone or tablet browser, and paste the one-time code directly back into Claude Code.")
+                .foregroundStyle(.secondary)
+            HStack {
+                Text(verbatim: "claude auth login --claudeai").font(.footnote.monospaced()).textSelection(.enabled)
+                Spacer()
+                Button("Copy command", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = "claude auth login --claudeai"
+                }
+                .buttonStyle(.borderless)
+                .labelStyle(.iconOnly)
+                .accessibilityLabel("Copy command")
+            }
+            if let terminal = service.claudeCodeTerminalURL {
+                Button("Open Gateway terminal", systemImage: "safari") {
+                    awaitingClaudeTerminal = true
+                    openURL(terminal)
+                }
+                .accessibilityIdentifier("openclaw.provider.claude-terminal")
+                Text("Sign in to the Gateway in your browser if asked. Bighelp never receives your Claude sign-in code.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Text("This Gateway doesn’t expose a secure administrator terminal to this connection. Open Claude Code on the computer itself.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Button("Check Claude sign-in") {
+                awaitingClaudeTerminal = false
+                Task { await load(refresh: true); await onSaved() }
+            }.disabled(busy || modelsLoading)
         }
     }
 
@@ -281,6 +325,8 @@ private struct OpenClawProviderWizardView: View {
     @State private var browserPoll: Task<Void, Never>?
     @State private var lastCode: String?
     @State private var lastLink: URL?
+    @State private var browser = ProviderSignInBrowser()
+    @State private var browserNotice: String?
     @BighelpThemeReader private var theme
 
     var body: some View {
@@ -288,14 +334,33 @@ private struct OpenClawProviderWizardView: View {
             Form {
                 Section {
                     if let problem { Text(problem).foregroundStyle(.secondary) }
-                    if busy { ProgressView("Waiting for provider") }
+                    if let browserNotice { Text(browserNotice).foregroundStyle(.secondary) }
+                    if busy { ProgressView(progress?.done == true ? "Checking account and models" : "Waiting for provider") }
                     if progress?.answerRejected == true { Text("Check the value and try again.").foregroundStyle(.secondary) }
                     if let step = progress?.step {
                         if let title = step.title { Text(title).font(.headline) }
                         if let message = step.message { Text(verbatim: message) }
-                        if let code = step.code ?? lastCode { Text(verbatim: code).font(.title2.monospaced()).textSelection(.enabled).privacySensitive() }
+                        if let code = step.code ?? lastCode {
+                            HStack {
+                                Text(verbatim: code).font(.title2.monospaced()).textSelection(.enabled).privacySensitive()
+                                Spacer()
+                                Button("Copy code", systemImage: "doc.on.doc") { copyCode(code) }
+                                    .buttonStyle(.borderless).labelStyle(.iconOnly)
+                                    .accessibilityIdentifier("openclaw.provider.copy-device-code")
+                            }
+                        }
                         if let link = step.link ?? lastLink {
-                            Button("Open \(link.host ?? choice.brand)") { openURL(link) }
+                            Button((step.code ?? lastCode) == nil ? "Open secure sign-in" : "Copy code & open sign-in", systemImage: "safari") {
+                                openSignIn(link, code: step.code ?? lastCode)
+                            }.accessibilityIdentifier("openclaw.provider.open-browser")
+                            Text(link.host ?? choice.brand).font(.footnote).foregroundStyle(.secondary)
+                            if Accounts.BrowserReturn(link)?.loopback == true {
+                                Text("If the browser can’t reach the callback, copy the full redirect address and return here.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            } else if (step.code ?? lastCode) != nil {
+                                Text("Enter the copied code on the provider’s page. Bighelp will check when sign-in finishes.")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         if !busy { answerControls(step) }
                     }
@@ -324,7 +389,10 @@ private struct OpenClawProviderWizardView: View {
         .onDisappear {
             task?.cancel()
             browserPoll?.cancel()
+            browser.finish()
             input = ""
+            lastLink = nil
+            lastCode = nil
             if !ended {
                 ended = true
                 Task { try? await service.cancelProviderSignIn(session: session) }
@@ -337,9 +405,20 @@ private struct OpenClawProviderWizardView: View {
         case .note, .action:
             Button("Continue") { answer(.null) }
         case .text:
-            if step.sensitive { SecureField("Enter code or credential", text: $input).privacySensitive() }
-            else { TextField("Enter value", text: $input) }
-            Button("Continue") { answer(.string(input)) }.disabled(step.sensitive && input.isEmpty)
+            if let link = step.link ?? (step.sensitive ? lastLink : nil), Accounts.BrowserReturn.advertisesCallback(link) {
+                SecureField("Paste redirect URL or code", text: $input)
+                    .privacySensitive().textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("openclaw.provider.browser-return")
+                if Accounts.BrowserReturn(link)?.validates(input) == false && !input.isEmpty {
+                    Text("Use the redirect address or code with state from this sign-in.").foregroundStyle(.secondary)
+                }
+                Button("Finish sign-in") { answer(.string(input)) }
+                    .disabled(Accounts.BrowserReturn(link)?.validates(input) != true)
+            } else {
+                if step.sensitive { SecureField("Enter code or credential", text: $input).privacySensitive() }
+                else { TextField("Enter value", text: $input) }
+                Button("Continue") { answer(.string(input)) }.disabled(step.sensitive && input.isEmpty)
+            }
         case .select:
             ForEach(step.options) { option in
                 Button(option.label) { answer(option.value) }
@@ -361,10 +440,11 @@ private struct OpenClawProviderWizardView: View {
     private func answer(_ value: Accounts.JSON?) {
         guard !busy, !ended, let step = progress?.step else { return }
         browserPoll?.cancel()
+        let link = step.link ?? (step.sensitive ? lastLink : nil)
         task = Task {
             busy = true; input = ""; chosen = []
             defer { busy = false }
-            do { try await process(service.advanceProviderSignIn(session: session, step: step, answer: value)) }
+            do { try await process(service.advanceProviderSignIn(session: session, step: step, answer: value, browserLink: link)) }
             catch { fail() }
         }
     }
@@ -377,11 +457,19 @@ private struct OpenClawProviderWizardView: View {
             try Task.checkCancellation()
             guard !ended else { return }
             progress = next
+            if let link = next.step?.link, link != lastLink {
+                browser.finish()
+                lastCode = nil
+                input = ""
+                browserNotice = nil
+                lastLink = link
+            }
             if let code = next.step?.code { lastCode = code }
-            if let link = next.step?.link { lastLink = link }
             if next.done {
                 lastCode = nil
                 lastLink = nil
+                browser.finish()
+                browserNotice = nil
                 ended = true
                 if next.succeeded {
                     await onSaved()
@@ -391,7 +479,7 @@ private struct OpenClawProviderWizardView: View {
             }
             if let step = next.step, !step.gatewayExecutes && step.kind != .progress {
                 // A provider can finish the browser handoff without paste-back.
-                if step.kind == .text && step.link != nil { watchBrowser(step) }
+                if step.kind == .text && (step.link != nil || (step.sensitive && lastLink != nil)) { watchBrowser(step) }
                 return
             }
             try await Task.sleep(for: .seconds(1))
@@ -416,12 +504,40 @@ private struct OpenClawProviderWizardView: View {
                         return
                     }
                 }
-            } catch { /* The visible paste-back action can still settle this flow. */ }
+            } catch {
+                if !Task.isCancelled, !service.active { fail() }
+                // The visible paste-back action can still settle a live flow.
+            }
+        }
+    }
+
+    private func copyCode(_ code: String) {
+        // An explicit one-time device code, never a provider password or token.
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: code]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+        browserNotice = String(localized: "Device code copied")
+    }
+
+    private func openSignIn(_ link: URL, code: String?) {
+        if let code { copyCode(code) }
+        if Accounts.BrowserReturn(link)?.loopback == true {
+            // A browser on the phone cannot reach the Gateway's loopback
+            // listener. Safari preserves the redirect address for paste-back.
+            openURL(link)
+        } else {
+            // System browser session shares the device's sign-in experience.
+            // Dismiss automatically when the authenticated Gateway confirms.
+            if !browser.start(link) { openURL(link) }
         }
     }
 
     private func fail() {
         guard !Task.isCancelled, !ended else { return }
+        browser.finish()
+        input = ""
+        lastCode = nil
+        lastLink = nil
+        progress = nil
         problem = String(localized: "Couldn’t confirm sign-in. Close this page and refresh before trying again.")
     }
 
@@ -430,7 +546,10 @@ private struct OpenClawProviderWizardView: View {
         ended = true
         task?.cancel()
         browserPoll?.cancel()
+        browser.finish()
         input = ""
+        lastCode = nil
+        lastLink = nil
         Task {
             try? await service.cancelProviderSignIn(session: session)
             await onSaved()

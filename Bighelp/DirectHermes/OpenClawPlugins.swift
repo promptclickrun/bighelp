@@ -335,7 +335,10 @@ extension OpenClawAdministration {
         let id = OpenClawBighelpSetup.id
         if !review.installed {
             let receipt = try await bighelpLifecycle("plugins.install", parameters: ["source": .string("git"),
-                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(true)])
+                // Stage the package disabled: native install otherwise clears a
+                // matching deny entry. Only setEnabled may activate it, which
+                // rechecks the current administrator policy before writing.
+                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
         }

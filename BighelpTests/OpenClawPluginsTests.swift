@@ -197,18 +197,19 @@ struct OpenClawPluginsTests {
                     return .object(["valid": .boolean(true), "hash": .string(String(revision)), "sourceConfig": .object(source)])
                 case "plugins.install":
                     writes.append((method, params))
+                    #expect(params["enable"] == .boolean(false))
+                    installed = true; revision += 1
+                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
+                case "plugins.setEnabled":
+                    writes.append((method, params))
                     if !tokenRequested {
                         tokenRequested = true
                         throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
                             "Capability review required", openClaw: true, bighelpCapabilityReviewToken: token))
                     }
                     #expect(params["acknowledgeCapabilities"] == .object(["reviewToken": .string(token)]))
-                    installed = true; enabled = true; revision += 1
-                    Self.merge(["plugins": .object(["allow": .array([.string("openai"), .string("bighelp")])])], into: &source)
-                    return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
-                case "plugins.setEnabled":
-                    writes.append((method, params))
                     enabled = true; revision += 1
+                    Self.merge(["plugins": .object(["allow": .array([.string("openai"), .string("bighelp")])])], into: &source)
                     return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
                 case "config.patch":
                     writes.append((method, params))
@@ -235,8 +236,8 @@ struct OpenClawPluginsTests {
         let review = try await service.bighelpSetupReview()
         #expect(review.canChange && review.needsChange && !review.installed)
         try await service.installAndEnableBighelp(review: review)
-        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.install", "config.patch"])
-        #expect(fixture.writes.first?.1 == ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(true)])
+        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "plugins.setEnabled", "config.patch"])
+        #expect(fixture.writes.first?.1 == ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
         #expect(fixture.source["tools"]?.object?["alsoAllow"] == .array([.string("web_fetch"), .string("bighelp")]))
         #expect(fixture.source["plugins"]?.object?["allow"] == .array([.string("openai"), .string("bighelp")]))
         let after = try await service.bighelpSetupReview()

@@ -66,6 +66,7 @@ struct ChatComposerHost: View {
 }
 
 struct ChatComposer: View, Equatable {
+    @Environment(\.bighelpActivityBar) private var activityBar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.providerUsage) private var providerUsage
@@ -166,7 +167,7 @@ struct ChatComposer: View, Equatable {
                         ComposerExpandRail(action: openExpandedEditor)
                             .modifier(BlueprintHiddenEditorModifier(model: model))
                             // Centered over the field, not the + button beside it.
-                            .padding(.leading, offersAttachments ? BighelpTokens.hitTarget + BighelpTokens.space8 : 0)
+                            .padding(.leading, showsInlineAttachment ? BighelpTokens.hitTarget + BighelpTokens.space8 : 0)
                             .frame(maxWidth: horizontalSizeClass == .regular ? ChatCanvasLayout.regularLaneMaximumWidth : .infinity)
                             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
                     }
@@ -188,8 +189,22 @@ struct ChatComposer: View, Equatable {
             }
         }
         .padding(.horizontal, BighelpTokens.space12)
-        .padding(.vertical, BighelpTokens.space8)
+        .padding(.top, BighelpTokens.space8)
+        // The safe proposal already ends at the home indicator or keyboard. On the vertical
+        // bar layout the control row's four points are the entire margin inside that edge.
+        .padding(.bottom, activityBar == .inline ? BighelpTokens.space8 : 0)
         .frame(maxWidth: .infinity)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        .toolbar {
+            if #available(iOS 27.1, *), activityBar == .active, verticalSizeClass == .compact,
+               !statusItems.isEmpty {
+                ToolbarItem(placement: .bottomBar) {
+                    Menu { statusButtons } label: { Label("Chat activity", systemImage: "checklist") }
+                        .accessibilityIdentifier("chat.activity")
+                }
+            }
+        }
+        #endif
         .overlayPreferenceValue(CompanionComposerAnchorPreferenceKey.self) { anchors in
             if let companionPet {
                 CompanionComposerAdventureLayer(
@@ -303,7 +318,7 @@ struct ChatComposer: View, Equatable {
     private var composerStatusRail: some View {
         // Keep the menu mounted when its action dismisses the keyboard.
         if verticalSizeClass == .compact {
-            compactSessionActions
+            if activityBar == .inline { compactSessionActions }
         } else {
             SessionStatusRailView(
                 goal: model.goalRailState,
@@ -321,29 +336,36 @@ struct ChatComposer: View, Equatable {
         }
     }
 
-    @ViewBuilder
-    private var compactSessionActions: some View {
-        let items = SessionStatusRailPresentation.items(
+    private var statusItems: [SessionStatusRailItem] {
+        SessionStatusRailPresentation.items(
             goal: model.goalRailState,
             subagents: model.sessionSubagents,
             nativeSubagents: model.nativeSubagents,
             runningCommands: model.runningBackgroundCommands,
             tasks: model.taskDrawer
         )
-        if !items.isEmpty || model.runtimeControls != nil {
-            Menu {
-                ForEach(items) { item in
-                    Button {
-                        presentStatus(item.kind)
-                    } label: {
-                        switch item.kind {
-                        case .goal: Label("Goal", systemImage: "target")
-                        case .background: Label("In the background", systemImage: "square.stack.3d.up")
-                        case .tasks: Label("Tasks", systemImage: "checklist")
-                        }
-                    }
-                    .accessibilityIdentifier("chat.composer.menu.\(item.kind.rawValue)")
+    }
+
+    private var statusButtons: some View {
+        ForEach(statusItems) { item in
+            Button {
+                presentStatus(item.kind)
+            } label: {
+                switch item.kind {
+                case .goal: Label("Goal", systemImage: "target")
+                case .background: Label("In the background", systemImage: "square.stack.3d.up")
+                case .tasks: Label("Tasks", systemImage: "checklist")
                 }
+            }
+            .accessibilityIdentifier("chat.composer.menu.\(item.kind.rawValue)")
+        }
+    }
+
+    @ViewBuilder
+    private var compactSessionActions: some View {
+        if !statusItems.isEmpty || model.runtimeControls != nil {
+            Menu {
+                statusButtons
                 if let controls = model.runtimeControls {
                     let summary = ChatModelSummaryPresentation(controls: controls)
                     Button { model.requestSessionControls() } label: {
@@ -390,12 +412,14 @@ struct ChatComposer: View, Equatable {
             : AnyLayout(VStackLayout(spacing: BighelpTokens.space4))
     }
 
+    private var showsInlineAttachment: Bool { offersAttachments && activityBar == .inline }
+
     private var composerControlRow: some View {
         // Keep one restrained row through focus changes. The UIKit editor stays
         // in the same structural position, preserving selection, marked text,
         // undo state, keyboard ownership, and the exact draft owner.
         HStack(alignment: .center, spacing: BighelpTokens.space8) {
-            attachmentButton
+            if showsInlineAttachment { attachmentButton }
             // An idea, post or goal the draft is about sits in the box above the text. The text
             // row keeps its place in the column whether or not one shows, so the editor stays.
             VStack(spacing: BighelpTokens.space4) {

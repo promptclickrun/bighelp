@@ -215,16 +215,14 @@ turns it off. Outside the app, one Live Activity holds the active chats as compa
 fixed status icon. Chats needing attention come first. Each row opens its own chat; extra chats show as a count.
 The expanded Dynamic Island shows three rows, while the compact island keeps a quiet work or attention symbol.
 
-The iPhone Duo follows how it's held (`BighelpScreenPosture`). Folded, the cover screen is wide and short, with the
-camera and status in a column on its trailing edge: the places go down that column as iOS's own toolbar items
-(`HomeStripTabs`), under the screen's own buttons, which iOS moves there too, so chats get their height back, and
-a chat's column holds the chat switcher instead (`BighelpChatSwitcher`: the bots on top of the Bots view, or a coding
-session's other sessions, each with its live state; Settings › Chat › Chat switcher, on by default there and opt-in on
-iPad and Mac in landscape). The Duo has no Dynamic Island, so the top of that column, under the camera, says who
-works in another chat (`WorkingChatPill`): the agent's face acting out the work and a line naming it, in a stop as wide
-as the chats' faces. A tap opens the chat where the work is. Nothing is drawn while no other chat works, and the open
-chat's own work is never there: its header says that. It is a view in the column, never a toolbar item. The column starts under the camera and the status, which reach
-174 points down it, also while the system doesn't report where they end. Open and held wide, the first tab's list (the Bots view or the Chats view) sits left of the
+On iPhone Duo, iOS can place actions beside the screen in the Activity Bar. Bots and Chats put Add
+there with the three places. Opening a chat hands the bar to that chat. Back, the bot's face, Read aloud,
+attachments and one overflow menu leave the full height for messages. The message box rests four points
+inside the safe edge or keyboard. Switch chats lists the same bots or coding sessions as the side column,
+with their live states. While another chat works, its bot's face opens that chat. When the system offers
+no vertical bar the chat keeps its regular header, attachment button and optional side column.
+
+Open and held wide, the first tab's list (the Bots view or the Chats view) sits left of the
 fold and what it opens sits right of it, like a book (`BighelpSplitColumn`); nothing crosses the fold. There the places
 switch the list, so they sit down its leading edge in a strip of their own (`HomePlacesRail`) rather than in the
 window's trailing column, which belongs to the chat; the last of them puts the list away, leaving the chat the whole

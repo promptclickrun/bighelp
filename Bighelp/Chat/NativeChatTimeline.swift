@@ -487,11 +487,16 @@ struct ChatRowMotion: ViewModifier {
 final class ChatRowLiveValues {
     var scenePhase = ScenePhase.active
     var cardInteractions: ChatCardInteractionHandler?
+    // Photo taps choose a cover or a sheet from the current posture. Keyboard insets and
+    // other window measurements don't change that choice or the row's layout.
+    var screenPosture = BighelpScreenPosture.standard
 
     /// Takes the chat screen's values. Card actions count as changed when their scope does
     /// (a closed connection has none), so an update for each streamed word leaves rows alone.
     func take(_ environment: EnvironmentValues) {
         if scenePhase != environment.scenePhase { scenePhase = environment.scenePhase }
+        let posture = environment.bighelpScreen.posture
+        if screenPosture != posture { screenPosture = posture }
         let cards = environment.chatCardInteractions
         if cardInteractions?.scope != cards?.scope { cardInteractions = cards }
     }
@@ -506,6 +511,7 @@ struct ChatRowLiveEnvironment: ViewModifier {
         content
             .environment(\.scenePhase, values.scenePhase)
             .environment(\.chatCardInteractions, values.cardInteractions)
+            .environment(\.bighelpScreen, BighelpScreenGeometry(posture: values.screenPosture))
     }
 }
 
@@ -529,11 +535,12 @@ struct NativeChatTimeline<Content: View>: UIViewRepresentable {
     var contentInsets: UIEdgeInsets = .zero
     var rowContext = ChatCanvasRowContext()
     @ViewBuilder let rowContent: (ChatCanvasRow) -> Content
-    /// Rows follow the scene phase and card actions (`ChatRowLiveValues`). Reading them here
+    /// Rows follow the scene phase, card actions and posture (`ChatRowLiveValues`). Reading them here
     /// makes SwiftUI call updateUIView when they change, so rows don't stay "inactive" from
     /// launch (which froze every working animation in chat) or keep a closed connection's cards.
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.chatCardInteractions) private var cardInteractions
+    @Environment(\.bighelpScreen.posture) private var screenPosture
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -568,6 +575,7 @@ struct NativeChatTimeline<Content: View>: UIViewRepresentable {
     func updateUIView(_ table: ChatTimelineTableView, context: Context) {
         _ = scenePhase
         _ = cardInteractions
+        _ = screenPosture
         controller.table = table
         context.coordinator.scheduleUpdate(self, environment: context.environment, table: table)
     }
@@ -1087,7 +1095,7 @@ struct NativeChatTimeline<Content: View>: UIViewRepresentable {
             values.companionAgentScope = source.companionAgentScope
             values.reflectiveVisionEnabled = source.reflectiveVisionEnabled
             values.reflectiveVisionCamera = source.reflectiveVisionCamera
-            // The scene phase and card actions come live from `ChatRowLiveValues`.
+            // The scene phase, card actions and screen posture come live from `ChatRowLiveValues`.
         }
 
         func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {

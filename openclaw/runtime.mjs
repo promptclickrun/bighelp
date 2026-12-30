@@ -186,12 +186,20 @@ function start(api, sdk, { stateDir, config }) {
   runtime.init = init;
   const workerOptions = options.companionPath ? options : { ...options, prepare: () => setupCompanion(stateDir, options, line => api.logger.info?.(line)) };
   runtime.worker = new Worker(workerOptions, join(stateDir, "bighelp", primary), init, ({ tools }) => {
-    const names = new Set(tools.map(tool => tool.name));
-    if (names.size !== manifest.contracts.tools.length ||
-        manifest.contracts.tools.some(name => !names.has(name))) {
-      throw new Error("Unexpected Bighelp plugin tools");
+    // The manifest is an authorization boundary, not a snapshot of the library
+    // release. Additions must not take down the worker or expose unreviewed tools.
+    if (!Array.isArray(tools)) throw new Error("Invalid Bighelp companion tool catalog");
+    const known = new Map();
+    const allowedNames = new Set(manifest.contracts.tools);
+    for (const tool of tools) {
+      if (!allowedNames.has(tool?.name)) continue;
+      if (typeof tool.description !== "string" || !tool.parameters || typeof tool.parameters !== "object" ||
+          Array.isArray(tool.parameters) || known.has(tool.name)) continue;
+      known.set(tool.name, tool);
     }
-    runtime.tools = tools;
+    runtime.tools = manifest.contracts.tools.flatMap(name => known.has(name) ? [known.get(name)] : []);
+    const missing = manifest.contracts.tools.filter(name => !known.has(name));
+    if (missing.length) api.logger.warn("Bighelp companion tools unavailable: " + missing.join(", "));
   }, line => api.logger.warn(line));
   return runtime;
 }

@@ -1534,6 +1534,20 @@ struct ChatModelTests {
         #expect(messaging.opened.map(\.kind) == [.model])
     }
 
+    @Test func providerCatalogRevisionRefreshesTheChatPickerBeforeItsOrdinaryCacheExpires() async throws {
+        let fixture = RuntimeControlMessagingFixture(
+            modelPicker: try decodeModelPicker(), reasoningPicker: try decodeReasoningPicker())
+        let messaging = RevisedCatalogMessagingFixture(base: fixture)
+        let controls = SessionRuntimeControlModel(sessionID: "session_runtime_fixture_0001", agentID: "juno",
+            messaging: messaging, now: { 1_788_000_000 })
+        await controls.loadModelPickerIfNeeded()
+        await controls.loadModelPickerIfNeeded()
+        #expect(fixture.opened.map(\.kind) == [.model])
+        messaging.modelCatalogRevision = UUID()
+        await controls.loadModelPickerIfNeeded()
+        #expect(fixture.opened.map(\.kind) == [.model, .model])
+    }
+
     @Test func cachedProvidersNeverReuseAPickerIdentityForSessionSelection() async throws {
         let messaging = RuntimeControlMessagingFixture(
             modelPicker: try decodeModelPicker(),
@@ -5941,6 +5955,20 @@ private final class TransientPickerRuntimeControlMessagingFixture: BighelpLinkSe
         _ selection: BighelpLinkPickerSelection
     ) async throws -> BighelpLinkPickerResult {
         throw BighelpLinkLiveSocketError.disconnected
+    }
+}
+
+@MainActor
+private final class RevisedCatalogMessagingFixture: BighelpLinkSessionControlMessaging, SessionRuntimeControlSupporting {
+    var modelCatalogRevision: UUID? = UUID()
+    let base: RuntimeControlMessagingFixture
+    init(base: RuntimeControlMessagingFixture) { self.base = base }
+    func selectionSupport(sessionID: String, agentID: String) -> SessionRuntimeControlSupport { .available }
+    func openPicker(_ request: BighelpLinkPickerOpenRequest) async throws -> BighelpLinkPicker {
+        try await base.openPicker(request)
+    }
+    func selectPicker(_ selection: BighelpLinkPickerSelection) async throws -> BighelpLinkPickerResult {
+        try await base.selectPicker(selection)
     }
 }
 

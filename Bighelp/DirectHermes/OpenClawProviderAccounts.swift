@@ -132,8 +132,8 @@ enum OpenClawProviderAccounts {
             let known = branded.contains(entry.id) || entry.category == "provider" || entry.category == "model-provider" ||
                 accounts[entry.id] != nil || accounts.values.contains(where: { $0.choices.contains { $0.pluginID == entry.id } })
             guard known, let id = identifier(entry.id) else { continue }
-            var account = accounts[id] ?? .init(id: id, name: AIProviderBrandRegistry.displayName(id: id, authoritativeName: nil),
-                brand: id, status: nil, plan: nil)
+            var account = accounts[id] ?? .init(id: id, name: AIProviderBrandRegistry.displayName(id: id,
+                authoritativeName: entry.name == entry.id ? nil : entry.name), brand: id, status: nil, plan: nil)
             account.plugin = entry
             accounts[id] = account
         }

@@ -3,6 +3,24 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.105
+
+### New
+
+- **Apps and skills:** Browse supported plugins and skills by category. Search, sort and filter them, and see what is installed. See the tools each bot can use.
+- **Connect your accounts:** Choose an AI provider, sign in through its supported browser flow, and choose the models your account offers. Connect MCP servers that support browser sign-in.
+- **Bighelp companion:** Install and enable the companion from your computer's page without replacing existing tool permissions. Update it without an exact companion version requirement.
+- **Routines:** Edit, pause, resume, run or remove supported scheduled jobs from the app.
+- **Main Chat:** Open each OpenClaw bot's own Main Chat and continue its existing history. Previous Bighelp chats stay accessible. Use New Chat for private companion tools when Main Chat is shared with other channels.
+- **Voice:** Choose supported live voice settings from Bighelp. Use eligible subscription credentials for supported models.
+
+### Fixed
+
+- **New Chat:** Start a direct chat from the Add menu on Bots or Chats.
+- **Remove a bot:** Remove a supported bot without deleting its saved chats or files.
+- **Tool activity and approvals:** See the bot's actual tool activity and answer supported approval requests in the chat.
+- **iPhone Duo:** Chat controls move to the system Activity Bar when available. The message box sits closer to the bottom or keyboard. The switcher and Back take you to the correct chat or bot list.
+
 ## 2.6.104
 
 ### New

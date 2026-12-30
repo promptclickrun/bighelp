@@ -845,6 +845,167 @@ struct DirectHermesSessionCatalogClientTests {
         }
     }
 
+    private static func openClawWorkspace() throws -> SessionWorkspaceStub {
+        let workspace = try SessionWorkspaceStub()
+        workspace.owner = WorkspaceOwner(
+            authority: try .direct(endpointIdentity: "https://gateway.example", providerID: "openclaw", userID: "device"),
+            authenticationGeneration: UUID(), connectionGeneration: UUID())
+        return workspace
+    }
+
+    private static func gatewayRow(_ id: String, title: String, main: Bool) -> BighelpJSONValue {
+        .object(["id": .string(id), "profile": .string("alpha"), "title": .string(title),
+                 "openclaw_main": .boolean(main), "started_at": .number(1), "source": .string("bighelp"),
+                 "unread": .boolean(true)])
+    }
+
+    private static func gatewayReceipt(_ id: String, main: Bool) -> [String: BighelpJSONValue] {
+        ["session_id": .string(id), "stored_session_id": .string(id), "session_key": .string(id),
+         "messages": .array([]), "message_count": .integer(0),
+         "info": .object(["profile_name": .string("alpha"), "stored_session_id": .string(id),
+                          "openclaw_main": .boolean(main)])]
+    }
+
+    @Test func openClawMainOwnsHistoryAndIdentityAcrossRefreshAndReconnect() async throws {
+        let workspace = try Self.openClawWorkspace()
+        let main = Self.gatewayRow("tip", title: "Main Chat", main: true)
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList:
+                return ["profiles": .array([.object(["name": .string("alpha"), "canonical_session": main])])]
+            case .sessionsList:
+                return Self.ownershipPage([Self.gatewayRow("legacy", title: "Bot Chat", main: false),
+                                           Self.gatewayRow("decoy", title: "Main Chat", main: false), main])
+            case .nativeSessionList:
+                #expect(payload == ["profile": .string("alpha"), "openclaw_main": .boolean(true)])
+                return ["sessions": .array([main])]
+            case .sessionResume:
+                #expect(payload["session_id"] == .string("tip"))
+                return Self.gatewayReceipt("tip", main: true)
+            case .sessionHistory:
+                #expect(payload["session_id"] == .string("tip"))
+                let row = DirectHermesHistoryProjectionTests.row(id: 1, role: "user", content: .string("Plan a walk"))
+                return DirectHermesHistoryProjectionTests.page([row], offset: 0, limit: 40, order: "latest")
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        let listed = try await Self.client(workspace).list()
+        let saved = try JSONDecoder().decode([SessionRecord].self, from: JSONEncoder().encode(listed))
+        #expect(saved.count == 3)
+        #expect(!saved.contains { $0.isBotChat || $0.summary.isBotChat })
+        #expect(saved.filter(\.isPrimaryChat).compactMap(\.remoteStoredID) == ["tip"])
+        #expect(SimpleBotsReadState.botChat("alpha", in: saved)?.remoteStoredID == "tip")
+        let client = Self.client(workspace)
+        guard case .resolved(let chat) = try await client.resolveCanonicalChat(profileID: "alpha", previouslyKnownID: "legacy") else {
+            Issue.record("Expected the native Main session")
+            return
+        }
+        #expect(chat.record.id == saved.first(where: { $0.isMainChat })?.id)
+        #expect(chat.coordinate.runtimeSessionID == "tip")
+        let record = try await client.hydratePage(chat.record, offset: nil, turnLimit: 1).record
+        #expect(record.summary.isMainChat && record.title == "Main Chat")
+        #expect(record.items.count == 1)
+        let before = workspace.calls.count
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            try await client.rename(record, title: "Walking")
+        }
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) { try await client.archive(record) }
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) { try await client.deleteNativeRow(record) }
+        #expect(workspace.calls.count == before)
+        #expect(!workspace.calls.contains { $0.operation == .sessionCreate || $0.operation == .sessionTitle })
+    }
+
+    @Test func installingMainBeforeListRefreshKeepsLegacyDraftAndDoesNotClaimGroups() throws {
+        let legacy = SessionRecord(id: "legacy", kind: .direct, agentIDs: ["alpha"], title: "Bot Chat",
+                                   draft: "Weekend plan", isUnread: true)
+        let group = SessionRecord(id: "group", kind: .botMode, agentIDs: ["alpha", "beta"], title: "Main Chat")
+        let main = SessionRecord(id: "native", kind: .direct, agentIDs: ["alpha"], title: "Main Chat",
+                                 openClawMain: true, isUnread: false)
+        let catalog = SessionCatalogStore(client: Self.client(try Self.openClawWorkspace()), records: [legacy, group])
+        #expect(legacy.isBotChat && !legacy.isMainChat)
+        try catalog.installWorkspaceRecord(main, ownerIsCurrent: { true })
+        #expect(catalog.session(id: "legacy")?.draft == legacy.draft)
+        #expect(catalog.session(id: "legacy")?.isPrimaryChat == false)
+        #expect(catalog.session(id: "group")?.isPrimaryChat == false)
+        #expect(SimpleBotsReadState.botChat("alpha", in: catalog.records)?.id == main.id)
+    }
+
+    @Test func mainRequestIsExclusiveToTheOpenClawAdapter() throws {
+        let request: [String: BighelpJSONValue] = ["profile": .string("alpha"), "openclaw_main": .boolean(true)]
+        for operation in [WorkspaceOperation.sessionCreate, .nativeSessionList] {
+            #expect(throws: WorkspaceClientError.invalidRequest) {
+                try DirectHermesWorkspaceClient.route(operation, payload: request)
+            }
+            var mixed = request
+            mixed["title"] = .string("Main Chat")
+            #expect(throws: WorkspaceClientError.invalidRequest) {
+                try DirectHermesWorkspaceClient.route(operation, payload: mixed, openClaw: true)
+            }
+        }
+    }
+
+    @Test func openClawNeverResumesLegacyCreationAndKeepsAnExplicitNewChatSeparate() async throws {
+        let workspace = try Self.openClawWorkspace()
+        let owner = try #require(workspace.owner)
+        let client = Self.client(workspace, folder: { _ in "/project" }, sink: { _ in })
+        try client.restoreCreationState(.init(
+            schemaVersion: 1, intentID: UUID().uuidString, scopeID: owner.cacheScopeID, profileID: "alpha",
+            purpose: .firstCanonical, connectionGeneration: owner.connectionGeneration,
+            phase: .canonicalResolved, canonicalRegistryID: "legacy"))
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList: return Self.profiles()
+            case .nativeSessionList:
+                #expect(payload == ["profile": .string("alpha"), "openclaw_main": .boolean(true)])
+                return ["sessions": .array([])]
+            case .sessionCreate:
+                if payload["openclaw_main"] == .boolean(true) {
+                    #expect(payload["title"] == nil && payload["hidden"] == nil && payload["cwd"] == nil)
+                    return Self.gatewayReceipt("main", main: true)
+                }
+                #expect(payload["title"] == nil)
+                var receipt = Self.gatewayReceipt("ordinary", main: false)
+                receipt["info"] = .object(["profile_name": .string("alpha"), "cwd": .string("/project"),
+                                           "openclaw_main": .boolean(false)])
+                return receipt
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        #expect(try await client.resolveCanonicalChat(profileID: "alpha") == .notCreated(profileID: "alpha"))
+        let main = try await client.createFirstCanonicalChat(profileID: "alpha")
+        let separate = try await client.createOrdinarySession(profileID: "alpha")
+        #expect(main.record.isMainChat && main.record.remoteStoredID == "main")
+        #expect(!separate.record.isPrimaryChat && separate.record.remoteStoredID == "ordinary")
+        #expect(workspace.calls.filter { $0.operation == .sessionCreate }.count == 2)
+        #expect(!workspace.calls.contains { $0.operation == .sessionTitle || $0.operation == .sessionResume })
+    }
+
+    @Test(arguments: ["unverified", "replaced", "history"])
+    func openClawRejectsUnverifiedMainOrChangedPhysicalSession(failure: String) async throws {
+        let workspace = try Self.openClawWorkspace()
+        workspace.handler = { operation, payload in
+            switch operation {
+            case .profilesList: return Self.profiles()
+            case .nativeSessionList:
+                return ["sessions": .array([Self.gatewayRow("native", title: "Main Chat", main: true)])]
+            case .sessionResume:
+                return Self.gatewayReceipt(failure == "replaced" ? "legacy" : "native", main: failure != "unverified")
+            case .sessionHistory:
+                #expect(payload["session_id"] == .string("native"))
+                return DirectHermesHistoryProjectionTests.page([], offset: 0, limit: 40, order: "latest")
+            default: throw WorkspaceClientError.invalidRequest
+            }
+        }
+        let client = Self.client(workspace)
+        await #expect(throws: WorkspaceClientError.invalidResponse) {
+            if case .resolved(let chat) = try await client.resolveCanonicalChat(profileID: "alpha") {
+                #expect(failure == "history")
+                _ = try await client.hydratePage(chat.record, offset: nil, turnLimit: 1)
+            }
+        }
+        #expect(!workspace.calls.contains { $0.operation == .sessionCreate })
+    }
+
     @Test func canonicalRegistryIDResumesExactlyAndKnownRuntimeActivatesWithoutCreation() async throws {
         let workspace = try SessionWorkspaceStub()
         workspace.handler = { operation, payload in
@@ -2353,7 +2514,7 @@ final class SessionWorkspaceStub: WorkspaceOperationPerforming {
         }
         // The real client refuses fields its routes don't list before anything
         // reaches Hermes; a stub that skipped this once hid a new-chat failure.
-        _ = try DirectHermesWorkspaceClient.route(operation, payload: payload)
+        _ = try DirectHermesWorkspaceClient.route(operation, payload: payload, openClaw: owner.isOpenClaw)
         calls.append(.init(operation: operation, payload: payload))
         // The socket's own chat edits are newer than the Hermes most fixtures stand for: without
         // `hasSocketEdits` the host answers "method not found" and the app uses the dashboard routes.

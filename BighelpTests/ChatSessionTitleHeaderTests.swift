@@ -20,7 +20,22 @@ struct ChatSessionTitleHeaderTests {
         #expect(ChatModel.headerSessionTitle(from: "Bot Chat · Oct 18") == "Bot Chat · Oct 18")
     }
 
-    /// An untitled chat holds the placeholder "New chat", and an agent's home chat is "Bot Chat":
+    @Test func mainChatKeepsItsLocalNameWhenTheGatewayReportsUsage() {
+        let source = SessionRecord(id: "c", kind: .direct, agentIDs: ["default"], title: "Main Chat",
+                                   remoteStoredID: "stored", openClawMain: true)
+        let model = ChatModel(conversationID: source.id, client: ConversationFixtureClient(),
+                              initialItems: [], sourceSession: source)
+        model.reconcileSessionContext(SessionContextSnapshot(
+            sessionId: source.id, title: "Gateway label", model: "test", contextUsed: 10, contextMax: 100,
+            contextPercent: 10, compressions: 0, isCompacting: false, updatedAt: 123))
+        #expect(model.sessionContext?.contextUsed == 10)
+        #expect(model.headerSessionTitle == "Main Chat")
+        let row = ChatsInboxRow(session: source.summary, hostID: nil, isCode: false)
+        #expect(!row.canMoveToProject && !row.canRename && !row.canArchive)
+        #expect(row.canPin && row.activityKey == BotChatActivityStore.liveKey("default"))
+    }
+
+    /// An untitled chat holds the placeholder "New chat", and a Hermes agent's home chat is "Bot Chat":
     /// neither says which chat this is, so the header shows only the agent's name.
     @Test func placeholdersAndBlanksShowNothing() {
         for title in ["", "   ", "New chat", "Bot Chat"] {

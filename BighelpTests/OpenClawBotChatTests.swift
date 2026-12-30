@@ -2,10 +2,8 @@ import Foundation
 import Testing
 @testable import Bighelp
 
-/// A bot's Bot Chat on an OpenClaw computer when someone shows, renames, archives or restores it, through the
-/// app's own session clients. Hermes keeps "shown in the list" apart from "the bot's chat"; on OpenClaw both
-/// come from the chat's group (`category`), which the adapter sets. The Gateway's patch and its rows act as
-/// OpenClaw 2026.12.22 did when each step was tried on a real one.
+/// The app's session clients against a scripted OpenClaw Gateway. A bot tap belongs
+/// to its native Main Chat. Existing private Bot Chats remain separate conversations.
 @MainActor
 struct OpenClawBotChatTests {
     typealias JSON = BighelpJSONValue
@@ -34,7 +32,10 @@ struct OpenClawBotChatTests {
                     var entry: Object = ["sessionId": .string(id), "createdVia": .string("operator"), "chatType": .string("direct"),
                                          "createdAt": .integer(made), "updatedAt": .integer(made)]
                     entry["displayName"] = params["displayName"]
-                    rows[key] = entry.merging(["key": .string(key), "agentId": .string("main"), "kind": .string("direct"),
+                    let agent = try #require(params["agentId"]?.string)
+                    let main = key == "agent:\(agent):\(scripted.mainKey)"
+                    rows[key] = entry.merging(["key": .string(key), "agentId": .string(agent), "kind": .string("direct"),
+                                               "isMain": .boolean(main), "classification": .string(main ? "main" : "direct"),
                                                "archived": .boolean(false), "pinned": .boolean(false),
                                                "hasMessages": .boolean(false)]) { _, new in new }
                     return .object(["ok": .boolean(true), "key": .string(key), "sessionId": .string(id), "entry": .object(entry)])
@@ -57,13 +58,27 @@ struct OpenClawBotChatTests {
                     guard let row = rows[key], row["sessionId"] == params["expectedSessionId"] else { throw DirectHermesError.invalidResponse }
                     guard row["archived"] != .boolean(true) else { throw try scripted.refusal(Self.isArchived) }
                     return .object(["runId": params["idempotencyKey"] ?? .null, "status": .string("started")])
-                case "chat.history": return .object(["messages": .array([])])
+                case "chat.history":
+                    let key = try #require(params["sessionKey"]?.string)
+                    let id = try #require(rows[key]?["sessionId"])
+                    return .object(["sessionKey": .string(key), "sessionId": id, "messages": .array([
+                        .object(["role": .string("user"), "content": .string("Existing message"),
+                                 "__openclaw": .object(["seq": .integer(1)])])])])
                 case "sessions.describe": return .object(["session": rows[key].map(JSON.object) ?? .null])
                 case "sessions.list":
                     return .object(["sessions": .array(rows.values.map(JSON.object)), "hasMore": .boolean(false), "nextOffset": .null])
                 default: throw DirectHermesError.invalidResponse
                 }
             }
+        }
+
+        func seed(_ key: String, _ id: String, agent: String = "main", fields: Object = [:]) {
+            let main = key == "agent:\(agent):\(scripted.mainKey)"
+            let row: Object = ["key": .string(key), "sessionId": .string(id), "agentId": .string(agent),
+                               "kind": .string("direct"), "isMain": .boolean(main),
+                               "classification": .string(main ? "main" : "direct"),
+                               "updatedAt": .integer(1_798_520_916_016), "hasMessages": .boolean(true)]
+            rows[key] = row.merging(fields) { $1 }
         }
 
         func row(_ id: String) -> Object { rows.values.first { $0["sessionId"] == .string(id) } ?? [:] }
@@ -87,124 +102,175 @@ struct OpenClawBotChatTests {
             return DirectHermesSessionCatalogClient(workspace: workspace, owner: owner, currentOwner: { owner },
                                                     selectedFolderPath: { _ in nil }, onCreationStateChange: { _ in })
         }
-
-        /// Settings › Chat › Clean up chats.
-        func cleanUp() -> DirectHermesSessionMaintenanceClient {
-            let owner = host.owner
-            return DirectHermesSessionMaintenanceClient(
-                rpc: host, http: host, owner: owner, currentOwner: { owner },
-                resolveClosableRuntime: { _ in throw HermesSessionMaintenanceError.invalidRequest },
-                reconcileClosedRuntime: { _ in })
-        }
     }
 
-    /// The bot's Bot Chat, as the first tap on the bot makes it.
-    private func botChat(_ chats: Chats) async throws -> (DirectHermesSessionCatalogClient, SessionRecord) {
+    @Test func anExistingMainKeepsItsMessagesAndMetadataAlongsideEachLegacyChat() async throws {
+        let chats = try Chats()
+        let gateway = try #require(chats.scripted.gateway)
+        let key = "agent:main:main"
+        chats.seed(key, "native", fields: ["label": .string("Mailbox"), "category": .string("personal")])
+        chats.seed("agent:main:bighelp:bot-chat", "old", fields: ["displayName": .string("Bot Chat"),
+            "category": .string("bighelp-hidden"), "updatedAt": .integer(1_798_525_916_016)])
+        chats.seed("agent:main:bighelp:bot-chat-1", "second", fields: ["displayName": .string("Bot Chat")])
+        chats.seed("agent:main:bighelp:bot-chat-2", "third", fields: ["label": .string("Retained notes"),
+            "category": .string("bighelp-retired")])
+        chats.seed("agent:main:bighelp:bot-chat-3", "away", fields: ["archived": .boolean(true),
+            "archiveReason": .string("manual"), "category": .string("bighelp-hidden")])
+        chats.seed("agent:main:bighelp:decoy", "other", fields: ["label": .string("Main Chat")])
+        let original = chats.rows
         let catalog = chats.catalog()
-        _ = try await catalog.list()
-        let record = try await catalog.createFirstCanonicalChat(profileID: "default").record
-        #expect(record.remoteStoredID == "chat-1")
-        return (catalog, record)
-    }
-
-    /// What a tap on the bot opens, asked by a phone that has just connected.
-    private func opens(_ chats: Chats) async throws -> String? {
-        let catalog = chats.catalog()
-        _ = try await catalog.list()
-        guard case .resolved(let chat) = try await catalog.resolveCanonicalChat(profileID: "default") else { return nil }
-        return chat.record.remoteStoredID
-    }
-
-    @Test func showingABotChatInTheListKeepsItTheBotsChat() async throws {
-        let chats = try Chats()
-        _ = try await botChat(chats)
-        let cleanUp = chats.cleanUp()
-        #expect(try await cleanUp.sessions(profileID: "default").map(\.hidden) == [true])
-        let shown = try await cleanUp.setHidden(profileID: "default", sessionID: "chat-1", hidden: false)
-        #expect(!shown.hidden)
-        #expect(try await cleanUp.sessions(profileID: "default").map(\.hidden) == [false])
-        #expect(try await opens(chats) == "chat-1")
-        #expect(try await chats.catalog().list().map(\.title) == ["Bot Chat"])
-        // Asking for the bot's first chat again finds it: nothing takes its place.
-        let again = try await chats.scripted.gateway.rpc("session.create", [
-            "profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)])
-        #expect(again.object?["session_id"] == .string("chat-1") && chats.rows.count == 1)
-        let hidden = try await cleanUp.setHidden(profileID: "default", sessionID: "chat-1", hidden: true)
-        #expect(hidden.hidden)
-        #expect(try await opens(chats) == "chat-1")
-    }
-
-    @Test func aRenamedBotChatIsAChatOfItsOwnAndTheBotGetsANewOne() async throws {
-        let chats = try Chats()
-        let (catalog, record) = try await botChat(chats)
-        try await catalog.rename(record, title: "Pear notes")
-        #expect(chats.row("chat-1")["label"] == .string("Pear notes"))
-        #expect(try await opens(chats) == nil)
-        let next = try await catalog.createFirstCanonicalChat(profileID: "default").record
-        #expect(next.remoteStoredID == "chat-2")
-        #expect(try await catalog.list().map(\.title).sorted() == ["Bot Chat", "Pear notes"])
-        #expect(try await opens(chats) == "chat-2")
-    }
-
-    @Test func anArchivedBotChatWaitsInArchivedChatsAndComesBackAsAChat() async throws {
-        let chats = try Chats()
-        let (catalog, record) = try await botChat(chats)
-        try await catalog.archive(record)
-        #expect(chats.row("chat-1")["archived"] == .boolean(true))
-        #expect(try await opens(chats) == nil)
-        let archived = try await catalog.archivedChats()
-        #expect(archived.map(\.storedID) == ["chat-1"])
-        let next = try await catalog.createFirstCanonicalChat(profileID: "default").record
-        #expect(next.remoteStoredID == "chat-2")
-        try await catalog.restoreArchivedChat(try #require(archived.first))
-        // Back in the list as an ordinary chat. The bot keeps the one it has now.
-        #expect(try await catalog.list().map(\.remoteStoredID).compactMap { $0 }.sorted() == ["chat-1", "chat-2"])
-        #expect(try await opens(chats) == "chat-2")
-        #expect(try await catalog.archivedChats().isEmpty)
-        // A tap on the bot takes the saved chat by its title, the most recently used first. Someone wrote in
-        // the restored one, so its title must no longer be the bot's.
-        chats.change("chat-1", ["lastActivityAt": .integer(1_798_530_000_000), "updatedAt": .integer(1_798_530_000_000)])
         let records = try await catalog.list()
-        #expect(records.filter(\.isBotChat).map(\.remoteStoredID) == ["chat-2"])
-        #expect(records.first { $0.remoteStoredID == "chat-1" }?.title
-            == SessionRecord.retiredBotChatTitle(at: Date(timeIntervalSince1970: 1_798_530_000)))
+        #expect(records.filter(\.isMainChat).map(\.remoteStoredID) == ["native"])
+        #expect(records.filter(\.isBotChat).isEmpty)
+        #expect(records.first { $0.remoteStoredID == "old" }?.title == "Bot Chat (legacy)")
+        #expect(records.first { $0.remoteStoredID == "second" }?.title == "Bot Chat (legacy 1)")
+        #expect(records.first { $0.remoteStoredID == "third" }?.title == "Retained notes")
+        #expect(records.first { $0.remoteStoredID == "other" }?.title == "Main Chat")
+        let named = try await gateway.rpc("session.list", ["title": .string("Main Chat")])
+        #expect(Set(named.object?["sessions"]?.array?.compactMap { $0.object?["id"]?.string } ?? []) == ["native", "other"])
+        let current = try await gateway.rpc("session.list", ["openclaw_main": .boolean(true)])
+        #expect(current.object?["sessions"]?.array?.compactMap { $0.object?["id"]?.string } == ["native"])
+        #expect(try await catalog.archivedChats().map(\.storedID) == ["away"])
+        guard case .resolved(let opened) = try await catalog.resolveCanonicalChat(profileID: "default", previouslyKnownID: "old")
+        else { Issue.record("Existing Main Chat was not found"); return }
+        #expect(opened.record.isMainChat && opened.record.remoteStoredID == "native" && opened.record.title == "Main Chat")
+        let history = try await gateway.rpc("session.history", ["session_id": .string("native")])
+        #expect(history.object?["count"] == .integer(1))
+        #expect(chats.scripted.calls.last?.params["sessionKey"] == .string(key))
+        _ = try await gateway.rpc("prompt.submit", ["session_id": .string("native"), "text": .string("Follow up")])
+        let sent = try #require(chats.scripted.calls.last { $0.method == "chat.send" })
+        #expect(sent.params["sessionKey"] == .string(key) && sent.params["sessionId"] == .string("native"))
+        #expect(sent.params["expectedSessionId"] == .string("native"))
+        #expect(!chats.scripted.methods.contains("sessions.create") && !chats.scripted.methods.contains("sessions.patch"))
+        #expect(chats.rows == original)
+        // The old conversation still resolves to its own key and transcript.
+        _ = try await gateway.rpc("session.resume", ["profile": .string("default"), "session_id": .string("old")])
+        #expect(chats.scripted.calls.last?.params["sessionKey"] == .string("agent:main:bighelp:bot-chat"))
     }
 
-    /// Archived and restored in OpenClaw's Control UI, a Bot Chat has nothing on it that says it was retired.
-    @Test func aBotChatRestoredElsewhereLeavesTheBotTheOneItHasNow() async throws {
+    @Test func firstOpenCreatesOnlyTheSelectedAgentsMainAndReadsItBack() async throws {
         let chats = try Chats()
-        _ = try await botChat(chats)
-        chats.change("chat-1", ["archived": .boolean(true)])
-        #expect(try await opens(chats) == nil)
+        chats.scripted.agents = ["studio", "default", "all"].map { .object(["id": .string($0)]) }
+        chats.scripted.mainKey = "desk"
+        let gateway = try #require(chats.scripted.gateway)
         let catalog = chats.catalog()
         _ = try await catalog.list()
-        let next = try await catalog.createFirstCanonicalChat(profileID: "default").record
-        #expect(next.remoteStoredID == "chat-2")
-        chats.change("chat-1", ["archived": .boolean(false), "lastActivityAt": .integer(1_798_530_000_000)])
-        #expect(try await opens(chats) == "chat-2")
-        #expect(try await catalog.list().filter(\.isBotChat).map(\.remoteStoredID) == ["chat-2"])
-        // The bot's own one gone, the other is all it has.
-        chats.change("chat-2", ["archived": .boolean(true)])
-        #expect(try await opens(chats) == "chat-1")
+        #expect(chats.rows.isEmpty)
+        let main = try await catalog.createFirstCanonicalChat(profileID: "default").record
+        #expect(main.isMainChat && !main.isBotChat && main.title == "Main Chat")
+        #expect(main.remoteStoredID == "chat-1" && chats.row("chat-1")["key"] == .string("agent:studio:desk"))
+        let first = try #require(chats.scripted.calls.firstIndex { $0.method == "sessions.create" })
+        let request = chats.scripted.calls[first].params
+        #expect(Set(request.keys) == ["key", "agentId", "idempotencyKey"])
+        #expect(request["key"] == .string("agent:studio:desk") && request["agentId"] == .string("studio"))
+        #expect(chats.scripted.calls[first - 1].method == "sessions.describe")
+        #expect(chats.scripted.calls[first + 1].method == "sessions.describe")
+        let repeated = try await gateway.rpc("session.create", ["profile": .string("default"), "openclaw_main": .boolean(true)])
+        #expect(repeated.object?["stored_session_id"] == .string("chat-1"))
+        #expect(repeated.object?["messages_omitted"] == .boolean(true))
+        #expect(repeated.object?["info"]?.object?["openclaw_main"] == .boolean(true))
+        #expect(chats.scripted.methods.filter { $0 == "sessions.create" }.count == 1)
+        for (profile, agent) in [("oc.default", "default"), ("oc.all", "all")] {
+            let receipt = try await gateway.rpc("session.create", ["profile": .string(profile), "openclaw_main": .boolean(true)])
+            let id = try #require(receipt.object?["stored_session_id"]?.string)
+            #expect(chats.row(id)["key"] == .string("agent:\(agent):desk"))
+        }
+        #expect(chats.rows.count == 3 && !chats.scripted.methods.contains("sessions.patch"))
+        let other = try await gateway.rpc("session.create", ["profile": .string("default"), "title": .string("Main Chat")])
+        #expect(other.object?["info"]?.object?["openclaw_main"] == .boolean(false))
+        #expect(chats.row("chat-4")["key"]?.string?.hasPrefix("agent:studio:bighelp:") == true)
+        #expect(gateway.workspace.canonicalSessions["default"] == "chat-1")
     }
 
-    /// OpenClaw archives a chat by itself after a month without use. Nobody put it away.
-    @Test func aBotNotUsedForAMonthKeepsItsBotChat() async throws {
+    @Test func ambiguousRoutingAndLegacyCreationRequestsNeverWrite() async throws {
         let chats = try Chats()
-        _ = try await botChat(chats)
-        chats.sweep("chat-1")
-        #expect(try await opens(chats) == "chat-1")
-        #expect(try await chats.catalog().list().filter(\.isBotChat).map(\.remoteStoredID) == ["chat-1"])
-        let again = try await chats.scripted.gateway.rpc("session.create", [
-            "profile": .string("default"), "title": .string("Bot Chat"), "hidden": .boolean(true)])
-        #expect(again.object?["session_id"] == .string("chat-1") && chats.rows.count == 1)
-        #expect(try await chats.catalog().archivedChats().isEmpty)
-        // The next message brings it back first: the Gateway takes none for an archived chat.
-        let sent = try await chats.scripted.gateway.rpc("prompt.submit", [
-            "session_id": .string("chat-1"), "text": .string("Hello"), "submission_id": .string(UUID().uuidString.lowercased())])
-        #expect(sent.object?["status"] == .string("streaming"))
-        #expect(chats.row("chat-1")["archived"] == .boolean(false))
-        #expect(chats.scripted.methods.suffix(3) == ["sessions.patch", "sessions.describe", "chat.send"])
+        let gateway = try #require(chats.scripted.gateway)
+        for (scope, suffix) in [("global", "main"), ("per-sender", "bighelp:bot-chat"), ("unknown", "main")] {
+            chats.scripted.mainKey = suffix
+            chats.scripted.sessionScope = scope
+            await #expect(throws: DirectHermesError.self) {
+                _ = try await gateway.rpc("session.create", ["profile": .string("default"), "openclaw_main": .boolean(true)])
+            }
+        }
+        for title in ["Bot Chat", "Main Chat"] {
+            await #expect(throws: WorkspaceClientError.invalidRequest) {
+                _ = try await gateway.rpc("session.create", ["title": .string(title), "hidden": .boolean(true)])
+            }
+        }
+        #expect(chats.scripted.methods.isEmpty && chats.rows.isEmpty)
+    }
+
+    @Test func aResetInvalidatesTheOldPhysicalSessionAndProtectsTheNewMain() async throws {
+        let chats = try Chats()
+        let gateway = try #require(chats.scripted.gateway)
+        let key = "agent:main:main"
+        chats.seed(key, "first")
+        let query: Object = ["profile": .string("default"), "openclaw_main": .boolean(true)]
+        _ = try await gateway.rpc("session.list", query)
+        #expect(gateway.workspace.canonicalSessions["default"] == "first")
+        chats.seed(key, "replacement")
+        _ = try await gateway.rpc("session.list", query)
+        #expect(gateway.workspace.canonicalSessions["default"] == "replacement")
+        #expect(gateway.sessions["first"] == nil)
+        await #expect(throws: DirectHermesError.self) {
+            _ = try await gateway.rpc("prompt.submit", ["session_id": .string("first"), "text": .string("Stale")])
+        }
+        _ = try await gateway.rpc("session.resume", ["session_id": .string("replacement"), "omit_messages": .boolean(true)])
+        for (method, fields) in [("session.title", ["title": JSON.string("Other")]), ("session.archive", ["archived": .boolean(true)]),
+                                 ("session.set_hidden", ["hidden": .boolean(true)]), ("session.delete", [:])] as [(String, Object)] {
+            await #expect(throws: DirectHermesError.self) {
+                _ = try await gateway.rpc(method, fields.merging(["session_id": .string("replacement")]) { $1 })
+            }
+        }
+        chats.sweep("replacement")
+        _ = try await gateway.rpc("session.list", query)
+        await #expect(throws: DirectHermesError.self) {
+            _ = try await gateway.rpc("prompt.submit", ["session_id": .string("replacement"), "text": .string("Archived")])
+        }
+        chats.change("replacement", ["agentId": .string("other")])
+        await #expect(throws: DirectHermesError.self) { _ = try await gateway.rpc("session.list", query) }
+        #expect(gateway.workspace.canonicalSessions["default"] == nil)
+        #expect(Set(chats.scripted.methods).isSubset(of: ["sessions.describe", "sessions.list"]))
+    }
+
+    @Test func mainChatCannotBeMovedIntoAProjectEvenByAnAdmin() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [
+            "projects.list", "projects.moveSession", "projects.moveSessionOptions", "sessions.describe"
+        ], scopes: ["operator.admin"])
+        let gateway = try #require(scripted.gateway)
+        let main: Object = ["agentId": .string("helper"), "key": .string("agent:helper:main"),
+                            "sessionId": .string("native"), "kind": .string("direct"), "isMain": .boolean(true)]
+        scripted.answer = { method, _ in
+            guard method == "sessions.list" else { throw DirectHermesError.invalidResponse }
+            return .object(["sessions": .array([.object(main)])])
+        }
+        #expect(try await gateway.moveDestinations(stored: "native", profile: "helper").isEmpty)
+        await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+            _ = try await gateway.rpc("session.workspace.move", ["profile": .string("helper"),
+                "session_key": .string("native"), "cwd": .string("/srv/fixture")])
+        }
+        #expect(scripted.methods == ["sessions.list"])
+    }
+
+    @Test func voiceChecksTheSelectedAgentsConfiguredKeyWithoutMakingAChat() async throws {
+        let scripted = try OpenClawScriptedGateway(methods: [
+            "chat.send", "sessions.describe", "talk.catalog", "talk.client.create", "talk.client.close"
+        ])
+        scripted.mainKey = "desk"
+        scripted.answer = { method, params in
+            #expect(method == "talk.catalog")
+            #expect(params["sessionKey"] == .string("agent:helper:desk"))
+            return .object(["realtime": .object(["providers": .array([])])])
+        }
+        #expect(try await scripted.gateway.liveVoiceReadiness(profile: "helper", provider: .apiKey) == .providerMissing)
+        #expect(scripted.methods == ["talk.catalog"])
+    }
+
+    @Test func creatingOrdinaryChatsDoesNotImplyMainChatReadbackSupport() throws {
+        let scripted = try OpenClawScriptedGateway(methods: ["chat.send", "sessions.create"])
+        let capabilities = scripted.gateway.manifest.operationAvailability
+        #expect(capabilities[.sessionsCreate] == .available)
+        #expect(capabilities[.canonicalAgentChat] != .available)
     }
 
     @Test func anIdleChatStaysInTheListAndCanBePinnedOrPutAway() async throws {
@@ -301,27 +367,15 @@ struct OpenClawBotChatTests {
         #expect(chats.scripted.methods.last == "chat.send")
     }
 
-    @Test func noOtherChatTakesTheBotChatsName() async throws {
-        let chats = try Chats()
-        let (catalog, record) = try await botChat(chats)
-        try await catalog.rename(record, title: "Pear notes")
-        let refused = await #expect(throws: WorkspaceClientError.self) { try await catalog.rename(record, title: "Bot Chat") }
-        #expect(refused?.errorDescription?.contains("Bot Chat is the name of a bot's own chat") == true)
-        #expect(chats.row("chat-1")["label"] == .string("Pear notes"))
-        // One named so elsewhere still isn't the bot's.
-        chats.change("chat-1", ["label": .string("Bot Chat"), "displayName": .string("Bot Chat")])
-        #expect(try await catalog.list().filter(\.isBotChat).isEmpty)
-    }
-
     /// A chat is named after its first message, and those two words are taken.
     @Test func aChatThatBeginsWithThoseWordsGetsANumber() async throws {
         let chats = try Chats()
         let gateway = try #require(chats.scripted.gateway)
         _ = try await gateway.rpc("session.create", ["profile": .string("default")])
         let session = try #require(gateway.sessions.values.first)
-        gateway.name(session, after: "Bot Chat")
+        gateway.name(session, after: "Main Chat")
         for _ in 0..<200 where chats.row("chat-1")["label"] == nil { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(chats.row("chat-1")["label"] == .string("Bot Chat 2"))
-        #expect(try await chats.catalog().list().filter(\.isBotChat).isEmpty)
+        #expect(chats.row("chat-1")["label"] == .string("Main Chat 2"))
+        #expect(try await chats.catalog().list().filter(\.isMainChat).isEmpty)
     }
 }

@@ -6,6 +6,8 @@ struct SimpleBotsSwitcher: View {
     let context: SimpleBotsContext
     /// The bot whose chat is open.
     let currentAgentID: String?
+    /// A switch on the same computer replaces the current chat, preserving its Back target.
+    var beforeOpen: () -> Void = {}
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -66,8 +68,10 @@ struct SimpleBotsSwitcher: View {
         let multi = context.gateways != nil
         SimpleBotsUnreadStore.shared.set(false, id: multi ? bot.id : bot.profileID, scope: multi ? "multi-gateway" : context.scope)
         if let gateways = context.gateways, let host = bot.hostID {
+            if host == gateways.selectedHostID { beforeOpen() }
             gateways.open(.agent(profileID: bot.profileID), host)
         } else {
+            beforeOpen()
             context.onOpenBot(bot.profileID)
         }
     }

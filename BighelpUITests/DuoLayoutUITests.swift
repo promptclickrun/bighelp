@@ -16,6 +16,196 @@ final class DuoLayoutUITests: BighelpUITestCase {
 
     // MARK: Cover screen (the Duo's simulator)
 
+    /// Measure the glass against the actual safe canvas, then the keyboard, on the same open chat.
+    @MainActor
+    func testCoverChatUsesTheSafeCanvasThroughTypingAndHistory() throws {
+        let app = makeApp()
+        app.launchArguments = demo + ["-start-chat", "-test-tool-disclosure-scroll", "-test-companion-disabled",
+                                      "-loopdy.chat.foldCompletedTurns", "NO"]
+        app.launch()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        try requireCoverScreen(app)
+        let editor = app.textViews["chat.composer.text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        let field = element("chat.composer.field", in: app)
+        let safe = element("chat.safe-area", in: app)
+        XCTAssertTrue(safe.waitForExistence(timeout: 5))
+        func checkBottom(_ floor: CGFloat) {
+            let gap = floor - field.frame.maxY
+            XCTAssertGreaterThanOrEqual(gap, -1, "The field must clear the safe edge or keyboard")
+            XCTAssertLessThanOrEqual(gap, 5, "Only the control row's four points should remain")
+            XCTAssertTrue(safe.frame.insetBy(dx: -1, dy: -1).contains(field.frame))
+            XCTAssertFalse(app.buttons["chat.composer.session-actions"].exists)
+            XCTAssertFalse(element("chat.header-surface", in: app).exists)
+        }
+        let restingFloor = safe.frame.maxY
+        checkBottom(restingFloor)
+        checkCoverChatBar(in: app)
+        save("cover-chat-resting", app)
+
+        let restingHeight = field.frame.height
+        let keyboard = app.keyboards.firstMatch
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        // SwiftUI's measured safe proposal includes the predictive-text glass.
+        // The AX Keyboard rectangle begins at its keys (44 points below the
+        // keyboard glass on this runtime); it is not the safe canvas floor.
+        XCTAssertLessThanOrEqual(safe.frame.maxY, keyboard.frame.minY)
+        XCTAssertGreaterThanOrEqual(restingFloor - safe.frame.maxY, keyboard.frame.height,
+                                    "The safe canvas must shrink for the actual keyboard")
+        checkBottom(safe.frame.maxY)
+        let draft = "Please list the dates for the spring plant sale and the supplies we need for the garden."
+        editor.typeText(draft)
+        XCTAssertGreaterThan(field.frame.height, restingHeight, "A wrapped draft grows upward")
+        checkBottom(safe.frame.maxY)
+        save("cover-chat-wrapped", app)
+
+        let timeline = app.tables["chat.timeline"]
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        checkBottom(safe.frame.maxY)
+        XCTAssertLessThanOrEqual(field.frame.minX - safe.frame.minX, 16, "No second leading gutter")
+        XCTAssertLessThanOrEqual(safe.frame.maxX - field.frame.maxX, 16, "No second trailing gutter")
+        save("cover-chat-dismissed-keyboard", app)
+        timeline.swipeDown(velocity: .fast)
+        let latest = app.buttons["chat.return-to-latest"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(latest.frame.maxY, field.frame.minY)
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, draft)
+        let overflow = chatOverflow(in: app)
+        XCTAssertEqual(overflow.count, 1, "Short bars still have one system overflow")
+        overflow.firstMatch.tap()
+        if app.buttons["chat.options.this-chat"].firstMatch.waitForExistence(timeout: 1) {
+            app.buttons["chat.options.this-chat"].firstMatch.tap()
+        }
+        XCTAssertTrue(chatMenuElement("chat.rename", in: app).waitForExistence(timeout: 5),
+                      "The chat's actions are in that overflow")
+    }
+
+    /// Rotation is a distinct test: this simulator currently reports only its
+    /// upright cover even after the interface orientation request succeeds.
+    @MainActor
+    func testCoverChatKeepsDraftWhenCoverScreenActuallyTurns() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = makeApp()
+        app.launchArguments = demo + ["-start-chat", "-test-tool-disclosure-scroll", "-test-companion-disabled"]
+        app.launch()
+        defer { app.terminate(); XCUIDevice.shared.orientation = .portrait }
+        try requireCoverScreen(app)
+        let editor = app.textViews["chat.composer.text"]
+        let safe = element("chat.safe-area", in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        let upright = app.windows.firstMatch.frame
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let draft = "Keep this draft while turning the cover."
+        editor.typeText(draft)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.frame.width > upright.width
+        }, object: nil)
+        try XCTSkipUnless(XCTWaiter.wait(for: [rotated], timeout: 5) == .completed,
+                          "This screen doesn't turn: the foldable simulator reports only the cover display in portrait")
+        XCTAssertTrue(keyboard.exists && editor.isHittable)
+        XCTAssertEqual(editor.value as? String, draft)
+        let field = element("chat.composer.field", in: app)
+        XCTAssertLessThanOrEqual(safe.frame.maxY, keyboard.frame.minY)
+        XCTAssertEqual(safe.frame.maxY - field.frame.maxY, 4, accuracy: 1)
+        XCTAssertTrue(safe.frame.insetBy(dx: -1, dy: -1).contains(field.frame))
+        save("cover-chat-wide-typing", app)
+        app.tables["chat.timeline"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(safe.frame.maxY - field.frame.maxY, 4, accuracy: 1)
+        XCTAssertEqual(editor.value as? String, draft)
+        XCTAssertLessThanOrEqual(field.frame.minX - safe.frame.minX, 16)
+        XCTAssertLessThanOrEqual(safe.frame.maxX - field.frame.maxX, 16)
+        save("cover-chat-wide", app)
+    }
+
+    @MainActor
+    func testCoverChatKeepsTheActivityBarAfterCancelledBackAndReturnsItOnPop() throws {
+        let app = makeApp()
+        // The default shortcut to Chats must not commit a half-finished Back swipe.
+        app.launchArguments = demo + ["-loopdy.workspace.leftEdgeSwipeAction", "sessions"]
+        app.launch()
+        defer { app.terminate() }
+        try requireCoverScreen(app)
+        let row = app.buttons["chats.row.here/demo-travel"]
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let add = app.buttons["home.new"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        let original = add.frame
+        XCTAssertEqual(original.midX, app.buttons["home.tab.today"].firstMatch.frame.midX, accuracy: 4)
+        XCTAssertFalse(app.buttons["home.new-chat"].exists, "The Chats menu already offers New Chat")
+        row.tap()
+        checkCoverChatBar(in: app)
+        // The native AX element is BackButton on iOS 27.1. Exercise the
+        // actual action, then reopen to test held and cancelled Back.
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        row.tap()
+        checkCoverChatBar(in: app)
+        let window = app.windows.firstMatch
+        let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 1, dy: 0))
+        // Pause on the partly revealed list long enough for a premature fallback to fire, then cancel.
+        edge.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 2)
+        checkCoverChatBar(in: app)
+        save("cover-chat-cancelled-back", app)
+        app.buttons["chat.attachment"].firstMatch.tap()
+        let library = app.buttons["Photo Library"].firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 5), "The chat still owns Add after cancellation")
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.2)).tap()
+        XCTAssertTrue(library.waitForNonExistence(timeout: 5))
+        // The same edge must actually pop when carried through.
+        edge.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "home.new").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "home.tab.today").count, 1)
+        XCTAssertFalse(app.buttons["home.new-chat"].exists)
+        XCTAssertEqual(add.frame.midX, original.midX, accuracy: 2)
+        XCTAssertFalse(app.buttons["chat.identity"].exists || app.buttons["chat.attachment"].exists)
+        save("cover-list-completed-back", app)
+        add.tap()
+        let newChat = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ OR label == %@", "home.new.chat", "New Chat")).firstMatch
+        XCTAssertTrue(newChat.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func chatOverflow(in app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR identifier CONTAINS[c] %@", "More", "overflow"))
+    }
+
+    @MainActor
+    private func checkCoverChatBar(in app: XCUIApplication) {
+        let safe = element("chat.safe-area", in: app)
+        XCTAssertTrue(safe.waitForExistence(timeout: 10))
+        let controls = ["chat.identity", "chat.attachment", "BackButton"].map { app.buttons.matching(identifier: $0) }
+        for query in controls + [chatOverflow(in: app)] {
+            let button = query.firstMatch
+            guard button.waitForExistence(timeout: 5) else {
+                XCTFail("Missing chat action \(query)")
+                continue
+            }
+            XCTAssertEqual(query.count, 1, "Each chat action belongs to the system bar once")
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(button.frame.midX < safe.frame.minX || button.frame.midX > safe.frame.maxX,
+                          "\(button.label) should be beside the transcript")
+        }
+        for id in ["chat.options", "chat.back", "home.new", "home.tab.today", "home.new-chat"] {
+            XCTAssertFalse(app.buttons[id].exists, "\(id) must not compete with the active chat bar")
+        }
+    }
+
     @MainActor
     func testCoverScreenStandsTheBarUpInTheSideColumn() throws {
         for appearance in appearances {
@@ -54,22 +244,28 @@ final class DuoLayoutUITests: BighelpUITestCase {
             try requireCoverScreen(app)
             let mina = app.buttons["simple-bots.bot.travel"]
             XCTAssertTrue(mina.waitForExistence(timeout: 20))
+            let add = app.buttons["simple-bots.new"].firstMatch
+            XCTAssertTrue(add.waitForExistence(timeout: 5))
+            XCTAssertEqual(add.frame.midX, app.buttons["home.tab.today"].firstMatch.frame.midX, accuracy: 4)
+            XCTAssertEqual(app.buttons.matching(identifier: "simple-bots.new").count, 1)
             mina.tap()
             let switcher = element("chat-switcher", in: app)
             XCTAssertTrue(switcher.waitForExistence(timeout: 10), "A bot's chat has the switcher beside it")
-            let stops = app.buttons.matching(identifier: "chat-switcher.stop")
-            XCTAssertGreaterThanOrEqual(stops.count, 3, "The primary bot and the others")
-            let current = stops.matching(NSPredicate(format: "label == %@", "Mina Shah")).firstMatch
-            XCTAssertTrue(current.isSelected, "Mina's chat is the open one")
-            XCTAssertGreaterThan(switcher.frame.minX, app.windows.firstMatch.frame.maxX - 90, "In the side column")
-            sleep(1)
+            let identity = app.buttons["chat.identity"].firstMatch
+            XCTAssertTrue(waitForLabel("Mina Shah", of: identity))
+            XCTAssertFalse(add.exists)
+            XCTAssertEqual(switcher.frame.midX, identity.frame.midX, accuracy: 4)
+            XCTAssertFalse(switcher.frame.intersects(identity.frame))
+            switcher.tap()
+            let jordan = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Jordan Lee")).firstMatch
+            XCTAssertTrue(jordan.waitForExistence(timeout: 5))
             save("cover-bots-switcher-\(appearance)", app)
-            if appearance == "light" {
-                let jordan = stops.matching(NSPredicate(format: "label == %@", "Jordan Lee")).firstMatch
-                jordan.tap()
-                XCTAssertTrue(jordan.waitForSelection(timeout: 10), "A tap opens Jordan's chat")
-                XCTAssertTrue(app.buttons["chat.back"].exists, "Back still goes home")
-            }
+            jordan.tap()
+            XCTAssertTrue(waitForLabel("Jordan Lee", of: identity), "A tap opens Jordan's chat")
+            let back = app.buttons["BackButton"].firstMatch
+            XCTAssertTrue(back.exists && back.isHittable, "Back still goes home")
+            back.tap()
+            XCTAssertTrue(mina.waitForExistence(timeout: 5), "Native Back returns to Bots")
             app.terminate()
         }
     }
@@ -82,7 +278,8 @@ final class DuoLayoutUITests: BighelpUITestCase {
     func testTheChatsColumnFollowsTheScreensOwnEdge() throws {
         for leading in [false, true] {
             let app = makeApp()
-            var arguments = demo + ["-loopdy.home.landing", "bots", "-loopdy.demo.appearance", "light"]
+            var arguments = demo + ["-bighelp.debug.no-activity-bar", "YES", "-loopdy.home.landing", "bots",
+                                    "-loopdy.demo.appearance", "light"]
             if leading { arguments += ["-bighelp.debug.leading-column", "84"] }
             app.launchArguments = arguments
             app.launch()
@@ -91,7 +288,11 @@ final class DuoLayoutUITests: BighelpUITestCase {
             XCTAssertTrue(mina.waitForExistence(timeout: 20))
             mina.tap()
             let switcher = element("chat-switcher", in: app)
-            XCTAssertTrue(switcher.waitForExistence(timeout: 10), "The chat has its column")
+            XCTAssertTrue(switcher.waitForExistence(timeout: 10), "The fallback chat has its column")
+            for id in ["chat.back", "chat.options", "chat.attachment", "chat.identity"] {
+                XCTAssertEqual(app.buttons.matching(identifier: id).count, 1, "Fallback keeps one of each control")
+            }
+            XCTAssertGreaterThanOrEqual(app.buttons.matching(identifier: "chat-switcher.stop").count, 3)
             let window = app.windows.firstMatch.frame
             if leading {
                 XCTAssertLessThan(switcher.frame.maxX, window.minX + 90, "On the leading edge, where the camera is")
@@ -104,12 +305,15 @@ final class DuoLayoutUITests: BighelpUITestCase {
                 XCTAssertGreaterThan(switcher.frame.minX, window.maxX - 90, "The cover screen keeps it trailing")
             }
             save(leading ? "column-leading-light" : "column-trailing-light", app)
+            let back = app.buttons["chat.back"].firstMatch
+            XCTAssertTrue(back.exists && back.isHittable)
+            back.tap()
+            XCTAssertTrue(mina.waitForExistence(timeout: 5), "The inline fallback Back still works")
             app.terminate()
         }
     }
 
-    /// The Duo has no island, so a chat's column says who works in another chat: a face and a
-    /// line under the camera, above the chats' faces. A tap opens the chat where the work is.
+    /// Work elsewhere and the switcher are separate actions on the same native bar.
     @MainActor
     func testCoverScreenColumnShowsWorkInAnotherChat() throws {
         for appearance in appearances {
@@ -120,9 +324,11 @@ final class DuoLayoutUITests: BighelpUITestCase {
             try requireCoverScreen(app)
             // Avery starts work in his chat: a turn that really runs.
             let sent = send("Check the March budget", in: app)
-            // Mina's chat, from the switcher beside it.
-            let mina = app.buttons.matching(identifier: "chat-switcher.stop")
-                .matching(NSPredicate(format: "label == %@", "Mina Shah")).firstMatch
+            // Give the bar the full height again before reaching for the switcher.
+            app.tables["chat.timeline"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+            app.buttons["chat-switcher"].firstMatch.tap()
+            let mina = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Mina Shah")).firstMatch
             XCTAssertTrue(mina.waitForExistence(timeout: 10), "The switcher is beside the chat")
             mina.tap()
             let identity = app.buttons["chat.identity"].firstMatch
@@ -136,8 +342,8 @@ final class DuoLayoutUITests: BighelpUITestCase {
             XCTAssertGreaterThanOrEqual(pill.frame.minY, window.minY + Self.statusAreaHeight,
                                         "Under the camera and the status")
             let switcher = element("chat-switcher", in: app)
-            XCTAssertTrue(switcher.exists, "The chats' faces stay")
-            XCTAssertLessThanOrEqual(pill.frame.maxY, switcher.frame.minY, "Above the chats' faces")
+            XCTAssertTrue(switcher.exists, "Switch chats stays available")
+            XCTAssertFalse(pill.frame.intersects(switcher.frame))
             XCTAssertLessThan(abs(pill.frame.midX - switcher.frame.midX), 4, "In one column with them")
             sleep(1)
             save("cover-working-elsewhere-\(appearance)", app)
@@ -207,7 +413,8 @@ final class DuoLayoutUITests: BighelpUITestCase {
     private func chatColumn(appearance: String, withholdsStatusArea: Bool,
                             saveAs name: String?) throws -> (pill: CGRect, switcher: CGRect) {
         let app = makeApp()
-        app.launchArguments = demo + ["-start-chat", "-test-tool-stream", "-test-tool-stream-hold", "90",
+        app.launchArguments = demo + ["-bighelp.debug.no-activity-bar", "YES",
+                                      "-start-chat", "-test-tool-stream", "-test-tool-stream-hold", "90",
                                       "-loopdy.demo.appearance", appearance]
             + (withholdsStatusArea ? ["-bighelp.debug.no-occlusion", "YES"] : [])
         app.launch()
@@ -348,8 +555,7 @@ final class DuoLayoutUITests: BighelpUITestCase {
         let upright = app.windows.firstMatch.frame
         save("cover-photos-before-turning-light", app)
 
-        // On its side the screen is the other posture, where the bar lies along the bottom: reading
-        // the live posture there would swap the cover for a sheet and start the pictures over.
+        // Turning the screen should never recreate the viewer or start the pictures over.
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(3)
         let sideways = app.windows.firstMatch.frame

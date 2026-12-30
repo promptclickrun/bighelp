@@ -6,6 +6,25 @@ import Testing
 /// The iPhone Duo's screens: which layouts each gets, and where the chat switcher shows.
 @MainActor
 struct ScreenPostureTests {
+    @Test func aVerticalBarUsesTheCurrentStackAndKeepsTheRevealedRootReserved() {
+        for edge in [HorizontalEdge.leading, .trailing] {
+            // Start in the list, push a chat, hold on the revealed list, cancel, then pop.
+            for atRoot in [true, false, false, false, true] {
+                let home = BighelpActivityBar(edge: edge, isCurrent: atRoot)
+                let chat = BighelpActivityBar(edge: edge, isCurrent: !atRoot)
+                #expect(home == (atRoot ? .active : .reserved))
+                #expect(chat == (atRoot ? .reserved : .active))
+                #expect([home, chat].filter { $0 == .active }.count == 1)
+            }
+            let sideways = BighelpScreenPosture.classify(
+                isPhone: false, horizontal: .regular, vertical: .compact,
+                size: CGSize(width: 710, height: 415), verticalBarEdge: edge)
+            #expect(sideways == .cover)
+        }
+        #expect(BighelpActivityBar(edge: nil, isCurrent: true) == .inline)
+        #expect(BighelpActivityBar(edge: nil, isCurrent: false) == .inline)
+    }
+
     private func posture(phone: Bool = true, _ horizontal: UserInterfaceSizeClass, _ vertical: UserInterfaceSizeClass,
                          _ width: CGFloat, _ height: CGFloat) -> BighelpScreenPosture {
         BighelpScreenPosture.classify(isPhone: phone, horizontal: horizontal, vertical: vertical,

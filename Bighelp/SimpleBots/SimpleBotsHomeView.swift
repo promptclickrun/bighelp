@@ -473,10 +473,8 @@ private enum SimpleBotsSheet: Identifiable {
     }
 }
 
-/// The Bots view: your circle top left, search and + top right, the
-/// primary bot large in the middle, then the sections and every other bot and
-/// group chat with its latest message. With `sectionID`, a section's page: its
-/// members, as the home lists them.
+/// The Bots view shows the primary bot, then the sections and every other bot and
+/// group chat with its latest message. With `sectionID`, it shows that section's members.
 @MainActor
 struct SimpleBotsHomeView: View {
     let context: SimpleBotsContext
@@ -699,79 +697,42 @@ struct SimpleBotsHomeView: View {
         .background { SimpleBotsHeaderFade() }
     }
 
-    /// You, the Bots | Chats switch and New on one row; Search (and the computer filter, to its
-    /// right) on the row under it, so the switch keeps the middle to itself.
+    /// Share the switch and Add menu with Chats, keeping the Bots search controls below them.
     private var homeHeader: some View {
-        VStack(spacing: BighelpTokens.space12) {
-            ZStack {
-                HStack(spacing: BighelpTokens.space8) {
-                    if let onToggleSidebar = context.onToggleSidebar {
-                        SimpleBotsCircleButton(systemImage: "sidebar.leading", label: "Sidebar",
-                                               identifier: "home.sidebar-toggle", action: onToggleSidebar)
-                    }
-                    SimpleBotsPersonButton(name: context.personName, imageURL: context.personImageURL,
-                                           action: context.onOpenSettings)
-                    Spacer()
-                    newButton
-                }
-                if let viewSwitch = context.viewSwitch { HomeViewSwitchPill(viewSwitch: viewSwitch) }
-            }
-            HStack(spacing: BighelpTokens.space8) {
-                Button { sheet = .search } label: {
-                    HStack(spacing: BighelpTokens.space8) {
-                        Image(systemName: "magnifyingglass")
-                        Text("Search bots")
-                        Spacer(minLength: 0)
-                    }
-                    .font(.bighelp(.body))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, BighelpTokens.space12)
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(.rect)
-                }
-                .bighelpPlainButtonStyle(.rounded(12))
-                .accessibilityLabel("Search bots")
-                .accessibilityIdentifier("simple-bots.search")
-                HomeListOptionsMenu(place: .bots, runs: context.chats?.runs)
-                if let gateways = context.gateways?.filter {
-                    gatewayFilterButton(gateways)
-                }
-            }
-        }
-        // Placed as `HomeHeaderBar` places Chats', Today's and Work's, so nothing moves when the
-        // switch or the bar changes the root.
-        .padding(HeaderButtonMetrics.slop)
-        .bighelpHeaderButtonsPlacement()
-        .padding(.bottom, BighelpTokens.space8)
-        .background { HomeHeaderBackground() }
+        HomeHeaderBar(context: HomeHeaderContext(
+            personName: context.personName, personImageURL: context.personImageURL,
+            onOpenSettings: context.onOpenSettings, viewSwitch: context.viewSwitch,
+            search: .row(AnyView(searchRow)),
+            newItems: SimpleBotsNewItem.available(canCreateChat: context.onNewConversation != nil,
+                                                  canCreateBots: context.canCreateBots,
+                                                  canCreateGroups: context.onNewGroupChat != nil,
+                                                  hasSections: context.fleet != nil),
+            newMenuIdentifier: "simple-bots.new", onNew: { startNew($0) },
+            onToggleSidebar: context.onToggleSidebar))
     }
 
-    /// New Chat, New Bot, New Group Chat and New Section; each only where it can work.
-    @ViewBuilder
-    private var newButton: some View {
-        let items = SimpleBotsNewItem.available(canCreateChat: context.onNewConversation != nil,
-                                                canCreateBots: context.canCreateBots,
-                                                canCreateGroups: context.onNewGroupChat != nil,
-                                                hasSections: context.fleet != nil)
-        if !items.isEmpty {
-            Menu {
-                ForEach(items) { item in
-                    Button(item.title, systemImage: item.systemImage) { startNew(item) }
-                        .accessibilityIdentifier("simple-bots.new.\(item.rawValue)")
+    private var searchRow: some View {
+        HStack(spacing: BighelpTokens.space8) {
+            Button { sheet = .search } label: {
+                HStack(spacing: BighelpTokens.space8) {
+                    Image(systemName: "magnifyingglass")
+                    Text("Search bots")
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.bighelp(.title3, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: BighelpTokens.hitTarget, height: BighelpTokens.hitTarget)
-                    .contentShape(.circle)
-                    .bighelpNavigationGlass(in: Circle(), isInteractive: true)
+                .font(.bighelp(.body))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, BighelpTokens.space12)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(.rect)
             }
-            .menuOrder(.fixed)
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add")
-            .accessibilityIdentifier("simple-bots.new")
+            .bighelpPlainButtonStyle(.rounded(12))
+            .accessibilityLabel("Search bots")
+            .accessibilityIdentifier("simple-bots.search")
+            HomeListOptionsMenu(place: .bots, runs: context.chats?.runs)
+            if let gateways = context.gateways?.filter {
+                gatewayFilterButton(gateways)
+            }
         }
     }
 

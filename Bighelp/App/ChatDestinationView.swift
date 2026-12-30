@@ -402,7 +402,12 @@ struct ChatDestinationView: View {
         .environment(\.openURL, chatOpenURLAction)
         .background(ResponseHapticsSurface(controller: responseHaptics))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .toolbar(.hidden, for: .navigationBar)
+        #if DEBUG
+        .background {
+            Color.clear.accessibilityElement().accessibilityIdentifier("chat.safe-area")
+                .allowsHitTesting(false)
+        }
+        #endif
         .overlay {
             // Navigation destinations sit above the root shell, so the root
             // edge gesture surface cannot receive a swipe while a chat is
@@ -410,10 +415,11 @@ struct ChatDestinationView: View {
             // through the same user-configured actions as the root shell.
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    chatEdgeGestureSurface(
-                        side: .left,
-                        containerWidth: geometry.size.width
-                    )
+                    // The default Chats gesture commits on release even after a cancelled pop.
+                    // Leave the leading edge to native Back here. Keep explicit custom actions.
+                    if activityBar == .inline || settings.leftEdgeSwipeAction != .sessions {
+                        chatEdgeGestureSurface(side: .left, containerWidth: geometry.size.width)
+                    }
                     Spacer(minLength: 0)
                     chatEdgeGestureSurface(
                         side: .right,
@@ -620,41 +626,7 @@ struct ChatDestinationView: View {
             )
         }
         .task(id: projectChangesBindingTrigger) {
-            let agentID = model.memberIDs.first ?? "default"
-            var workspaceID = hermesWorkspaces.workspaceID(
-                forSessionID: model.conversationID
-            )
-            if hermesWorkspaces.catalogAgentID != agentID {
-                workspaceID = nil
-            }
-            if workspaceID == nil && model.sessionWorkspaceID == nil {
-                await hermesWorkspaces.load(
-                    agentID: agentID,
-                    sessionID: model.conversationID
-                )
-                workspaceID = hermesWorkspaces.workspaceID(
-                    forSessionID: model.conversationID
-                )
-            }
-            let loadedWorkspaceName = hermesWorkspaces.catalog?.workspaces.first {
-                $0.id == workspaceID
-            }?.name
-            let target = ProjectChangesTargetResolver.target(
-                agentID: agentID,
-                sessionID: model.conversationID,
-                restoredWorkspaceID: model.sessionWorkspaceID,
-                restoredWorkspaceName: model.sessionWorkspaceName,
-                loadedWorkspaceID: workspaceID,
-                loadedWorkspaceName: loadedWorkspaceName
-            )
-            if !showsProjectChanges {
-                await projectChanges.bind(target: nil, enabled: false)
-            } else {
-                await projectChanges.bind(
-                    target: target,
-                    enabled: showsProjectChanges
-                )
-            }
+            await bindProjectChanges()
         }
         .modifier(ProjectChangesRefreshTrigger(model: model) { projectChanges.requestRefresh() })
         .modifier(PendingShareIntake(model: model, appState: appState, scope: voiceComputer))
@@ -951,7 +923,47 @@ struct ChatDestinationView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         isNativeAttentionPresented = true
     }
+    /// Keep the asynchronous binding separate from the large SwiftUI modifier chain.
+    private func bindProjectChanges() async {
+        let agentID = model.memberIDs.first ?? "default"
+        var workspaceID = hermesWorkspaces.workspaceID(
+            forSessionID: model.conversationID
+        )
+        if hermesWorkspaces.catalogAgentID != agentID {
+            workspaceID = nil
+        }
+        if workspaceID == nil && model.sessionWorkspaceID == nil {
+            await hermesWorkspaces.load(
+                agentID: agentID,
+                sessionID: model.conversationID
+            )
+            workspaceID = hermesWorkspaces.workspaceID(
+                forSessionID: model.conversationID
+            )
+        }
+        let loadedWorkspaceName = hermesWorkspaces.catalog?.workspaces.first {
+            $0.id == workspaceID
+        }?.name
+        let target = ProjectChangesTargetResolver.target(
+            agentID: agentID,
+            sessionID: model.conversationID,
+            restoredWorkspaceID: model.sessionWorkspaceID,
+            restoredWorkspaceName: model.sessionWorkspaceName,
+            loadedWorkspaceID: workspaceID,
+            loadedWorkspaceName: loadedWorkspaceName
+        )
+        if !showsProjectChanges {
+            await projectChanges.bind(target: nil, enabled: false)
+        } else {
+            await projectChanges.bind(
+                target: target,
+                enabled: showsProjectChanges
+            )
+        }
+    }
+
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.bighelpActivityBar) private var activityBar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 }
 

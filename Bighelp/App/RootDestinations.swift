@@ -151,7 +151,7 @@ extension RootShellView {
                                                         onNewChat: { startNewChat(explicitAgentID: $0) }))
             .environment(\.chatDissolveTransition, chatDissolve)
             .environment(connectionKeeper)
-            .bighelpSideColumn(screen, isShown: sideColumn != nil) { sideColumn }
+            .modifier(sideColumn)
         case (.scheduledTasks, .scheduledTasks(let store)?):
             ScheduledTasksView(store: store, agents: agents, onOpen: openScheduledTask)
         case (.scheduledTask(let id, let agentID), .scheduledTasks(let store)?):

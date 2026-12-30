@@ -97,8 +97,8 @@ change in both repos.
     chat, up to eight recent chats with See all, and More: Needs you while something waits, Shared with bighelp
     while a share waits, Usage and, on Vision Pro, Simple mode. A new place goes where people already look (a Work
     door, a Settings row), not in More.
-  - Every chat is a pushed page (`AppRoute.chat`) with one header (`ChatPushedHeader`, from
-    `AgentHomeChrome.pushedChat`): Back, the bot and ⋯. The bot opens its bot page (`openBotPage(fromChat:)` pushes
+  - Every chat is a pushed page (`AppRoute.chat`). Back, the bot and ⋯ belong in the system's vertical bar
+    where available or in `ChatPushedHeader`. The bot opens its bot page (`openBotPage(fromChat:)` pushes
     one run-loop turn later: a push straight from the header's tap was dropped about one time in three). ⋯ ends
     with Bot page, the same push. No bar sits under a chat.
   - Work's four doors (Projects, Tasks, Workflows, Schedules) open Projects, Kanban, Workflows and Scheduled tasks as
@@ -1104,11 +1104,11 @@ sections can crash only on devices ("Thread stack size exceeded").
   size classes, its size and iOS 27.1's reserved regions (`.occlusion` for the camera column, `.division` for the
   fold, active while half-folded). Go by these, never the device model or the hinge angle (Apple says the hinge
   isn't for layout).
-- Cover (466 × 678, or half of the open screen in Split View) and open wide (`usesSideBar`): built with the iOS 27.1
-  SDK, iOS lays a screen's navigation bar buttons down the 84-pt status column under its 174-pt camera area. The bar's
-  places are toolbar items (`HomeStripTabs`, `.bottomBar`), so iOS stacks them there too; a column of our own
-  drawn over the strip lay on top of the screen's own buttons. A chat has no bar, so
-  `BighelpChatSwitcher` (Settings › Chat › Chat switcher) takes the strip there.
+- Read `toolbarVerticalEdge` at the destination, including at compact height. When it is available,
+  `BighelpActivityBar` moves the root's Add menu and the pushed chat's actions into native toolbar items.
+  During interactive Back the revealed root reserves its final layout. Only the current page supplies
+  actions. Leave Back to the stack and keep the transcript's insets tied to the measured overlays.
+  `-bighelp.debug.no-activity-bar YES` exercises the inline fallback and its side column.
 - The system reports the camera and status area of its column (`.occlusion`: 84 × 174 points on the cover
   screen), but not always: for about the first two seconds after launch, and whenever its API returns no area, the
   column's inset is there with no report. `BighelpScreenGeometry.columnFreeTop` then keeps
@@ -1119,8 +1119,9 @@ sections can crash only on devices ("Thread stack size exceeded").
   (`WorkingChatPill`, above the switcher): a face and a line naming the work, a tap opens that chat, and nothing
   is drawn while no other chat works. The open chat's own work is never there: its header says it. It reads the
   chats' own live state (`RootShellView.workingChats`), with no request and nothing stored, and shows only where
-  the column is there anyway (`WorkingChatPill.isShown`), so work that starts never moves the page. It is a view
-  in the column, never a toolbar item.
+  the column is there anyway (`WorkingChatPill.isShown`), so work that starts never moves the page.
+  On the native bar the face is a toolbar button and the switcher is a menu. The inline fallback
+  puts the pill above the column of faces.
 - "Go to the working chat" goes by the chat, never by the agent: the pill's tap and the Dynamic Island's touch and
   hold share `openWorkingChat`, and the activity they show carries its chat (`AgentIslandActivity.conversationID`,
   `WorkingChatDestination`). One agent can work in a chat while another of its chats is open; comparing agents

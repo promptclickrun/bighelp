@@ -528,7 +528,7 @@ struct SimpleBotProfileView: View {
             showsRoutinesToggle: shownTab == .dashboard,
             offersManage: context.onManageBots != nil,
             offersDelete: context.deletion != nil,
-            isDefaultBot: !AgentDeletionPresentation.canDelete(profile),
+            isDefaultBot: !AgentDeletionPresentation.canDelete(profile, keepsHostData: context.deletion?.keepsHostData == true),
             isDeleting: isDeleting)
     }
 
@@ -585,7 +585,7 @@ struct SimpleBotProfileView: View {
                     .accessibilityIdentifier("simple-bots.profile.delete.confirm")
             } message: { profile in
                 // Says what goes from the computer, at the control, every time.
-                Text(AgentDeletionPresentation.message(profile))
+                Text(AgentDeletionPresentation.message(profile, keepsHostData: context.deletion?.keepsHostData == true))
             }
             .alert("Couldn't delete this bot", isPresented: Binding(get: { deleteError != nil },
                                                                     set: { if !$0 { deleteError = nil } })) {
@@ -616,7 +616,7 @@ struct SimpleBotProfileView: View {
             do {
                 try await deletion.run(profile.id)
             } catch {
-                deleteError = AgentDeletionPresentation.errorMessage(error)
+                deleteError = AgentDeletionPresentation.errorMessage(error, keepsHostData: deletion.keepsHostData)
             }
         }
     }

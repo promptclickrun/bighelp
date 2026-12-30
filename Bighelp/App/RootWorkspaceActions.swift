@@ -325,9 +325,13 @@ extension RootShellView {
                 closeScreens(ofDeletedAgent: profileID, chats: [])
             }
         }
-        guard nativeRuntime != nil, let workspaceConnections, let owner = currentWorkspaceOwner,
-              !owner.isOpenClaw, workspaceConnections.hosts.selectedHost?.isOpenClaw != true else { return nil }
-        return AgentDeletionAction { profileID in try await deleteAgentProfile(profileID) }
+        guard nativeRuntime != nil, let workspaceConnections, let owner = currentWorkspaceOwner else { return nil }
+        let openClaw = owner.isOpenClaw || workspaceConnections.hosts.selectedHost?.isOpenClaw == true
+        if openClaw {
+            guard workspaceConnections.hosts.selectedWorkspace?.nativeClient?.openClaw?.workspace.canRemoveAgents == true
+            else { return nil }
+        }
+        return AgentDeletionAction(keepsHostData: openClaw) { profileID in try await deleteAgentProfile(profileID) }
     }
 
     /// Deletes the agent on the computer, then takes the person back to where they were before

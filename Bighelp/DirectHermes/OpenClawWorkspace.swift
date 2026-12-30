@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // MARK: - OpenClaw workspace
 
@@ -13,6 +14,7 @@ final class OpenClawWorkspace {
     let call: Call
     var sharedAvailable = false
     var canRenameAgents = false
+    var canRemoveAgents = false
     var canonicalSessions: [String: String] = [:]
     var runBindings: [String: ScheduledRun] = [:]
     var recentRunIDs: [String] = []
@@ -386,10 +388,117 @@ final class OpenClawWorkspace {
         ])])
     }
 
-    // agents.delete can trash the entire workspace. Even deleteFiles: false can
-    // resume an earlier deletion under its original policy. The Gateway cannot
-    // reserve an exclusively owned, disposable replacement workspace for us.
-    static let deletionUnavailable = "Bighelp can’t safely delete this OpenClaw bot without risking files in its folder."
+    static let deletionUnavailable = "Manage this Gateway is required to remove a bot while keeping its files."
+
+    private func deletionRefusal(_ reason: String) -> DirectHermesError {
+        .rpcRejected(code: 4030, message: HermesRefusalMessage(reason, openClaw: true))
+    }
+
+    /// The stock deletion RPC is not safe even with deleteFiles:false: an
+    /// interrupted deletion can resume with its original, destructive policy.
+    /// Remove only the reviewed config entry instead. Nothing in this path
+    /// moves a folder, deletes its stores, or invokes agents.delete.
+    private func reviewRemoval(_ profile: String) async throws -> (agent: Agent, revision: String, token: String, roster: [Agent]) {
+        guard canRemoveAgents else { throw deletionRefusal(Self.deletionUnavailable) }
+        let agents = try await roster(refresh: true)
+        guard let target = agents.first(where: { $0.profile == profile }), target.profile != "default",
+              target.id != "main", !["__proto__", "constructor", "prototype"].contains(target.id) else {
+            throw deletionRefusal("The computer's main or default bot cannot be removed.")
+        }
+        let config = try await call("config.get", [:]).object
+        guard config?["valid"] == .boolean(true), config?["applyFailed"] != .boolean(true),
+              let revision = config?["hash"]?.string, !revision.isEmpty, revision.utf8.count <= 512,
+              let saved = config?["configRevisionHash"]?.string, !saved.isEmpty,
+              config?["appliedConfigHash"] == .string(saved),
+              var source = config?["sourceConfig"]?.object,
+              var settings = source["agents"]?.object, var entries = settings["entries"]?.object,
+              let entry = entries.removeValue(forKey: target.id)?.object else {
+            throw deletionRefusal("The Gateway could not verify this bot's current configuration. Refresh and try again.")
+        }
+        guard entry["default"] != .boolean(true), entry["kind"] != .string("system") else {
+            throw deletionRefusal("The computer's default or system bot cannot be removed.")
+        }
+        settings["entries"] = .object(entries)
+        source["agents"] = .object(settings)
+        // A configured reference may otherwise be silently routed to the
+        // default agent. Do not modify another bot, binding, or included file.
+        func references(_ value: JSON) -> Bool {
+            switch value {
+            case .string(let text):
+                return text == target.id || text.hasPrefix("agent:" + target.id + ":")
+            case .array(let values):
+                return values.contains(where: references)
+            case .object(let values):
+                return values.keys.contains { $0 == "$include" || $0 == target.id ||
+                    $0.hasPrefix("agent:" + target.id + ":") } || values.values.contains(where: references)
+            default: return false
+            }
+        }
+        guard !references(.object(source)) else {
+            throw deletionRefusal("This bot is still referenced in Gateway settings. Remove its bindings or dependencies before deleting it.")
+        }
+        // Although config-only removal never touches data, avoid retiring
+        // ambiguous shared workspace identities.
+        guard let path = target.row["workspace"]?.string, path.hasPrefix("/") else {
+            throw deletionRefusal("The Gateway could not verify this bot's workspace.")
+        }
+        let root = URL(fileURLWithPath: path).standardizedFileURL.path
+        for other in agents where other.id != target.id {
+            guard let path = other.row["workspace"]?.string, path.hasPrefix("/") else {
+                throw deletionRefusal("The Gateway could not verify the other bots' workspaces.")
+            }
+            let directory = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard directory != root, !directory.hasPrefix(root + "/"), !root.hasPrefix(directory + "/") else {
+                throw deletionRefusal("This bot shares a workspace with another bot. Separate their workspaces before deleting it.")
+            }
+        }
+        // Look at Gateway work, not just the chats this device knows about.
+        // Refuse scheduled jobs (including paused ones) so their next run
+        // cannot be silently reassigned. Refuse any active session.
+        let jobs = try await call("cron.list", ["agentId": .string(target.id), "includeDisabled": .boolean(true),
+                                               "offset": .integer(0), "limit": .integer(200)]).object
+        guard jobs?["hasMore"] == .boolean(false), jobs?["jobs"]?.array == [] else {
+            throw deletionRefusal("Remove this bot's scheduled tasks before deleting it.")
+        }
+        let sessions = try await call("sessions.list", ["agentId": .string(target.id), "activeOnly": .boolean(true),
+            "archived": .string("all"), "limit": .integer(200), "offset": .integer(0)]).object
+        guard sessions?["hasMore"] == .boolean(false), sessions?["sessions"]?.array == [] else {
+            throw deletionRefusal("This bot is still working. Stop its chats and background work before deleting it.")
+        }
+        // Also bind to the agent's creation metadata, so deleting or recreating
+        // a bot with the same display name cannot reuse an old review.
+        let tokenData: JSON = .array([.string(revision), .string(saved), .string(target.id),
+            .string(root), target.row["createdAt"] ?? .null])
+        let token = Data(SHA256.hash(data: try JSONEncoder().encode(tokenData))).base64EncodedString()
+        return (target, revision, token, agents)
+    }
+
+    private func removeAgent(_ profile: String, expected: String) async throws -> JSON {
+        let reviewed = try await reviewRemoval(profile)
+        guard reviewed.token == expected else {
+            throw deletionRefusal("This bot changed while you were reviewing it. Refresh before trying again.")
+        }
+        let patch: JSON = .object(["agents": .object(["entries": .object([reviewed.agent.id: .null])])])
+        let raw = String(decoding: try JSONEncoder().encode(patch), as: UTF8.self)
+        let receipt = try await call("config.patch", ["baseHash": .string(reviewed.revision), "raw": .string(raw),
+                                                       "response": .string("summary")]).object
+        guard receipt?["ok"] == .boolean(true),
+              receipt?["changedPaths"]?.array == [.string("agents.entries." + reviewed.agent.id)] else {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        let current = try await call("config.get", [:]).object
+        guard current?["valid"] == .boolean(true), current?["applyFailed"] != .boolean(true),
+              let revision = current?["configRevisionHash"]?.string, !revision.isEmpty,
+              current?["appliedConfigHash"] == .string(revision),
+              let entries = current?["sourceConfig"]?.object?["agents"]?.object?["entries"]?.object,
+              entries[reviewed.agent.id] == nil else { throw WorkspaceClientError.outcomeUnknown }
+        let readback = try await roster(refresh: true)
+        let expectedIDs = Set(reviewed.roster.map(\.id)).subtracting([reviewed.agent.id])
+        guard Set(readback.map(\.id)) == expectedIDs else { throw WorkspaceClientError.outcomeUnknown }
+        forgetDeviceChoices(of: reviewed.agent.id)
+        canonicalSessions[profile] = nil
+        return .object(["ok": .boolean(true)])
+    }
 
     /// A new bot has nothing that was saved for an earlier one of its name, on this device or, with the plugin,
     /// on the Gateway. The plugin reads and saves only for a bot that is there, so this waits for the new one.
@@ -454,9 +563,17 @@ final class OpenClawWorkspace {
             _ = try await agentID("default")
             return .object(["current": .string("default"), "active": .string("default")])
         }
+        if path.count == 4, path[3] == "delete-review", request.method == .get,
+           let profile = path[2].removingPercentEncoding {
+            let reviewed = try await reviewRemoval(profile)
+            return .object(["revision": .string(reviewed.token)])
+        }
         if request.method == .delete, path.count == 3 {
-            throw DirectHermesError.rpcRejected(code: 4030, message: HermesRefusalMessage(
-                Self.deletionUnavailable, openClaw: true))
+            guard let profile = path[2].removingPercentEncoding,
+                  let expected = request.body?["revision"]?.string else {
+                throw deletionRefusal("Review the bot before deleting it.")
+            }
+            return try await removeAgent(profile, expected: expected)
         }
         guard path.count == 4, path[3] == "soul",
               let profile = path[2].removingPercentEncoding else { return nil }

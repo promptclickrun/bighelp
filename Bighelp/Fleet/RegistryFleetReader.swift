@@ -76,7 +76,8 @@ final class RegistryFleetReader: FleetHostReading {
 
     /// The edits of `updateChat`, made the way the host takes them (`DirectHermesSessionEditor`).
     static func apply(_ change: FleetChatChange, to chat: FleetChat, editor: DirectHermesSessionEditor) async throws {
-        let botChat = chat.title == "Bot Chat"
+        guard chat.openClawMain != true else { throw SessionCatalogError.invalidSession }
+        let botChat = chat.isBotChat
         switch change {
         case .rename(let title):
             let title = try SessionTitleRules.validated(title)
@@ -302,7 +303,8 @@ final class RegistryFleetReader: FleetHostReading {
         return FleetChat(hostID: hostID, profileID: profileID, storedSessionID: id, appSessionID: nil,
                          title: title, preview: HermesUserMessageDisplay.preview(preview),
                          updatedAt: updated ?? started,
-                         isActive: status.map(workingStatuses.contains) ?? false, origin: source)
+                         isActive: status.map(workingStatuses.contains) ?? false, origin: source,
+                         openClawMain: row["openclaw_main"]?.boolean)
     }
 }
 

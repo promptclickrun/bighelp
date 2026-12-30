@@ -1101,7 +1101,7 @@ struct ChatView: View {
             }
             .accessibilityIdentifier("chat.info")
         }
-        if sessionCatalog != nil {
+        if sessionCatalog != nil, !model.isOpenClawMainChat {
             Button("Rename…", systemImage: "pencil", action: presentSessionTitleRename)
                 .disabled(isRenamingSessionTitle)
                 .accessibilityIdentifier("chat.rename")

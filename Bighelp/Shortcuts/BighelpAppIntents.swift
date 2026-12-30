@@ -319,7 +319,7 @@ struct SendLoopdyChatIntent: AppIntent {
 struct StartLoopdyVoiceChatIntent: AppIntent {
     static let title: LocalizedStringResource = "Start voice chat"
     static let description = IntentDescription(
-        "Opens your bot's Bot Chat on the computer you choose and starts talking right away.",
+        "Opens your bot’s ongoing chat on the computer you choose and starts talking right away.",
         categoryName: "Chat"
     )
     static let openAppWhenRun = true

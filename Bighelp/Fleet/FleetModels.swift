@@ -114,6 +114,11 @@ struct FleetChat: Codable, Equatable, Sendable, Identifiable {
     /// Pinned on its computer, as of the last time that computer was the one in use (only its live
     /// record says); nil when it was never read live.
     var isPinned: Bool? = nil
+    /// True for the agent's native Main Chat, false for other OpenClaw chats, absent on Hermes.
+    var openClawMain: Bool? = nil
+
+    var isBotChat: Bool { openClawMain == nil && title == "Bot Chat" }
+    var isPrimaryChat: Bool { openClawMain == true || isBotChat }
 
     var id: String { FleetID.make(hostID, storedSessionID) }
 }

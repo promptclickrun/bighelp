@@ -6,9 +6,9 @@ import Foundation
 /// without read state, another gateway's bots, group chats that aren't Hermes chats.
 @MainActor
 enum SimpleBotsReadState {
-    /// The bot's Bot Chat (the one a tap on the bot opens) when Hermes keeps its read state.
+    /// The primary chat a tap on the bot opens, when its host keeps read state.
     static func botChat(_ profileID: String, in records: [SessionRecord]) -> SessionRecord? {
-        guard let chat = records.first(where: { $0.isBotChat && $0.agentIDs == [profileID] }),
+        guard let chat = records.first(where: { $0.isPrimaryChat && $0.agentIDs == [profileID] }),
               chat.isUnread != nil else { return nil }
         return chat
     }

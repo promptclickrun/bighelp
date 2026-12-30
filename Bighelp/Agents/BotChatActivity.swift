@@ -167,7 +167,7 @@ enum BotChatActivitySignals {
     /// The gateway in use without the route: the Bot Chats the app knows to be running.
     static func botChats(_ records: [SessionRecord]) -> [String: BotChatActivity] {
         var result: [String: BotChatActivity] = [:]
-        for record in records where record.isBotChat && record.isActive { result[record.agentIDs[0]] = .working(tool: nil) }
+        for record in records where record.isPrimaryChat && record.isActive { result[record.agentIDs[0]] = .working(tool: nil) }
         return result
     }
 

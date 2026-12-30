@@ -417,6 +417,38 @@ enum OpenClawDiscovery {
         case all, featured, trending, official
         var id: String { rawValue }
     }
+    enum Status: String, CaseIterable {
+        case all = "All", installed = "Installed", available = "Not installed", enabled = "Enabled", disabled = "Disabled"
+    }
+    static func matches(_ item: Item, status: Status, officialOnly: Bool) -> Bool {
+        guard !officialOnly || item.official else { return false }
+        switch status {
+        case .all: return true
+        case .installed: return item.installed == true
+        case .available: return item.installed == false
+        case .enabled: return item.installed == true && item.enabled == true
+        case .disabled: return item.installed == true && item.enabled == false
+        }
+    }
+    enum Sort: String, CaseIterable {
+        case registry = "Catalog order", name = "Name", downloads = "Downloads", installs = "Installs"
+    }
+    static func availableSorts(_ items: [Item]) -> [Sort] {
+        [.registry, .name] + (items.contains { $0.downloads != nil } ? [.downloads] : [])
+            + (items.contains { $0.installs != nil } ? [.installs] : [])
+    }
+    static func sorted(_ items: [Item], by sort: Sort) -> [Item] {
+        switch sort {
+        case .registry: items
+        case .name: sortedInstalled(items, by: .name, name: \.name)
+        case .downloads: items.sorted { ($0.downloads ?? -1) > ($1.downloads ?? -1) }
+        case .installs: items.sorted { ($0.installs ?? -1) > ($1.installs ?? -1) }
+        }
+    }
+    static func sortedInstalled<T>(_ items: [T], by sort: Sort, name: (T) -> String) -> [T] {
+        guard sort == .name else { return items }
+        return items.sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+    }
     struct Query: Hashable {
         let kind: Kind
         let feed: Feed

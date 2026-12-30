@@ -257,8 +257,8 @@ private struct OpenClawPluginDetail: View {
 struct OpenClawDiscoveryView: View {
     typealias C = OpenClawDiscovery
     enum Tab: String, CaseIterable { case discover = "Discover", installed = "Installed", tools = "My bot’s tools" }
-    enum Status: String, CaseIterable { case all = "All", installed = "Installed", available = "Not installed", enabled = "Enabled", disabled = "Disabled" }
-    enum Sort: String, CaseIterable { case registry = "Catalog order", name = "Name", downloads = "Downloads", installs = "Installs" }
+    typealias Status = C.Status
+    typealias Sort = C.Sort
     @State private var model: OpenClawDiscoveryModel
     @State private var tab: Tab = .discover
     @State private var kind: C.Kind
@@ -291,20 +291,13 @@ struct OpenClawDiscoveryView: View {
     }
     private var landing: Bool { query.term.isEmpty && category == nil && feed == .all && !onlyOfficial && status == .all && sort == .registry }
     private var selectedItems: [C.Item] {
-        var rows = model.items.filter { item in
-            (!onlyOfficial || item.official) &&
-            (status == .all || (status == .installed && item.installed == true) ||
-             (status == .available && item.installed == false) || (status == .enabled && item.enabled == true) ||
-             (status == .disabled && item.installed == true && item.enabled == false))
-        }
-        switch sort {
-        case .registry: break
-        case .name: rows.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        case .downloads: rows.sort { ($0.downloads ?? -1) > ($1.downloads ?? -1) }
-        case .installs: rows.sort { ($0.installs ?? -1) > ($1.installs ?? -1) }
-        }
-        return rows
+        C.sorted(model.items.filter { C.matches($0, status: status, officialOnly: onlyOfficial) }, by: effectiveSort)
     }
+    private var availableSorts: [Sort] {
+        if tab == .installed { return [.registry, .name] }
+        return C.availableSorts(model.items)
+    }
+    private var effectiveSort: Sort { availableSorts.contains(sort) ? sort : .registry }
 
     var body: some View {
         ScrollView {
@@ -371,13 +364,8 @@ struct OpenClawDiscoveryView: View {
             if tab != .tools {
                 HStack {
                     Menu {
-                        Button("Catalog order") { sort = .registry }
-                        Button("Name") { sort = .name }
-                        if tab == .discover {
-                            Button("Downloads") { sort = .downloads }
-                            Button("Installs") { sort = .installs }
-                        }
-                    } label: { Label(sort.rawValue, systemImage: "arrow.up.arrow.down").font(.subheadline) }
+                        ForEach(availableSorts, id: \.self) { option in Button(option.rawValue) { sort = option } }
+                    } label: { Label(effectiveSort.rawValue, systemImage: "arrow.up.arrow.down").font(.subheadline) }
                     .accessibilityIdentifier("openclaw.discovery.sort")
                     Spacer()
                     Menu {
@@ -494,9 +482,10 @@ struct OpenClawDiscoveryView: View {
         if model.localLoading { ProgressView("Checking OpenClaw").padding(.horizontal) }
         if model.localFailed { Button("Couldn’t load installed items. Retry") { Task { await model.loadLocal() } }.padding(.horizontal) }
         if kind == .plugin {
-            let entries = model.plugins.inventory?.entries.filter { $0.installed &&
+            let matches = model.plugins.inventory?.entries.filter { $0.installed &&
                 (status == .all || status == .installed || (status == .enabled && $0.enabled) || (status == .disabled && !$0.enabled)) &&
                 (search.isEmpty || [$0.name, $0.id, $0.description].contains { $0.localizedCaseInsensitiveContains(search) }) } ?? []
+            let entries = C.sortedInstalled(matches, by: effectiveSort, name: \.name)
             CatalogGrid(items: entries) { item in
                 Button { localPlugin = item.id } label: {
                     VStack(alignment: .leading, spacing: 8) {
@@ -513,11 +502,12 @@ struct OpenClawDiscoveryView: View {
             } label: {
                 Label("Manage skills", systemImage: "gearshape")
             }.padding(.horizontal)
-            let entries = model.localSkills.filter {
+            let matches = model.localSkills.filter {
                 (status == .all || status == .installed || (status == .enabled && $0.eligible && !$0.disabled && !$0.blocked) ||
                  (status == .disabled && (!$0.eligible || $0.disabled || $0.blocked))) &&
                 (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.summary.localizedCaseInsensitiveContains(search))
             }
+            let entries = C.sortedInstalled(matches, by: effectiveSort, name: \.name)
             ForEach(entries) { skill in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(skill.name).font(.headline); Text(skill.summary).font(.subheadline).foregroundStyle(.secondary)

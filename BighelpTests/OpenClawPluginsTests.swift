@@ -442,6 +442,10 @@ extension OpenClawPluginsTests {
         let item = try #require(page.items.first)
         #expect(item.official == false && item.installed == true && item.eligible == false)
         #expect(item.categories.isEmpty)
+        #expect(C.matches(item, status: .installed, officialOnly: false))
+        #expect(C.matches(item, status: .enabled, officialOnly: false))
+        #expect(!C.matches(item, status: .available, officialOnly: false))
+        #expect(!C.matches(item, status: .installed, officialOnly: true))
     }
 
 }
@@ -483,6 +487,11 @@ extension OpenClawPluginsTests {
             query: query, agent: "one")
         let item = try #require(page.items.first)
         #expect(item.installed == nil && item.eligible == nil && item.installable == false)
+        #expect(C.availableSorts(page.items) == [.registry, .name])
+        #expect(C.matches(item, status: .all, officialOnly: false))
+        #expect(!C.matches(item, status: .available, officialOnly: false))
+        #expect(C.sortedInstalled(["Zulu", "Alpha"], by: .name, name: { $0 }) == ["Alpha", "Zulu"])
+        #expect(C.sortedInstalled(["Zulu", "Alpha"], by: .registry, name: { $0 }) == ["Zulu", "Alpha"])
         #expect(query.method == "skills.search")
         #expect(try query.params(agent: "one", cursor: page.cursor) == [
             "limit": .integer(40), "category": .string("development"), "cursor": .string("more-category-results")])

@@ -242,11 +242,16 @@ extension MarketplaceUITests {
         XCTAssertTrue(channels.waitForExistence(timeout: 5)); channels.tap()
         let results = app.staticTexts["Results"]
         XCTAssertTrue(results.waitForExistence(timeout: 30))
+        XCTAssertTrue(category.label.contains("Channels"), "Native category selection is retained")
         app.buttons["openclaw.discovery.sort"].tap()
         app.buttons["Name"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["openclaw.discovery.sort"].label.contains("Name"), "Name sort is selected")
         app.buttons["openclaw.discovery.filter"].tap()
         let official = app.buttons["Official only"].firstMatch
         XCTAssertTrue(official.waitForExistence(timeout: 5)); official.tap()
+        let search = app.textFields["openclaw.discovery.search"]
+        XCTAssertTrue(search.exists); search.tap(); search.typeText("WhatsApp")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "openclaw.discovery.item.", "WhatsApp")).firstMatch.waitForExistence(timeout: 30), "Search narrows selected native category")
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "native OpenClaw catalog category and filter"
         attachment.lifetime = .keepAlways

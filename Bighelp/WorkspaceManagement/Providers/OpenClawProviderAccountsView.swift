@@ -306,7 +306,7 @@ private struct OpenClawProviderAccountView: View {
 }
 
 @MainActor
-private struct OpenClawProviderWizardView: View {
+struct OpenClawProviderWizardView: View {
     typealias Accounts = OpenClawProviderAccounts
     let service: OpenClawAdministration
     let choice: Accounts.Choice

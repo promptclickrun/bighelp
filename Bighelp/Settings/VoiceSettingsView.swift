@@ -986,6 +986,10 @@ struct OpenClawLiveVoiceSection: View {
     @State private var review = false
     @State private var pending = false
     @State private var refresh = 0
+    @State private var codexLogin: OpenClawProviderAccounts.Choice?
+    @State private var codexInventory: OpenClawProviderAccounts.Inventory?
+    @State private var loginIdentity: String?
+    @State private var signingIn: OpenClawProviderAccounts.Choice?
 
     private var service: OpenClawAdministration? {
         guard let computer, connections?.owner?.cacheScopeID == computer else { return nil }
@@ -1011,7 +1015,15 @@ struct OpenClawLiveVoiceSection: View {
                 case .ready:
                     Label("Ready for live voice", systemImage: "checkmark.circle")
                 case .accountNeeded:
-                    if provider == .apiKey, let service, service.capabilities.contains(.keysEdit), service.secureTransport {
+                    if provider == .codexSubscription {
+                        if let codexLogin, loginIdentity == identity {
+                            Button("Connect Codex subscription") { signingIn = codexLogin }
+                                .accessibilityIdentifier("voice.openclaw.codex-sign-in")
+                        } else {
+                            Text("This bot needs a Codex sign-in. To connect it here, use a secure administrator connection to this computer.")
+                        }
+                        Text("Live voice uses the Codex subscription on this computer. No separate voice configuration or API key is needed.")
+                    } else if provider == .apiKey, let service, service.capabilities.contains(.keysEdit), service.secureTransport {
                         NavigationLink("Connect an API key") {
                             OpenClawAdministrationView(service: service, page: .providers,
                                 host: connections?.hosts.selectedHost?.name ?? "Computer",
@@ -1019,9 +1031,7 @@ struct OpenClawLiveVoiceSection: View {
                         }
                         Text("Live voice uses this bot’s normal OpenAI API account. No separate voice configuration is needed.")
                     } else {
-                        Text(provider == .codexSubscription
-                             ? String(localized: "This bot needs a ChatGPT sign-in on its computer. Live voice uses that account automatically.")
-                             : String(localized: "This bot needs an OpenAI API key. It uses the normal provider account for live calls."))
+                        Text("This bot needs an OpenAI API key. It uses the normal provider account for live calls.")
                     }
                 case .providerMissing:
                     if plan != nil {
@@ -1047,6 +1057,18 @@ struct OpenClawLiveVoiceSection: View {
             Text("Live voice on this computer")
         }
         .task(id: identity) { await check() }
+        .onChange(of: identity) { _, _ in signingIn = nil }
+        .bighelpSheet(item: $signingIn, onDismiss: {
+            if loginIdentity == identity { refresh += 1 }
+        }) { choice in
+            if let service, let codexInventory, loginIdentity == identity {
+                OpenClawProviderWizardView(service: service, choice: choice, reviewed: codexInventory) {
+                    // Dismissing the wizard reruns the exact selected bot/model catalog.
+                    // A completed account wizard alone is not proof of live voice readiness.
+                }
+                .bighelpSheetSize(.large)
+            }
+        }
         .confirmationDialog("Enable live voice on this computer?", isPresented: $review, titleVisibility: .visible) {
             Button("Enable") {
                 guard let service, let plan, planIdentity == identity else { return }
@@ -1062,6 +1084,9 @@ struct OpenClawLiveVoiceSection: View {
         readiness = nil
         plan = nil
         planIdentity = nil
+        codexLogin = nil
+        codexInventory = nil
+        loginIdentity = nil
         hasError = false
         guard provider != .gemini, let service else { busy = false; return }
         busy = true
@@ -1071,6 +1096,20 @@ struct OpenClawLiveVoiceSection: View {
             try service.check()
             guard identity == current else { return }
             readiness = result
+            if result == .accountNeeded && provider == .codexSubscription &&
+                service.secureTransport && service.gateway.scopes.contains("operator.admin") &&
+                service.gateway.methods.contains("models.authStatus") {
+                // Even when a Platform key or an identity-only ChatGPT login
+                // is present, offer the distinct Codex account route.
+                if let inventory = try? await service.providerAccounts(),
+                   let choice = OpenClawProviderAccounts.codexLiveLogin(inventory) {
+                    try service.check()
+                    guard identity == current else { return }
+                    codexLogin = choice
+                    codexInventory = inventory
+                    loginIdentity = current
+                }
+            }
             if result == .providerMissing {
                 let offer = try await service.liveVoiceEnablePlan()
                 try service.check()

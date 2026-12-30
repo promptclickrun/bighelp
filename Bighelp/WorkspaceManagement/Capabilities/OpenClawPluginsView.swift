@@ -273,10 +273,12 @@ struct OpenClawDiscoveryView: View {
     private let service: OpenClawAdministration
     private let host: String
     private let profileName: String
+    private let skillsModel: SkillsHubManagementModel
     @BighelpThemeReader private var theme
 
-    init(service: OpenClawAdministration, host: String, profileName: String, initialKind: C.Kind) {
-        self.service = service; self.host = host; self.profileName = profileName
+    init(service: OpenClawAdministration, host: String, profileName: String, initialKind: C.Kind,
+         skillsModel: SkillsHubManagementModel) {
+        self.service = service; self.host = host; self.profileName = profileName; self.skillsModel = skillsModel
         _kind = State(initialValue: initialKind)
         _model = State(initialValue: OpenClawDiscoveryModel(service: service, host: host))
     }
@@ -329,6 +331,9 @@ struct OpenClawDiscoveryView: View {
             guard !Task.isCancelled else { return }
             await model.load(query)
         }
+        .onChange(of: tab) { _, next in
+            if next == .installed { status = .all; sort = .registry }
+        }
         .task(id: tab) {
             switch tab {
             case .discover: await model.load(query)
@@ -363,25 +368,27 @@ struct OpenClawDiscoveryView: View {
             BighelpSearchField(text: $search, prompt: String(localized: "Search apps & skills"),
                 accessibilityLabel: String(localized: "Search apps & skills"),
                 accessibilityIdentifier: "openclaw.discovery.search") {}
-            if tab == .discover {
+            if tab != .tools {
                 HStack {
                     Menu {
                         Button("Catalog order") { sort = .registry }
                         Button("Name") { sort = .name }
-                        Button("Downloads") { sort = .downloads }
-                        Button("Installs") { sort = .installs }
+                        if tab == .discover {
+                            Button("Downloads") { sort = .downloads }
+                            Button("Installs") { sort = .installs }
+                        }
                     } label: { Label(sort.rawValue, systemImage: "arrow.up.arrow.down").font(.subheadline) }
                     .accessibilityIdentifier("openclaw.discovery.sort")
                     Spacer()
                     Menu {
-                        Toggle("Official only", isOn: $onlyOfficial)
+                        if tab == .discover { Toggle("Official only", isOn: $onlyOfficial) }
                         Picker("Status", selection: $status) {
-                            ForEach(Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(tab == .installed ? [Status.all, .enabled, .disabled] : Status.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                     } label: { Label("Filter", systemImage: "line.3.horizontal.decrease.circle").font(.subheadline) }
                     .accessibilityIdentifier("openclaw.discovery.filter")
                 }
-                if !model.categories.isEmpty {
+                if tab == .discover && !model.categories.isEmpty {
                     Menu {
                         Button("All categories") { category = nil }
                         ForEach(model.categories) { topic in Button(topic.label) { category = topic.id; feed = .all } }
@@ -390,7 +397,7 @@ struct OpenClawDiscoveryView: View {
                               systemImage: "square.grid.2x2").font(.subheadline)
                     }.accessibilityIdentifier("openclaw.discovery.categories")
                 }
-                if !landing && (sort != .registry || status != .all || (kind == .skill && category != nil && onlyOfficial)) {
+                if tab == .discover && !landing && (sort != .registry || status != .all || (category != nil && onlyOfficial)) {
                     Text("Sort and filters apply to loaded results. Load more to extend the list.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -488,6 +495,7 @@ struct OpenClawDiscoveryView: View {
         if model.localFailed { Button("Couldn’t load installed items. Retry") { Task { await model.loadLocal() } }.padding(.horizontal) }
         if kind == .plugin {
             let entries = model.plugins.inventory?.entries.filter { $0.installed &&
+                (status == .all || status == .installed || (status == .enabled && $0.enabled) || (status == .disabled && !$0.enabled)) &&
                 (search.isEmpty || [$0.name, $0.id, $0.description].contains { $0.localizedCaseInsensitiveContains(search) }) } ?? []
             CatalogGrid(items: entries) { item in
                 Button { localPlugin = item.id } label: {
@@ -500,7 +508,16 @@ struct OpenClawDiscoveryView: View {
             }
             if entries.isEmpty && !model.localLoading { Text("No matching installed plugins.").padding(.horizontal) }
         } else {
-            let entries = model.localSkills.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.summary.localizedCaseInsensitiveContains(search) }
+            NavigationLink {
+                SkillsHubManagementView(model: skillsModel, hostName: host, profileName: profileName)
+            } label: {
+                Label("Manage skills", systemImage: "gearshape")
+            }.padding(.horizontal)
+            let entries = model.localSkills.filter {
+                (status == .all || status == .installed || (status == .enabled && $0.eligible && !$0.disabled && !$0.blocked) ||
+                 (status == .disabled && (!$0.eligible || $0.disabled || $0.blocked))) &&
+                (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.summary.localizedCaseInsensitiveContains(search))
+            }
             ForEach(entries) { skill in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(skill.name).font(.headline); Text(skill.summary).font(.subheadline).foregroundStyle(.secondary)
@@ -557,7 +574,7 @@ private final class OpenClawDiscoveryModel {
     func supports(_ query: C.Query) -> Bool { service.active && service.gateway.methods.contains(query.method) }
 
     func load(_ query: C.Query, force: Bool = false) async {
-        guard supports(query), force || loadedQuery != query else { return }
+        guard supports(query), force || loadedQuery != query || (!loading && items.isEmpty && !failed) else { return }
         let revision = UUID(); generation = revision
         let changedKind = loadedQuery?.kind != query.kind
         loadedQuery = query; items = []; cursor = nil; loading = true; failed = false

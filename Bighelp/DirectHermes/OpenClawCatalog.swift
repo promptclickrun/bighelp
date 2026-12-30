@@ -479,7 +479,7 @@ enum OpenClawDiscovery {
         guard let text = value?.string, !text.isEmpty, text.utf8.count <= max, !text.contains("\0") else { return nil }
         return text
     }
-    struct Item: Equatable, Identifiable {
+    struct Item: Hashable, Identifiable {
         let kind: Kind, registry: String, ref: String, name: String
         let summary: String, author: String?, package: String?, version: String?, icon: String?, image: URL?
         let categories: [String], official: Bool, verification: String?, downloads: Int?, installs: Int?
@@ -579,6 +579,16 @@ extension OpenClawDiscovery {
         let canInstall: Bool
         let integrity: String?
         let requirements: [String]
+
+        func matchesReview(_ prior: Detail) -> Bool {
+            item.id == prior.item.id && item.package == prior.item.package && item.official == prior.item.official
+                && item.installID == prior.item.installID && item.installSource == prior.item.installSource
+                && item.installed == prior.item.installed && version == prior.version && source == prior.source
+                && scanVerdict == prior.scanVerdict && securityStatus == prior.securityStatus
+                && securitySummary == prior.securitySummary && card == prior.card
+                && requirements == prior.requirements && integrity == prior.integrity
+                && downloadability == prior.downloadability && canInstall && prior.canInstall
+        }
 
         init(item: Item, payload: Object) throws {
             self.item = item
@@ -714,7 +724,7 @@ extension OpenClawAdministration {
         }
         let agent = try await agentID()
         let fresh = try await discoveryDetail(reviewed.item)
-        guard fresh == reviewed, fresh.item.installed == false, try await agentID() == agent else { throw WorkspaceClientError.conflict }
+        guard fresh.matchesReview(reviewed), fresh.item.installed == false, try await agentID() == agent else { throw WorkspaceClientError.conflict }
         // Install precisely the reviewed source, version and target workspace.
         // No global skill updates or force overwrite.
         let receipt = try await request("skills.install", ["source": .string("clawhub"),
@@ -734,7 +744,7 @@ extension OpenClawAdministration {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         let fresh = try await discoveryDetail(reviewed.item)
-        guard fresh == reviewed else { throw WorkspaceClientError.conflict }
+        guard fresh.matchesReview(reviewed) else { throw WorkspaceClientError.conflict }
         let inventory = try await pluginInventory()
         guard let target = inventory.entries.first(where: { $0.id == id && $0.package == reviewed.item.package && $0.officialInstall }),
               !target.installed else { throw WorkspaceClientError.unavailable(.unsupportedOperation) }

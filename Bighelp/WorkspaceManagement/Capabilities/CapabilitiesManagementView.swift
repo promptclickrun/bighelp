@@ -49,7 +49,7 @@ struct CapabilitiesManagementView: View {
             switch kind {
             case .skills:
                 if let service = skillsAdministration {
-                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .skill)
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .skill, skillsModel: skillsModel)
                         .id(service.gateway.connectID)
                 } else {
                     SkillsHubManagementView(model: skillsModel, hostName: hostName, profileName: profileName)
@@ -63,7 +63,7 @@ struct CapabilitiesManagementView: View {
                 }
             case .plugins:
                 if let service = skillsAdministration ?? pluginAdministration {
-                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .plugin)
+                    OpenClawDiscoveryView(service: service, host: hostName, profileName: profileName, initialKind: .plugin, skillsModel: skillsModel)
                         .id(service.gateway.connectID)
                 } else {
                     PluginLifecycleManagementView(model: pluginModel, hostName: hostName)

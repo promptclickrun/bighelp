@@ -183,6 +183,55 @@ struct OpenClawProviderAccountsTests {
         #expect(enabled)
     }
 
+    @Test func setupBusyIsAnAdmissionRefusalAndNeverCancelsAnUncreatedWizard() async throws {
+        var starts = 0
+        var cancels = [String]()
+        var setupBusy = true
+        let gateway = OpenClawGateway(scope: "provider-admission") { method, params in
+            switch method {
+            case "agents.list":
+                return .object(["defaultId": .string("main"), "agents": .array([.object(["id": .string("main")])])])
+            case "models.authStatus": return .object(Self.status)
+            case "models.authLogin":
+                starts += 1
+                if setupBusy {
+                    throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                        "OpenClaw setup is already in progress; try again when it finishes.", openClaw: true))
+                }
+                return .object(["sessionId": params["sessionId"] ?? .null, "done": .boolean(false), "status": .string("running")])
+            case "wizard.cancel":
+                cancels.append(try #require(params["sessionId"]?.string))
+                return .object(["done": .boolean(true), "status": .string("cancelled")])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        let methods = ["agents.list", "models.authStatus", "models.authLogin", "wizard.next", "wizard.cancel"]
+        _ = try gateway.receive(.object(["type": .string("res"), "id": .string(gateway.connectID), "ok": .boolean(true),
+            "payload": .object(["type": .string("hello-ok"), "protocol": .integer(4),
+                "auth": .object(["role": .string("operator"), "scopes": .array([.string("operator.admin")])]),
+                "features": .object(["methods": .array(methods.map(JSON.string))])])]))
+        let service = OpenClawAdministration(gateway: gateway, profile: "default") { true }
+        let review = try await service.providerAccounts()
+        let choice = try #require(Accounts.codexLiveLogin(review))
+        let refused = OpenClawProviderSignInLaunch(service: service, choice: choice, reviewed: review)
+        let first = try #require(refused.begin())
+        #expect(refused.begin() == nil)
+        await #expect(throws: Accounts.LoginStartError.setupBusy) { _ = try await first.value }
+        await refused.cancelIfAdmitted()
+        #expect(starts == 1 && cancels.isEmpty)
+
+        setupBusy = false
+        let accepted = OpenClawProviderSignInLaunch(service: service, choice: choice, reviewed: review)
+        let admitted = try #require(accepted.begin())
+        #expect(accepted.begin() == nil)
+        #expect(!(try await admitted.value).done)
+        await accepted.cancelIfAdmitted()
+        await accepted.cancelIfAdmitted()
+        #expect(starts == 2 && cancels == [accepted.id])
+        #expect(Accounts.codexImportCommand(agent: "main") == "openclaw models auth login --provider openai --method oauth --agent main")
+        #expect(Accounts.codexImportCommand(agent: "main; echo bad") == nil)
+    }
+
     @Test func sharedPrimaryLoginAndCatalogueReadbackDoNotChangeBotDefaultsOrCopySecrets() async throws {
         var calls: [(String, Object)] = []
         var admitted: String?

@@ -10902,6 +10902,121 @@
         }
       }
     },
+    "Another setup is in progress on this computer. Finish or close it, then try connecting again.": {
+      "comment": "Drafts for the OpenClaw voice account flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Auf diesem Computer läuft bereits eine Einrichtung. Schließe sie ab oder beende sie und versuche anschließend erneut, eine Verbindung herzustellen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another setup is in progress on this computer. Finish or close it, then try connecting again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此电脑正在进行另一项设置。请完成或关闭它，然后重试连接。"
+          }
+        }
+      }
+    },
+    "This computer did not start sign-in. Refresh the provider account and try again.": {
+      "comment": "Drafts for the OpenClaw voice account flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieser Computer hat die Anmeldung nicht gestartet. Aktualisiere das Anbieterkonto und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This computer did not start sign-in. Refresh the provider account and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此电脑未启动登录。请刷新提供商账户，然后重试。"
+          }
+        }
+      }
+    },
+    "Use existing Codex sign-in": {
+      "comment": "Drafts for the OpenClaw voice account flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Vorhandene Codex-Anmeldung verwenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use existing Codex sign-in"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "使用已有的 Codex 登录"
+          }
+        }
+      }
+    },
+    "Already signed into Codex on this computer? Bighelp copies the official import command and opens its secure terminal. Paste and run the command there to reuse that login.": {
+      "comment": "Drafts for the OpenClaw voice account flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Bereits auf diesem Computer bei Codex angemeldet? Bighelp kopiert den offiziellen Importbefehl und öffnet das sichere Terminal. Füge den Befehl dort ein und führe ihn aus, um diese Anmeldung wiederzuverwenden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already signed into Codex on this computer? Bighelp copies the official import command and opens its secure terminal. Paste and run the command there to reuse that login."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "已在此电脑登录 Codex？Bighelp 会复制官方导入命令并打开安全终端。在那里粘贴并运行命令即可重用该登录。"
+          }
+        }
+      }
+    },
+    "Codex text chats can use a native Codex login. Live voice needs the same subscription saved in OpenClaw’s provider accounts, not a separate Talk setup or API key.": {
+      "comment": "Drafts for the OpenClaw voice account flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Codex-Textchats können eine native Codex-Anmeldung verwenden. Live-Sprache benötigt dasselbe Abonnement in den OpenClaw-Anbieterkonten, keine separate Talk-Einrichtung oder einen API-Schlüssel."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex text chats can use a native Codex login. Live voice needs the same subscription saved in OpenClaw’s provider accounts, not a separate Talk setup or API key."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Codex 文本聊天可使用原生 Codex 登录。实时语音需要将同一个订阅保存到 OpenClaw 的提供商账户中，无需单独设置 Talk 或 API 密钥。"
+          }
+        }
+      }
+    },
     "Connect Codex subscription": {
       "comment": "Drafts for the Codex subscription sign-in flow; fluent-speaker review pending.",
       "localizations": {

@@ -50,6 +50,18 @@ enum OpenClawProviderAccounts {
     /// The bundled OpenAI provider exposes two distinct ChatGPT logins. Only
     /// its Codex login supplies the subscription credential for GPT-Live.
     /// Identity-only SIWC and Platform API credentials are not alternatives.
+    enum LoginStartError: Error, Equatable {
+        case setupBusy
+        case notAdmitted
+    }
+
+    /// The stock host CLI can import an existing Codex credential; the
+    /// Gateway's credential-only wizard deliberately cannot do that import.
+    static func codexImportCommand(agent: String) -> String? {
+        guard identifier(agent) == agent else { return nil }
+        return "openclaw models auth login --provider openai --method oauth --agent \(agent)"
+    }
+
     static func codexLiveLogin(_ inventory: Inventory) -> Choice? {
         guard inventory.canLogin else { return nil }
         return inventory.accounts.first(where: { $0.id == "openai" })?.choices.first {
@@ -265,6 +277,42 @@ enum OpenClawProviderAccounts {
     }
 }
 
+/// One explicitly selected login, tied to one host, account and wizard ID.
+/// Awaiting the unstructured start task lets dismissal settle admission
+/// before requesting cancellation. A refused start has no wizard to cancel.
+@MainActor
+final class OpenClawProviderSignInLaunch: Identifiable {
+    let id = UUID().uuidString
+    let service: OpenClawAdministration
+    let choice: OpenClawProviderAccounts.Choice
+    let reviewed: OpenClawProviderAccounts.Inventory
+    private var startTask: Task<OpenClawProviderAccounts.Progress, Error>?
+    private var closing = false
+
+    init(service: OpenClawAdministration, choice: OpenClawProviderAccounts.Choice,
+         reviewed: OpenClawProviderAccounts.Inventory) {
+        self.service = service
+        self.choice = choice
+        self.reviewed = reviewed
+    }
+
+    func begin() -> Task<OpenClawProviderAccounts.Progress, Error>? {
+        guard !closing, startTask == nil else { return nil }
+        let task = Task { try await service.signInProvider(choice, reviewed: reviewed, session: id) }
+        startTask = task
+        return task
+    }
+
+    func finish() { closing = true }
+
+    func cancelIfAdmitted() async {
+        guard !closing else { return }
+        closing = true
+        guard let startTask, let state = try? await startTask.value, !state.done else { return }
+        try? await service.cancelProviderSignIn(session: id)
+    }
+}
+
 extension OpenClawAdministration {
     private var providerLoginSupported: Bool {
         secureTransport && gateway.scopes.contains("operator.admin") &&
@@ -297,8 +345,22 @@ extension OpenClawAdministration {
         }
         // Omit selectModel: connect the account without changing any existing
         // bot defaults or selecting a potentially billed model.
-        let reply = try await request("models.authLogin", ["sessionId": .string(session),
-            "authChoice": .string(choice.id), "agentId": .string(now.agent)], mutation: true)
+        let value: JSON
+        do {
+            value = try await gateway.call("models.authLogin", ["sessionId": .string(session),
+                "authChoice": .string(choice.id), "agentId": .string(now.agent)])
+        } catch DirectHermesError.rpcRejected(_, let refusal) {
+            // An authoritative admission refusal did not create our wizard.
+            // Never replay or cancel another owner's in-progress setup.
+            if refusal.text == "OpenClaw setup is already in progress; try again when it finishes." {
+                throw OpenClawProviderAccounts.LoginStartError.setupBusy
+            }
+            throw OpenClawProviderAccounts.LoginStartError.notAdmitted
+        } catch {
+            throw WorkspaceClientError.outcomeUnknown
+        }
+        try check()
+        guard let reply = value.object else { throw WorkspaceClientError.outcomeUnknown }
         return try OpenClawProviderAccounts.progress(reply, session: session, initial: true)
     }
 

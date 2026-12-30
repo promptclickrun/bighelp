@@ -895,8 +895,10 @@ struct OpenClawSpeechTests {
             return try catalog(configured: true)
         }
         let status = try await voiceStatus(gateway, provider: "codex_subscription")
-        #expect(status["available"] == .boolean(true))
-        #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"]])
+        #expect(status["available"] == .boolean(false))
+        #expect(status["reason"] == .string("openclaw_use_api_key"))
+        #expect(asked == [["sessionKey", "provider", "model"], ["sessionKey"],
+                          ["sessionKey", "provider", "model"], ["sessionKey"]])
     }
 
     // MARK: What Voice settings can read and change

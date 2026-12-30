@@ -238,11 +238,8 @@ private struct VoicePreferenceSections: View {
         }
         if preference.mode == .codexLive {
             if workspaceConnections?.hosts.selectedHost?.isOpenClaw == true {
-                Section {
-                    Text(preference.liveProvider == .gemini
-                        ? "Gemini Live uses the Bighelp plugin to issue a single-use token."
-                        : "OpenClaw Talk handles supported models directly. An installed Bighelp voice plugin can handle a model missing from the Gateway catalog.")
-                }
+                OpenClawLiveVoiceSection(computer: computer, agentID: agentID ?? "default",
+                                         provider: preference.liveProvider)
             } else {
                 HostPluginFeatureSection(feature: .liveVoice)
             }
@@ -968,5 +965,141 @@ private extension VoiceSpeed {
         case .normal: "Normal"
         case .fast: "Fast"
         }
+    }
+}
+
+/// One setup surface for Default Voice and Settings › Voice. Selecting a voice
+/// needs no separate OpenClaw Talk setup. Reuse the Gateway's provider account;
+/// when its allowlist blocks the bundled provider, enable that provider here.
+@MainActor
+struct OpenClawLiveVoiceSection: View {
+    let computer: String?
+    let agentID: String
+    let provider: LiveVoiceProvider
+
+    @Environment(\.workspaceConnections) private var connections
+    @State private var readiness: OpenClawGateway.LiveReadiness?
+    @State private var plan: OpenClawAdministration.LiveVoiceEnablePlan?
+    @State private var planIdentity: String?
+    @State private var busy = false
+    @State private var error = false
+    @State private var review = false
+    @State private var pending = false
+    @State private var refresh = 0
+
+    private var service: OpenClawAdministration? {
+        guard let computer, connections?.owner?.cacheScopeID == computer else { return nil }
+        return connections?.workspace?.gatewayAdministration(profile: agentID)
+    }
+
+    private var identity: String {
+        [service?.gateway.connectID ?? "", agentID, provider.rawValue, String(refresh)].joined(separator: ":")
+    }
+
+    var body: some View {
+        Section {
+            if provider == .gemini {
+                Text("Gemini Live uses Bighelp's optional OpenClaw plugin and the bot’s Gemini key.")
+            } else if busy {
+                ProgressView("Checking live voice…")
+            } else if service == nil {
+                Text("Connect to your computer to check live voice.")
+            } else if error {
+                Text("Couldn’t verify live voice. Check the connection and try again.")
+            } else {
+                switch readiness {
+                case .ready:
+                    Label("Ready for live voice", systemImage: "checkmark.circle")
+                case .accountNeeded:
+                    if provider == .apiKey, let service, service.capabilities.contains(.keysEdit), service.secureTransport {
+                        NavigationLink("Connect an API key") {
+                            OpenClawAdministrationView(service: service, page: .providers,
+                                host: connections?.hosts.selectedHost?.name ?? "Computer",
+                                initialProvider: "openai", onSaved: { refresh += 1 })
+                        }
+                        Text("Live voice uses this bot’s normal OpenAI API account. No separate voice configuration is needed.")
+                    } else {
+                        Text(provider == .codexSubscription
+                             ? String(localized: "This bot needs a ChatGPT sign-in on its computer. Live voice uses that account automatically.")
+                             : String(localized: "This bot needs an OpenAI API key. It uses the normal provider account for live calls."))
+                    }
+                case .providerMissing:
+                    if plan != nil {
+                        Button("Enable live voice") { review = true }
+                            .accessibilityIdentifier("voice.openclaw.enable")
+                    } else if service?.capabilities.contains(.configEdit) != true {
+                        Text("To enable live voice here, add this computer with Manage this Gateway turned on.")
+                    } else {
+                        Text("The provider is unavailable under this computer’s plugin policy.")
+                    }
+                case .modelUnavailable, .unsupported:
+                    Text("This connection doesn’t offer the selected live voice model. Check for an OpenClaw update or a pairing that can send messages.")
+                case nil:
+                    if pending { Text("Waiting for the computer to apply the voice provider change…") }
+                    else { Text("Checking live voice…") }
+                }
+            }
+            if provider != .gemini && service != nil && !busy {
+                Button("Check again") { refresh += 1 }
+                    .accessibilityIdentifier("voice.openclaw.refresh")
+            }
+        } header: {
+            Text("Live voice on this computer")
+        }
+        .task(id: identity) { await check() }
+        .confirmationDialog("Enable live voice on this computer?", isPresented: $review, titleVisibility: .visible) {
+            Button("Enable") {
+                guard let service, let plan, planIdentity == identity else { return }
+                Task { await enable(service, plan: plan) }
+            }
+        } message: {
+            Text("Bighelp will enable the built-in OpenAI provider without changing your other plugins, accounts or voice defaults. Your computer may reconnect.")
+        }
+    }
+
+    private func check() async {
+        let current = identity
+        readiness = nil
+        plan = nil
+        planIdentity = nil
+        error = false
+        guard provider != .gemini, let service else { busy = false; return }
+        busy = true
+        defer { if identity == current { busy = false } }
+        do {
+            let result = try await service.gateway.liveVoiceReadiness(profile: agentID, provider: provider)
+            try service.check()
+            guard identity == current else { return }
+            readiness = result
+            if result == .providerMissing {
+                let offer = try await service.liveVoiceEnablePlan()
+                try service.check()
+                guard identity == current else { return }
+                plan = offer
+                planIdentity = current
+            }
+            pending = false
+        } catch is CancellationError {
+        } catch {
+            if identity == current { error = true }
+        }
+    }
+
+    private func enable(_ service: OpenClawAdministration,
+                        plan: OpenClawAdministration.LiveVoiceEnablePlan) async {
+        let current = identity
+        guard !busy else { return }
+        busy = true
+        pending = true
+        self.plan = nil
+        readiness = nil
+        error = false
+        do { try await service.enableLiveVoice(plan) }
+        catch { if identity == current { error = true } }
+        guard identity == current else { return }
+        busy = false
+        // Read the provider's readiness after the host applied the change;
+        // the saved config alone is not a successful setup.
+        refresh += 1
     }
 }

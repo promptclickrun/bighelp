@@ -12,6 +12,7 @@ struct OpenClawAdministrationView: View {
     let service: Service
     let page: Page
     let host: String
+    var initialProvider: String? = nil
     var onSaved: (@MainActor () async -> Void)?
     @State private var settings: Service.Settings?
     @State private var timeZone = ""
@@ -300,7 +301,9 @@ struct OpenClawAdministrationView: View {
     private func read() async throws {
         if page == .providers {
             providers = try await service.providers()
-            if !providers.contains(where: { $0.id == provider }) { provider = providers.first?.id ?? "" }
+            if !providers.contains(where: { $0.id == provider }) {
+                provider = providers.first(where: { $0.id == initialProvider })?.id ?? providers.first?.id ?? ""
+            }
             keyID = defaultKey(for: provider)
             if providers.isEmpty { problem = "This Gateway reports no editable provider keys." }
         } else {

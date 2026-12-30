@@ -14,7 +14,7 @@ struct SimpleBotVoiceSettings {
     let connection: @MainActor () -> String?
     /// A store on the connection of the moment; nil while it can't change the bot's speech provider.
     let makeStore: @MainActor () -> VoiceSettingsStore?
-    /// The computer runs OpenClaw: the Live note names OpenClaw Talk where Hermes names its plugin.
+    /// The computer runs OpenClaw: show the shared provider-readiness and setup section.
     var usesOpenClawTalk = false
 }
 
@@ -213,11 +213,8 @@ struct SimpleBotDefaultVoiceSheet: View {
             Text(VoiceConversationMode.codexLive.title)
         }
         if model.voice.usesOpenClawTalk {
-            Section {
-                Text(preference.liveProvider == .gemini
-                    ? "Gemini Live uses the Bighelp plugin to issue a single-use Gemini token for this bot."
-                    : "Bighelp uses OpenClaw Talk when the Gateway supports this model. Otherwise a configured Bighelp voice plugin can handle the call.")
-            }
+            OpenClawLiveVoiceSection(computer: model.voice.computer, agentID: model.agentID,
+                                     provider: preference.liveProvider)
         } else if hostRegistry?.selectedHost != nil {
             HostPluginFeatureSection(feature: .liveVoice)
         }

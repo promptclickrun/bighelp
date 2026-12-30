@@ -982,7 +982,7 @@ struct OpenClawLiveVoiceSection: View {
     @State private var plan: OpenClawAdministration.LiveVoiceEnablePlan?
     @State private var planIdentity: String?
     @State private var busy = false
-    @State private var error = false
+    @State private var hasError = false
     @State private var review = false
     @State private var pending = false
     @State private var refresh = 0
@@ -1004,7 +1004,7 @@ struct OpenClawLiveVoiceSection: View {
                 ProgressView("Checking live voice…")
             } else if service == nil {
                 Text("Connect to your computer to check live voice.")
-            } else if error {
+            } else if hasError {
                 Text("Couldn’t verify live voice. Check the connection and try again.")
             } else {
                 switch readiness {
@@ -1062,7 +1062,7 @@ struct OpenClawLiveVoiceSection: View {
         readiness = nil
         plan = nil
         planIdentity = nil
-        error = false
+        hasError = false
         guard provider != .gemini, let service else { busy = false; return }
         busy = true
         defer { if identity == current { busy = false } }
@@ -1081,7 +1081,7 @@ struct OpenClawLiveVoiceSection: View {
             pending = false
         } catch is CancellationError {
         } catch {
-            if identity == current { error = true }
+            if identity == current { hasError = true }
         }
     }
 
@@ -1093,13 +1093,13 @@ struct OpenClawLiveVoiceSection: View {
         pending = true
         self.plan = nil
         readiness = nil
-        error = false
+        hasError = false
         do { try await service.enableLiveVoice(plan) }
         catch {
             if identity == current {
                 busy = false
                 pending = false
-                error = true
+                hasError = true
             }
             return
         }

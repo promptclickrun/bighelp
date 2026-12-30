@@ -322,9 +322,13 @@ struct HermesRefusalMessage: Equatable, Sendable {
 
     /// The refusal came from an OpenClaw computer, or from the adapter in front of it.
     let openClaw: Bool
+    // The Gateway proved that this mutation was not admitted at all.
+    // Kept as a bounded duration, not arbitrary error details.
+    let unacceptedMutationRetryMilliseconds: Int?
 
-    init(_ raw: String?, openClaw: Bool = false) {
+    init(_ raw: String?, openClaw: Bool = false, unacceptedMutationRetryMilliseconds: Int? = nil) {
         self.openClaw = openClaw
+        self.unacceptedMutationRetryMilliseconds = unacceptedMutationRetryMilliseconds
         // Line breaks, control and invisible format characters (bidi overrides) become spaces.
         let words = (raw ?? "").split { character in
             character.isWhitespace || character.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)

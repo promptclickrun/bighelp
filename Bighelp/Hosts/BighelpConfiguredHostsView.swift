@@ -209,6 +209,10 @@ private struct OpenClawGatewayRows: View {
         do {
             try await service.installAndEnableBighelp(review: reviewed)
             setupNote = String(localized: "Installed and enabled. Checking the Bighelp tools…")
+        } catch WorkspaceClientError.conflict {
+            setupNote = String(localized: "The Gateway is busy or its setup changed. Check again before retrying.")
+            await readSetup()
+            return
         } catch WorkspaceClientError.unavailable(.unsupportedOperation) {
             setupNote = String(localized: "Bighelp was not enabled because the Gateway could not confirm its reviewed capabilities.")
             await readSetup()
@@ -267,6 +271,9 @@ private struct OpenClawGatewayRows: View {
         } else if pluginReady {
             LabeledContent("Bighelp plugin", value: "Ready")
                 .accessibilityIdentifier("hosts.openclaw.plugin.ready")
+            if setupReview?.plan.retainedRestrictions == true {
+                Text("Existing tool restrictions still apply.").foregroundStyle(.secondary)
+            }
         } else if let review = setupReview {
             if review.plan.blocked {
                 Text("This Gateway’s policy blocks Bighelp. Its existing restrictions are unchanged.")
@@ -281,16 +288,26 @@ private struct OpenClawGatewayRows: View {
                         Text("Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.")
                     }
             } else if review.canChange {
+                if review.plan.retainedRestrictions && status.toolsNote != nil {
+                    Text("Existing tool restrictions are blocking Bighelp tools.").foregroundStyle(.secondary)
+                }
                 Button("Check Bighelp plugin") { Task { await readSetup() } }
-            } else {
+            } else if service?.gateway.scopes.contains("operator.admin") != true {
                 Text("Connect as an administrator to set up the Bighelp plugin.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("This Gateway does not allow Bighelp to install or configure plugins.")
                     .foregroundStyle(.secondary)
             }
         } else if connection != nil {
             Button("Check Bighelp plugin") { Task { await readSetup() } }
         }
+        if connection != nil, setupReview?.canChange != true,
+           let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
+            Link("Advanced plugin setup", destination: guide)
+        }
         if let setupNote { Text(setupNote).foregroundStyle(.secondary) }
-        if let toolsNote = status.toolsNote, !pluginReady, !settingUp {
+        if let toolsNote = status.toolsNote, !pluginReady, !settingUp, setupReview?.needsChange != false {
             Label(toolsNote, systemImage: "exclamationmark.triangle")
                 .accessibilityIdentifier("hosts.openclaw.tools")
         }
@@ -370,9 +387,6 @@ struct BighelpConfiguredHostView<Extras: View>: View {
                 if host.isOpenClaw {
                     Section("OpenClaw") {
                         Text("Chat connects directly to the Gateway. The optional Bighelp plugin adds features such as boards and device access.")
-                        if let guide = URL(string: "https://github.com/promptclickrun/bighelp/blob/main/openclaw/README.md") {
-                            Link("Advanced plugin setup", destination: guide)
-                        }
                         if isInUse {
                             OpenClawGatewayRows(registry: registry)
                         }

@@ -172,6 +172,7 @@ struct OpenClawPluginsTests {
         var writes: [(String, Object)] = []
         let token = String(repeating: "a", count: 64)
         var unexpectedCapability = false
+        var enableBusy = false
 
         static func merge(_ change: Object, into source: inout Object) {
             for (key, value) in change {
@@ -212,6 +213,11 @@ struct OpenClawPluginsTests {
                 case "plugins.setEnabled":
                     writes.append((method, params))
                     #expect(params["acknowledgeCapabilities"] == .object(["reviewToken": .string(token)]))
+                    if enableBusy {
+                        enableBusy = false
+                        throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                            "Another plugin operation is running", openClaw: true, unacceptedMutationRetryMilliseconds: 1))
+                    }
                     enabled = true; revision += 1
                     Self.merge(["plugins": .object(["allow": .array([.string("openai"), .string("bighelp")])])], into: &source)
                     return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
@@ -246,6 +252,16 @@ struct OpenClawPluginsTests {
         #expect(fixture.source["plugins"]?.object?["allow"] == .array([.string("openai"), .string("bighelp")]))
         let after = try await service.bighelpSetupReview()
         #expect(after.installed && after.enabled && !after.needsChange)
+    }
+
+    @Test func onlyAnExplicitlyUnacceptedActivationIsRetried() async throws {
+        let fixture = SetupFixture()
+        fixture.enableBusy = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        try await service.installAndEnableBighelp(review: review)
+        #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "plugins.setEnabled", "config.patch"])
+        #expect(fixture.enabled)
     }
 
     @Test func aChangedDeclaredSurfaceStaysDisabled() async throws {

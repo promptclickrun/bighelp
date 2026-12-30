@@ -353,6 +353,44 @@ extension OpenClawAdministration {
                      gateway.methods.isSuperset(of: OpenClawBighelpSetup.methods), plan: plan)
     }
 
+    /// The native lifecycle lease can briefly outlive the install receipt.
+    /// Retry only the Gateway's explicit mutationAccepted:false refusal. A
+    /// timeout/disconnect/other refusal never causes a second mutation.
+    private func bighelpLifecycle(_ method: String, installing: Bool) async throws -> Object {
+        let id = OpenClawBighelpSetup.id
+        for _ in 0..<60 {
+            let state = try await bighelpSetupReview()
+            guard state.canChange, !state.plan.blocked, !state.enabled, state.installed != installing
+            else { throw WorkspaceClientError.conflict }
+            var parameters: Object
+            if installing {
+                // Staging disabled prevents the install operation from
+                // clearing an existing (or newly added) deny entry.
+                parameters = ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)]
+            } else {
+                let inspection = try await request("plugins.inspect", ["pluginId": .string(id)])
+                let token = try OpenClawBighelpSetup.reviewedSurface(inspection)
+                parameters = ["pluginId": .string(id), "enabled": .boolean(true)]
+                if let token { parameters["acknowledgeCapabilities"] = .object(["reviewToken": .string(token)]) }
+            }
+            try check()
+            do {
+                let value = try await gateway.call(method, parameters)
+                try check()
+                guard let result = value.object else { throw WorkspaceClientError.outcomeUnknown }
+                return result
+            } catch {
+                guard let delay = HermesRefusalMessage.refusal(in: error)?.unacceptedMutationRetryMilliseconds else {
+                    throw WorkspaceClientError.outcomeUnknown
+                }
+                try await Task.sleep(for: .milliseconds(max(1_000, delay)))
+                // Re-check the inventory, config, and reviewed surface on
+                // the same authenticated connection before another attempt.
+            }
+        }
+        throw WorkspaceClientError.conflict
+    }
+
     /// One reviewed action; the Gateway still owns installation/activation and
     /// every policy check. Verify the actual result, never resend an unknown write.
     func installAndEnableBighelp(review: OpenClawBighelpSetup.Review) async throws {
@@ -361,39 +399,35 @@ extension OpenClawAdministration {
         guard review.socket == gateway.connectID, review.canChange, !review.plan.blocked,
               try await bighelpSetupReview() == review else { throw WorkspaceClientError.conflict }
         let id = OpenClawBighelpSetup.id
+        var requiresRestart = false
         if !review.installed {
-            let receipt = try await request("plugins.install", ["source": .string("git"),
-                // Stage the package disabled: native install otherwise clears a
-                // matching deny entry. Only setEnabled may activate it, which
-                // rechecks the current administrator policy before writing.
-                "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)], mutation: true)
+            let receipt = try await bighelpLifecycle("plugins.install", installing: true)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
+            requiresRestart = receipt["restartRequired"] == .boolean(true)
         }
         var state = try await bighelpSetupReview()
         guard state.installed, !state.plan.blocked, state.canChange else { throw WorkspaceClientError.outcomeUnknown }
-        // Inspect the staged, non-executing package. Do not acknowledge an
-        // unknown or widened surface solely because its plugin ID matches.
-        let inspection = try await request("plugins.inspect", ["pluginId": .string(id)])
-        let token = try OpenClawBighelpSetup.reviewedSurface(inspection)
-        // The reviewed action allows adding only Bighelp to existing allowlists.
-        // The Gateway's native enable operation preserves explicit deny rules.
         if !state.enabled {
-            var params: Object = ["pluginId": .string(id), "enabled": .boolean(true)]
-            if let token { params["acknowledgeCapabilities"] = .object(["reviewToken": .string(token)]) }
-            guard try await bighelpSetupReview() == state else { throw WorkspaceClientError.conflict }
-            let receipt = try await request("plugins.setEnabled", params, mutation: true)
+            let receipt = try await bighelpLifecycle("plugins.setEnabled", installing: false)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
+            requiresRestart = requiresRestart || receipt["restartRequired"] == .boolean(true)
             state = try await bighelpSetupReview()
             guard state.enabled, !state.plan.blocked else { throw WorkspaceClientError.outcomeUnknown }
         }
+        // Verify the actually installed declaration before granting this
+        // plugin access to conversations or tools, even if already enabled.
+        let installedDetails = try await request("plugins.inspect", ["pluginId": .string(id)])
+        _ = try OpenClawBighelpSetup.reviewedSurface(installedDetails)
+        var restartPending = false
         if !state.plan.patch.isEmpty {
             let encoded = try JSONEncoder().encode(state.plan.patch)
             guard encoded.count < 512 * 1024 else { throw WorkspaceClientError.capacityExceeded }
             let receipt = try await request("config.patch", ["baseHash": .string(state.hash), "response": .string("summary"),
                 "raw": .string(String(decoding: encoded, as: UTF8.self))], mutation: true)
             guard receipt["ok"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
+            restartPending = receipt["restartPending"] == .boolean(true)
         }
         // config.patch may schedule a restart. Read back rather than assume the
         // receipt is the applied configuration; the host page also checks the
@@ -401,5 +435,8 @@ extension OpenClawAdministration {
         let after = try await bighelpSetupReview()
         guard after.installed, after.enabled, after.plan.patch.isEmpty, !after.plan.blocked
         else { throw WorkspaceClientError.outcomeUnknown }
+        // The one confirmation explicitly includes any required Gateway
+        // restart. Never duplicate a restart already scheduled by config.patch.
+        if requiresRestart && !restartPending { try await restartGateway() }
     }
 }

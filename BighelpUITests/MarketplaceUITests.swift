@@ -311,8 +311,16 @@ extension MarketplaceUITests {
             // fixture. The real app defaults to chat-only access.
             let manage = app.switches["host-setup.openclaw-admin"]
             XCTAssertTrue(manage.waitForExistence(timeout: 10))
-            if manage.value as? String != "1" { manage.tap() }
-            XCTAssertEqual(manage.value as? String, "1")
+            // On the Duo the accessibility Switch spans the whole row;
+            // its center is the label, not the physical switch control.
+            if manage.value as? String != "1" {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+            }
+            guard waitUntil({ manage.value as? String == "1" }) else {
+                evidence("openclaw-admin-toggle-not-enabled", app)
+                throw NSError(domain: "Disposable catalog fixture did not enable native admin access", code: 1)
+            }
+            evidence("openclaw-admin-toggle-enabled", app)
         }
         key.tap(); key.typeText(token)
         for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }

@@ -38,6 +38,30 @@ struct OpenClawProviderAccountsTests {
             .object(["provider": .string("anthropic"), "id": .string("unknown")])])], provider: "anthropic") == ["claude-cli/subscription-model"])
     }
 
+    @Test func liveVoiceOffersOnlyCodexLoginEvenIfAnotherOpenAIAccountIsConnected() throws {
+        var offered = Self.offered
+        let codex = try #require(offered["loginOptions"]?.array?.first)
+        let siwc: JSON = .object(["id": .string("openai/openai-token-sharing"), "pluginId": .string("openai"),
+            "brandId": .string("openai"), "label": .string("Sign in with ChatGPT"), "kind": .string("oauth")])
+        offered["loginOptions"] = .array([siwc, codex])
+        var status: Object = Self.status
+        status["providerCapabilities"] = .array([.object(offered)])
+        status["providers"] = .array([.object(["provider": .string("openai"), "status": .string("static")])])
+        let rows = try Accounts.project(status, plugins: [])
+        #expect(rows.first?.isConnected == true)
+        let inventory = Accounts.Inventory(agent: "main", socket: "socket", accounts: rows,
+            canLogin: true, canSaveKey: true, plugins: nil)
+        #expect(Accounts.codexLiveLogin(inventory)?.id == "openai/openai")
+        offered["loginOptions"] = .array([siwc])
+        status["providerCapabilities"] = .array([.object(offered)])
+        let siwcOnly = Accounts.Inventory(agent: "main", socket: "socket", accounts: try Accounts.project(status, plugins: []),
+            canLogin: true, canSaveKey: true, plugins: nil)
+        #expect(Accounts.codexLiveLogin(siwcOnly) == nil)
+        let noAdmin = Accounts.Inventory(agent: "main", socket: "socket", accounts: rows,
+            canLogin: false, canSaveKey: false, plugins: nil)
+        #expect(Accounts.codexLiveLogin(noAdmin) == nil)
+    }
+
     @Test func remoteWizardAcceptsOnlyTheAdmittedSessionAndUserSelectedAnswers() throws {
         let session = UUID().uuidString
         let admission: Object = ["sessionId": .string(session), "done": .boolean(false), "status": .string("running")]

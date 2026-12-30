@@ -9890,6 +9890,75 @@
         }
       }
     },
+    "Connect Codex subscription": {
+      "comment": "Drafts for the Codex subscription sign-in flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Codex-Abonnement verbinden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect Codex subscription"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "连接 Codex 订阅"
+          }
+        }
+      }
+    },
+    "Live voice uses the Codex subscription on this computer. No separate voice configuration or API key is needed.": {
+      "comment": "Drafts for the Codex subscription sign-in flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Live-Sprache verwendet das Codex-Abonnement auf diesem Computer. Eine separate Sprachkonfiguration oder ein API-Schlüssel ist nicht erforderlich."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live voice uses the Codex subscription on this computer. No separate voice configuration or API key is needed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "实时语音使用此电脑上的 Codex 订阅。不需要单独的语音配置或 API 密钥。"
+          }
+        }
+      }
+    },
+    "This bot needs a Codex sign-in. To connect it here, use a secure administrator connection to this computer.": {
+      "comment": "Drafts for the Codex subscription sign-in flow; fluent-speaker review pending.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Dieser Bot benötigt eine Codex-Anmeldung. Verwende hier eine sichere Administratorverbindung zu diesem Computer, um ihn zu verbinden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This bot needs a Codex sign-in. To connect it here, use a secure administrator connection to this computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "此机器人需要登录 Codex。请使用此电脑的安全管理员连接在此处连接。"
+          }
+        }
+      }
+    },
     "Connect an API key": {
       "comment": "Drafts for the live voice setup flow; fluent-speaker review pending.",
       "localizations": {

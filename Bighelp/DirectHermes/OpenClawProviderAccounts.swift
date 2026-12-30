@@ -47,6 +47,18 @@ enum OpenClawProviderAccounts {
         }
     }
 
+    /// The bundled OpenAI provider exposes two distinct ChatGPT logins. Only
+    /// its Codex login supplies the subscription credential for GPT-Live.
+    /// Identity-only SIWC and Platform API credentials are not alternatives.
+    static func codexLiveLogin(_ inventory: Inventory) -> Choice? {
+        guard inventory.canLogin else { return nil }
+        return inventory.accounts.first(where: { $0.id == "openai" })?.choices.first {
+            $0.id == "openai/openai" && $0.pluginID == "openai" &&
+            $0.provider == "openai" && $0.brand == "openai" &&
+            ($0.kind == .deviceCode || $0.kind == .oauth)
+        }
+    }
+
     static func catalogIsComplete(_ response: Object, provider: String) -> Bool {
         let relevant = provider == "anthropic" ? Set(["anthropic", "claude-cli"]) : Set([provider])
         let pending = response["pendingProviders"]?.array?.compactMap(\.string) ?? []

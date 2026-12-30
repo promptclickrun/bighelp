@@ -359,6 +359,9 @@ extension OpenClawGatewayTests {
             case "sessions.describe": return .object(["session": .object(row)])
             case "talk.client.create":
                 #expect(params["model"] == .string("gpt-live-1.1-codex"))
+                #expect(params["provider"] == .string("openai"))
+                #expect(params["voice"] == .string("cove"))
+                #expect(params["transport"] == .string("webrtc"))
                 #expect(params["sessionKey"] == .string(key))
                 #expect(params["capabilities"]?.array?.contains(.string("gateway-control-v1")) == true)
                 return .object(["clientControl": .object(["owner": .string("gateway")]),

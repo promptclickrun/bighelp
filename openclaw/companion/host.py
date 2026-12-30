@@ -1,4 +1,4 @@
-"""Bind the pinned companion to OpenClaw sessions, workspaces and per-agent stores.
+"""Bind the companion to OpenClaw sessions, workspaces and per-agent stores.
 
 This runs only in bridge.py's isolated process. The app connection is authenticated
 by the Node parent. The ASGI transport never opens a network listener.
@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 from collections import OrderedDict, deque
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -32,6 +33,48 @@ HEADERS = frozenset({
     "if-match", "content-type", "accept-language", "x-loopdy-request-id", "x-bighelp-features",
     "x-loopdy-upload-id", "x-loopdy-upload-offset", "x-loopdy-chunk-sha256",
 })
+
+
+# The adapter reviews the API surface, not release numbers. Do not mount a
+# newly added upstream endpoint (or method) just because it shares a prefix.
+# Dynamic operation names are checked in http() before handing them to a router.
+NATIVE_POST_ROUTES = frozenset({
+    "/native/board/list", "/native/board/update", "/native/board/read",
+    "/native/board/promote", "/native/board/accept", "/native/board/categories",
+    "/native/board/media", "/native/board/activity", "/native/board/approvals", "/native/board/identity",
+    "/native/cards/templates/list", "/native/cards/templates/install", "/native/cards/templates/remove",
+    "/native/people/speaking", "/native/alerts/listen", "/native/alerts/stop", "/native/alerts/ack",
+    "/native/notifications/quiet-hours", "/native/device-tools/{operation}",
+    "/native/app-state/{operation}", "/native/my-templates/{operation}", "/native/html-apps/{operation}",
+    "/native/image-actions/{operation}", "/native/image-drafts/{operation}",
+    "/native/workspace-files/{operation}", "/native/attachments/{operation}", "/native/uploads/{operation}",
+    "/native/voice/{operation}",
+})
+NATIVE_OPERATIONS = {
+    "device-tools": {"connect", "poll", "result", "close"},
+    "app-state": {"read", "write"},
+    "my-templates": {"list", "save", "delete"},
+    "html-apps": {"get", "data"},
+    "image-actions": {"get", "save"},
+    "image-drafts": {"states", "source", "claim", "finish", "discard", "reopen"},
+    "workspace-files": {"scope", "list", "read", "recent"},
+    "attachments": {"resolve", "fetch", "recent", "board"},
+    "uploads": {"chunk", "start", "status", "finish", "discard"},
+    "voice": {"status", "offer", "poll", "result", "close", "transcript"},
+}
+NOTIFICATION_ROUTES = {
+    "/notifications/capabilities": {"GET"}, "/notifications/provider": {"GET"},
+    "/notifications/enroll": {"POST"},
+    "/notifications/enrollments/{grant_id}": {"GET", "DELETE"},
+    "/notifications/enrollments/{grant_id}/recipient-key": {"PUT"},
+    "/notifications/enrollments/{grant_id}/sessions": {"PUT"},
+    "/notifications/enrollments/{grant_id}/preferences": {"GET", "PUT"},
+    "/notifications/enrollments/{grant_id}/channels": {"GET"},
+    "/notifications/enrollments/{grant_id}/work": {"POST"},
+    "/notifications/enrollments/{grant_id}/events/{event_id}": {"GET"},
+    "/notifications/enrollments/{grant_id}/live-activities/{activity_id}": {"PUT", "DELETE"},
+    "/notifications/enrollments/{grant_id}/live-activities/{activity_id}/card-key": {"PUT"},
+}
 
 
 # What each event from the Gateway's hooks is to the companion's observers, by Hermes' hook names.
@@ -184,7 +227,7 @@ class Host:
                 self.current.reset(token)
 
     def _install_api(self):
-        from loopdy_plugin import managed_notifications_api, native_api
+        from loopdy_plugin import html_apps, managed_notifications_api, native_api
         device = self.device
         features = [
             "native-context-v1", "serving-profile-v1", "native-card-templates-v1",
@@ -193,7 +236,7 @@ class Host:
             "native-agent-board-v1", "native-agent-board-feedback-v1", "native-agent-board-answers-v1",
             "native-goal-categories-v1", "native-agent-board-goal-categories-v1",
             "native-agent-board-files-v1", "native-people-v1", "native-card-objects-v1",
-            "native-app-state-v1", "native-my-templates-v1", "native-html-apps-v1", "native-html-products-v1",
+            "native-app-state-v1", "native-my-templates-v1", "native-html-apps-v1",
             "native-image-drafts-v1", "native-live-alerts-v1", "native-notification-quiet-hours-v1",
             "native-workspace-files-v1", "native-workspace-files-agents-v1", "native-workspace-recent-v1",
             "native-agent-attachments-v1", "native-agent-media-v1",
@@ -201,6 +244,9 @@ class Host:
             device.AGENTS_CAPABILITY, device.WAIT_CAPABILITY, device.PERMISSION_REQUEST_CAPABILITY,
             *device.KIND_CAPABILITIES.values(),
         ]
+        # The older library can still render HTML apps, but not product rows.
+        if getattr(html_apps, "PRODUCTS_CAPABILITY", None) == "native-html-products-v1":
+            features.append("native-html-products-v1")
         if self.allow_writes:
             features.extend(("native-uploads-v1", "native-uploads-small-pieces-v1"))
         if os.environ.get("OPENAI_API_KEY") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
@@ -254,23 +300,26 @@ class Host:
                 self.calls.offered(fields.agentId + ":" + fields.sessionId, fields.voiceId)
             return response
 
-        patterns = (
-            "/native/board/", "/native/cards/templates/", "/native/people/speaking",
-            "/native/device-tools/", "/native/alerts/", "/native/notifications/quiet-hours",
-            "/native/app-state/", "/native/my-templates/", "/native/html-apps/",
-            "/native/image-actions/", "/native/image-drafts/", "/native/workspace-files/",
-            "/native/attachments/", "/native/uploads/", "/native/voice/",
-        )
         for route in native_api.router.routes:
-            if route.path.startswith("/native/voice/") and "native-voice-v1" not in self.features:
+            if route.path == "/native/voice/{operation}" and "native-voice-v1" not in self.features:
                 continue
-            if route.path.startswith(patterns):
-                endpoint = voice if route.path.startswith("/native/voice/") else route.endpoint
-                app.router.add_api_route(PREFIX + route.path, endpoint, methods=route.methods,
+            if route.path in NATIVE_POST_ROUTES and "POST" in route.methods:
+                endpoint = voice if route.path == "/native/voice/{operation}" else route.endpoint
+                app.router.add_api_route(PREFIX + route.path, endpoint, methods=["POST"],
                                          response_model=None, route_class_override=native_api._NativeRoute)
         import wiki
         wiki.mount(app, PREFIX, self)
-        app.include_router(managed_notifications_api.router, prefix=PREFIX)
+        # Preserve upstream response models, dependencies and validation on
+        # reviewed notification routes, without inheriting new routes/methods.
+        notifications = copy(managed_notifications_api.router)
+        notifications.routes = []
+        for route in managed_notifications_api.router.routes:
+            methods = NOTIFICATION_ROUTES.get(route.path, set()) & route.methods
+            if methods:
+                reviewed = copy(route)
+                reviewed.methods = methods
+                notifications.routes.append(reviewed)
+        app.include_router(notifications, prefix=PREFIX)
         self.project_git.mount(app, PREFIX, self)
         self.app = app
 
@@ -364,6 +413,10 @@ class Host:
         if (parts.netloc or parts.scheme or parts.fragment or not path.startswith(PREFIX + "/")
                 or not re.fullmatch(r"[/A-Za-z0-9._-]+", path) or ".." in path):
             raise ValueError()
+        segments = path.removeprefix(PREFIX + "/native/").split("/")
+        if len(segments) == 2 and segments[0] in NATIVE_OPERATIONS and segments[1] not in NATIVE_OPERATIONS[segments[0]]:
+            return {"status": 404, "headers": {"content-type": "application/json"},
+                    "body": base64.b64encode(b'{"error":{"code":"operation_not_found","message":"The operation is not supported."}}').decode("ascii")}
         query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=8)
         profile = self.default
         if path.startswith(PREFIX + "/notifications/") and query:

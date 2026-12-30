@@ -8,7 +8,7 @@ Review the [OpenClaw implementation checklist](COVERAGE.md) for supported workfl
 
 ## What crosses the boundary
 
-The audit uses [Bighelp 748fa58f](https://github.com/promptclickrun/bighelp/tree/748fa58f6a27aeb8f2a242d3cc6101c3c3956386) and [bighelp-plugin 3.59.0, d6feff83](https://github.com/promptclickrun/bighelp-plugin/tree/d6feff83969a669fd39f3bce7ec38fdc1163f828) (the commit its `v3.59.0` tag names, which the [OpenClaw plugin's worker](../../openclaw/README.md) loads). It covers what Bighelp calls, handles or registers. Unrelated upstream Hermes endpoints fall outside that scope.
+The audit uses [Bighelp 748fa58f](https://github.com/promptclickrun/bighelp/tree/748fa58f6a27aeb8f2a242d3cc6101c3c3956386) and [bighelp-plugin 3.59.0, d6feff83](https://github.com/promptclickrun/bighelp-plugin/tree/d6feff83969a669fd39f3bce7ec38fdc1163f828) (the historical release audited here, not a runtime requirement of the [OpenClaw plugin](../../openclaw/README.md)). It covers what Bighelp calls, handles or registers. Unrelated upstream Hermes endpoints fall outside that scope.
 
 | Index | What to look up |
 |---|---|
@@ -30,7 +30,7 @@ Ten local operations have no direct registry route. `projects.list_directory`, `
 
 ### How to reproduce
 
-Run with Python 3.11+ and the pinned checkout of each repository available locally. No gateway, provider credentials, third-party Python packages or plugin imports are required.
+Run with Python 3.11+ and the audited checkout of each repository available locally. These exact revisions reproduce the historical inventory only; normal plugin installation and updates do not use them. No gateway, provider credentials, third-party Python packages or plugin imports are required.
 
 ```sh
 git clone https://github.com/promptclickrun/bighelp-plugin.git ../bighelp-plugin
@@ -38,7 +38,7 @@ git -C ../bighelp-plugin switch --detach d6feff83969a669fd39f3bce7ec38fdc1163f82
 python3 Scripts/OpenClawInventory.py --plugin ../bighelp-plugin --check
 ```
 
-To audit another app revision, supply `--app-ref <commit>` and omit `--check` to regenerate both tables. Review the diff, then pin the new revisions together. The script reads Swift route switches, literal verbs, fixed command enums, event consumers, Python request-model maps, decorators and the plugin manifest. Review new URL builders, dynamic dispatch, newly interpolated names and optional hook registration manually. Static extraction cannot prove execution or reachability. The checks compare the files and require a matching companion route and feature for every app native route except Wiki.
+To audit another app revision, supply `--app-ref <commit>` and omit `--check` to regenerate both tables. Review the diff, then record the revisions used to generate the inventory. The script reads Swift route switches, literal verbs, fixed command enums, event consumers, Python request-model maps, decorators and the plugin manifest. Review new URL builders, dynamic dispatch, newly interpolated names and optional hook registration manually. Static extraction cannot prove execution or reachability. The checks compare the files and require a matching companion route and feature for every app native route except Wiki.
 
 ## Official OpenClaw integration references
 

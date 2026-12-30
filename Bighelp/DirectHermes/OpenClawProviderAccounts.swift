@@ -180,6 +180,7 @@ enum OpenClawProviderAccounts {
         let done: Bool
         let status: String?
         let step: Step?
+        var answerRejected = false
         var succeeded: Bool { done && status == "done" }
     }
 
@@ -206,7 +207,7 @@ enum OpenClawProviderAccounts {
             guard ["done", "cancelled", "error"].contains(status ?? ""), response["step"] == nil else { throw WorkspaceClientError.invalidResponse }
             return .init(done: true, status: status, step: nil)
         }
-        if initial, !done, status == "running", response["step"] == nil {
+        if !done, status == "running", response["step"] == nil {
             return .init(done: false, status: status, step: nil)
         }
         guard status == nil || status == "running", let row = response["step"]?.object,
@@ -231,17 +232,17 @@ enum OpenClawProviderAccounts {
         }
         let link = try safeURL(row["externalUrl"])
         return .init(done: false, status: status, step: .init(id: id, kind: kind, title: readable(row["title"]),
-            message: readable(row["message"]) ?? readable(row["progressMessage"]), link: link,
+            message: readable(row["message"]) ?? readable(row["deviceCode"]?.object?["message"]) ?? readable(row["progressMessage"]), link: link,
             code: text(row["deviceCode"]?.object?["code"], maximum: 128),
             sensitive: row["sensitive"] == .boolean(true) || link != nil, gatewayExecutes: row["executor"] == .string("gateway"),
-            options: choices))
+            options: choices), answerRejected: response["error"]?.string?.isEmpty == false)
     }
 
     static func validAnswer(_ value: JSON?, step: Step) -> Bool {
         if step.gatewayExecutes || step.kind == .progress { return value == nil }
         switch step.kind {
         case .note, .action: return value == .null
-        case .text: return value?.string.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true
+        case .text: return value?.string.map { (!step.sensitive || !$0.isEmpty) && $0.utf8.count <= 8192 } == true
         case .confirm: return value?.boolean != nil
         case .select: return step.options.contains { $0.value == value }
         case .multiselect:
@@ -351,6 +352,29 @@ extension OpenClawAdministration {
             }
         }
 
+        func lifecycle(_ method: String, _ params: Object, expectedInstalled: Bool) async throws -> Object {
+            for _ in 0..<60 {
+                try await policyAllows()
+                let inventory = try await pluginInventory()
+                guard inventory.canChange, gateway.methods.contains(method),
+                      let row = inventory.entries.first(where: { $0.id == target.id }),
+                      row.installed == expectedInstalled, !row.enabled else { throw WorkspaceClientError.conflict }
+                try check()
+                do {
+                    let response = try await gateway.call(method, params)
+                    try check()
+                    guard let reply = response.object else { throw WorkspaceClientError.outcomeUnknown }
+                    return reply
+                } catch {
+                    guard let delay = HermesRefusalMessage.refusal(in: error)?.unacceptedMutationRetryMilliseconds else {
+                        throw WorkspaceClientError.outcomeUnknown
+                    }
+                    try await Task.sleep(for: .milliseconds(max(1_000, delay)))
+                }
+            }
+            throw WorkspaceClientError.conflict
+        }
+
         var current = try await pluginInventory()
         guard current.canChange, current.generation == reviewed.generation,
               current.entries.contains(target) else { throw WorkspaceClientError.conflict }
@@ -358,13 +382,11 @@ extension OpenClawAdministration {
         var restart = false
         if !target.installed {
             guard target.officialInstall else { throw WorkspaceClientError.invalidRequest }
-            let receipt = try await request("plugins.install", ["source": .string("official"),
-                "pluginId": .string(target.id), "enable": .boolean(false)], mutation: true)
+            let receipt = try await lifecycle("plugins.install", ["source": .string("official"),
+                "pluginId": .string(target.id), "enable": .boolean(false)], expectedInstalled: false)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(target.id),
                   receipt["plugin"]?.object?["enabled"] == .boolean(false) else { throw WorkspaceClientError.outcomeUnknown }
             restart = receipt["restartRequired"] == .boolean(true)
-            // Native lifecycle leases can still be held just after the receipt.
-            try await Task.sleep(for: .seconds(3))
             current = try await pluginInventory()
         }
         try await policyAllows()
@@ -376,8 +398,8 @@ extension OpenClawAdministration {
         if !installed.enabled {
             // Default native CLI/UI policy appends only the selected provider
             // to an existing allowlist; do not supply any capability override.
-            let receipt = try await request("plugins.setEnabled", ["pluginId": .string(installed.id),
-                "enabled": .boolean(true)], mutation: true)
+            let receipt = try await lifecycle("plugins.setEnabled", ["pluginId": .string(installed.id),
+                "enabled": .boolean(true)], expectedInstalled: true)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(installed.id),
                   receipt["plugin"]?.object?["enabled"] == .boolean(true) else { throw WorkspaceClientError.outcomeUnknown }
             restart = restart || receipt["restartRequired"] == .boolean(true)

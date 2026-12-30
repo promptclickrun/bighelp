@@ -289,6 +289,7 @@ private struct OpenClawProviderWizardView: View {
                 Section {
                     if let problem { Text(problem).foregroundStyle(.secondary) }
                     if busy { ProgressView("Waiting for provider") }
+                    if progress?.answerRejected == true { Text("Check the value and try again.").foregroundStyle(.secondary) }
                     if let step = progress?.step {
                         if let title = step.title { Text(title).font(.headline) }
                         if let message = step.message { Text(verbatim: message) }
@@ -338,7 +339,7 @@ private struct OpenClawProviderWizardView: View {
         case .text:
             if step.sensitive { SecureField("Enter code or credential", text: $input).privacySensitive() }
             else { TextField("Enter value", text: $input) }
-            Button("Continue") { answer(.string(input)) }.disabled(input.isEmpty)
+            Button("Continue") { answer(.string(input)) }.disabled(step.sensitive && input.isEmpty)
         case .select:
             ForEach(step.options) { option in
                 Button(option.label) { answer(option.value) }
@@ -393,7 +394,7 @@ private struct OpenClawProviderWizardView: View {
                 if step.kind == .text && step.link != nil { watchBrowser(step) }
                 return
             }
-            if next.step != nil { try await Task.sleep(for: .seconds(1)) }
+            try await Task.sleep(for: .seconds(1))
             next = try await service.advanceProviderSignIn(session: session, step: nil, answer: nil)
         }
         throw WorkspaceClientError.capacityExceeded

@@ -626,7 +626,7 @@ extension OpenClawDiscovery {
                 (item.kind == .plugin ? item.official && item.installSource == "official" &&
                     (securityStatus == "clean" || scanVerdict == "benign") :
                     security?["status"] == .string("available") && security?["hasScanResult"] == .boolean(true) &&
-                    security?["scanStatus"] == .string("clean") && item.registry == "clawhub")
+                    security?["scanStatus"] == .string("clean") && ["clawhub", "https://clawhub.ai"].contains(item.registry))
         }
     }
     struct LocalSkill: Identifiable, Equatable {

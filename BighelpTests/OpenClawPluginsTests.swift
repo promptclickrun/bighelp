@@ -445,3 +445,50 @@ extension OpenClawPluginsTests {
     }
 
 }
+
+extension OpenClawPluginsTests {
+    @Test func discoverySkillReviewAllowsKnownRegistryButNeverAnUnreviewedOrBlockedRelease() throws {
+        typealias C = OpenClawDiscovery
+        let query = C.Query(kind: .skill, feed: .all, term: "", category: nil)
+        let row: Object = ["kind": .string("skill"), "registry": .string("https://clawhub.ai"),
+            "id": .string("@publisher/fixture"), "installRef": .string("@publisher/fixture"),
+            "catalog": .object(["name": .string("Fixture"), "official": .boolean(false), "categories": .array([.string("research")]),
+                "latestVersion": .string("1.2.3")]),
+            "local": .object(["agentId": .string("one"), "installed": .boolean(false), "enabled": .boolean(false), "eligible": .boolean(false)])]
+        let item = try C.Item(row, query: query, agent: "one")
+        var response: Object = ["installRef": .string(item.ref), "source": .string("clawhub"),
+            "selectedRelease": .object(["version": .string("1.2.3")]),
+            "downloadability": .object(["status": .string("unknown")]),
+            "card": .object(["content": .string("Fixture review")]),
+            "security": .object(["status": .string("available"), "scanStatus": .string("clean"),
+                "hasScanResult": .boolean(true), "hasWarnings": .boolean(false)])]
+        let review = try C.Detail(item: item, payload: response)
+        #expect(review.canInstall)
+        response["moderation"] = .object(["isMalwareBlocked": .boolean(true)])
+        #expect(try C.Detail(item: item, payload: response).canInstall == false)
+        response.removeValue(forKey: "moderation")
+        response["selectedRelease"] = .object(["version": .string("1.2.4")])
+        #expect(try C.Detail(item: item, payload: response).matchesReview(review) == false)
+        response["security"] = .object(["status": .string("unavailable")])
+        #expect(try C.Detail(item: item, payload: response).canInstall == false)
+    }
+
+    @Test func nativeSkillCategorySearchDoesNotClaimLocalInstallStateOrReuseUnrelatedCursor() throws {
+        typealias C = OpenClawDiscovery
+        let query = C.Query(kind: .skill, feed: .all, term: "", category: "development")
+        let page = try C.Page(["results": .array([.object([
+            "registry": .string("https://clawhub.ai"), "installRef": .string("@publisher/fixture"),
+            "displayName": .string("Fixture"), "categories": .array([.string("development")]),
+            "official": .boolean(false)])]), "nextCursor": .string("more-category-results")],
+            query: query, agent: "one")
+        let item = try #require(page.items.first)
+        #expect(item.installed == nil && item.eligible == nil && item.installable == false)
+        #expect(query.method == "skills.search")
+        #expect(try query.params(agent: "one", cursor: page.cursor) == [
+            "limit": .integer(40), "category": .string("development"), "cursor": .string("more-category-results")])
+        let textQuery = C.Query(kind: .skill, feed: .all, term: "fixture", category: nil)
+        #expect(throws: WorkspaceClientError.invalidRequest) {
+            try textQuery.params(agent: "one", cursor: page.cursor)
+        }
+    }
+}

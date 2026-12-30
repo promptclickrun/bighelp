@@ -196,3 +196,67 @@ final class MarketplaceUITests: BighelpUITestCase {
         try? shot.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
     }
 }
+
+extension MarketplaceUITests {
+    /// Opt-in real stock Gateway, using a disposable token and no paid provider calls.
+    @MainActor
+    func testOpenClawCatalogCategoriesAndFiltersFromAppsAndSkills() throws {
+        guard let path = ProcessInfo.processInfo.environment["BIGHELP_OPENCLAW_CATALOG_PROBE"] else {
+            throw XCTSkip("Set BIGHELP_OPENCLAW_CATALOG_PROBE to a disposable local OpenClaw probe")
+        }
+        let probe = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let address = try XCTUnwrap(probe["address"])
+        let token = try XCTUnwrap(probe["token"])
+        guard address.hasPrefix("http://127.0.0.1:") else { throw XCTSkip("Only run against a local scratch Gateway") }
+        let app = makeApp()
+        app.launchArguments += ["-test-no-configured-hosts", "-force-signed-out-onboarding"]
+        app.launch()
+        startHostSetupIfNeeded(app)
+        let software = app.buttons["host-setup.openclaw"]
+        if software.waitForExistence(timeout: 5) { software.tap() }
+        else if app.buttons["host-setup.change-software"].exists {
+            app.buttons["host-setup.change-software"].tap()
+            XCTAssertTrue(software.waitForExistence(timeout: 5)); software.tap()
+        }
+        let field = app.textFields["host-setup.address"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap(); field.typeText(address)
+        let connect = app.buttons.matching(NSPredicate(format: "identifier IN %@ AND label IN %@",
+            ["host-setup.connect-host", "host-setup.screen"], ["Continue", "Connect"])).firstMatch
+        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
+        connect.tap()
+        let key = app.secureTextFields["direct-hermes.token"]
+        XCTAssertTrue(key.waitForExistence(timeout: 30))
+        key.tap(); key.typeText(token)
+        for _ in 0..<5 where !(connect.exists && connect.isHittable) { app.swipeUp() }
+        connect.tap()
+        XCTAssertTrue(continueAfterConnecting(app, timeout: 60))
+        openSettings(in: app)
+        settingsRow("settings.apps", in: app).tap()
+        let plugins = app.buttons["marketplace.plugins"]
+        XCTAssertTrue(plugins.waitForExistence(timeout: 15)); plugins.tap()
+        let category = app.buttons["openclaw.discovery.categories"]
+        XCTAssertTrue(category.waitForExistence(timeout: 45))
+        category.tap()
+        let channels = app.buttons["Channels"].firstMatch
+        XCTAssertTrue(channels.waitForExistence(timeout: 5)); channels.tap()
+        let results = app.staticTexts["Results"]
+        XCTAssertTrue(results.waitForExistence(timeout: 30))
+        app.buttons["openclaw.discovery.sort"].tap()
+        app.buttons["Name"].firstMatch.tap()
+        app.buttons["openclaw.discovery.filter"].tap()
+        let official = app.buttons["Official only"].firstMatch
+        XCTAssertTrue(official.waitForExistence(timeout: 5)); official.tap()
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "native OpenClaw catalog category and filter"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let tabs = app.segmentedControls["openclaw.discovery.tabs"]
+        XCTAssertTrue(tabs.buttons["Installed"].exists)
+        tabs.buttons["Installed"].tap()
+        XCTAssertTrue(tabs.buttons["My bot’s tools"].exists)
+        tabs.buttons["My bot’s tools"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Tools reported for")).firstMatch.waitForExistence(timeout: 15))
+        app.terminate()
+    }
+}

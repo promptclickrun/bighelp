@@ -82,7 +82,7 @@ struct OpenClawComputerOperationsTests {
     /// A Gateway with three bots that makes, moves and removes them the way the real one did.
     private func bots(scopes: [String] = admin, folders: Folders? = nil, plugin: [String: Object]? = nil,
                       revision: (() -> String)? = nil, configExtra: Object = [:],
-                      jobs: [JSON] = [], active: [JSON] = [], failMutation: Bool = false)
+                      jobs: [JSON] = [], active: [JSON] = [], failMutation: Bool = false, delayedReload: Bool = false)
         throws -> (OpenClawScriptedGateway, DirectHermesProfileLifecycleClient) {
         let scripted = try OpenClawScriptedGateway(methods: ["agents.create", "agents.update", "agents.delete", "agents.files.list",
             "skills.status", "chat.send", "config.get", "config.patch", "cron.list"] + (plugin == nil ? [] : ["bighelp.preferences"]), scopes: scopes)
@@ -90,6 +90,8 @@ struct OpenClawComputerOperationsTests {
         scripted.agents = try #require(try OpenClawScriptedGateway.json(Self.roster).array)
         var saved = plugin ?? [:]
         var revisions = saved.mapValues { _ in 1 }
+        var reloadReads = 0
+        var removalWritten = false
         func index(_ id: JSON?) throws -> Int {
             try #require(scripted.agents.firstIndex { $0.object?["id"] == id })
         }
@@ -127,8 +129,10 @@ struct OpenClawComputerOperationsTests {
                     return (id, .object(["workspace": row.object?["workspace"] ?? .null]))
                 })
                 let source = configExtra.merging(["agents": .object(["entries": .object(entries)])]) { _, new in new }
+                if removalWritten { reloadReads += 1 }
+                let applied = delayedReload && removalWritten && reloadReads == 1 ? "pending" : "applied"
                 return .object(["valid": .boolean(true), "hash": .string(revision?() ?? "review"),
-                    "configRevisionHash": .string("applied"), "appliedConfigHash": .string("applied"),
+                    "configRevisionHash": .string("applied"), "appliedConfigHash": .string(applied),
                     "sourceConfig": .object(source)])
             case "cron.list":
                 #expect(params["agentId"] == .string("tidy"))
@@ -143,6 +147,7 @@ struct OpenClawComputerOperationsTests {
                 #expect(try OpenClawScriptedGateway.json(try #require(params["raw"]?.string)) ==
                     .object(["agents": .object(["entries": .object(["tidy": .null])])]))
                 if failMutation { throw DirectHermesError.disconnected(outcomeUnknown: true) }
+                removalWritten = true
                 scripted.agents.removeAll { $0.object?["id"] == .string("tidy") }
                 return .object(["ok": .boolean(true), "changedPaths": .array([.string("agents.entries.tidy")])])
             case "bighelp.preferences":
@@ -165,14 +170,14 @@ struct OpenClawComputerOperationsTests {
 
     /// A custom workspace or a guessed disposable suffix is never moved or
     /// deleted: only the exact reviewed config entry is removed.
-    @Test(arguments: ["sibling", "suffix", "ordinary", "nested"])
+    @Test(arguments: ["sibling", "suffix", "ordinary", "nested", "reload"])
     func safeRemovalPreservesEveryWorkspace(_ scenario: String) async throws {
         let folders = Folders()
         let sibling = "/home/sample/thesis-bighelp-deleted-tidy"
         if scenario == "sibling" || scenario == "suffix" {
             folders.files[sibling] = ["unrelated.md": 1_798_514_600_000]
         }
-        let (scripted, client) = try bots(folders: folders)
+        let (scripted, client) = try bots(folders: folders, delayedReload: scenario == "reload")
         var row = try #require(scripted.agents[2].object)
         if scenario == "suffix" { row["workspace"] = .string(sibling) }
         if scenario == "nested" {

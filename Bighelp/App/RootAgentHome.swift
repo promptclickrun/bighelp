@@ -134,7 +134,7 @@ extension RootShellView {
         }
         let originTab = appState.selectedTab
         let originPath = appState.path
-        let unavailable = {
+        let unavailable: @MainActor @Sendable () -> Void = {
             if needsMain {
                 actionErrorMessage = String(localized: "Couldn’t open this bot’s Main Chat. Try again.")
             } else {

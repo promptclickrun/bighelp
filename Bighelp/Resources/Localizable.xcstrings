@@ -1,6 +1,52 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "New chat for Bighelp tools": {
+      "comment": "OpenClaw Main Chat uses the native shared conversation. Its optional Bighelp companion tools require a private chat.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Neuer Chat für Bighelp-Tools"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New chat for Bighelp tools"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "新建聊天以使用 Bighelp 工具"
+          }
+        }
+      }
+    },
+    "Main Chat may be shared with other channels.": {
+      "comment": "OpenClaw Main Chat uses the native shared conversation. Its optional Bighelp companion tools require a private chat.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "Der Hauptchat kann mit anderen Kanälen geteilt werden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Main Chat may be shared with other channels."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "needs_review",
+            "value": "主聊天可能与其他渠道共享。"
+          }
+        }
+      }
+    },
     "%lld models": {
       "comment": "OpenClaw provider setup; draft translations awaiting fluent-speaker review.",
       "localizations": {

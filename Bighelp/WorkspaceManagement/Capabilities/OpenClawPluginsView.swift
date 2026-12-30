@@ -790,7 +790,10 @@ private struct OpenClawDiscoveryDetailView: View {
                     if let availability = detail.downloadability { LabeledContent("Downloadability", value: availability) }
                     if !detail.requirements.isEmpty { LabeledContent("Required setup", value: detail.requirements.joined(separator: ", ")) }
                 }
-                if let card = detail.card {
+                // Skills expose their instructions before the install action.
+                // Plugin READMEs can span many screens, so put their action
+                // next to the reviewed security/release details, not below it.
+                if selection.kind == .skill, let card = detail.card {
                     Section("About") { Text(verbatim: card).font(.footnote).textSelection(.enabled) }
                 }
                 if detail.canInstall && current.installed == false && model.service.active && model.service.secureTransport &&
@@ -815,6 +818,9 @@ private struct OpenClawDiscoveryDetailView: View {
                 NavigationLink("Manage installed plugin") { OpenClawPluginDetail(model: model.plugins, id: id) }
             }
             if let message { Text(message).foregroundStyle(.secondary) }
+            if selection.kind == .plugin, let card = detail?.card {
+                Section("About") { Text(verbatim: card).font(.footnote).textSelection(.enabled) }
+            }
         }
         .bighelpFormSurface()
         .navigationTitle(selection.name).navigationBarTitleDisplayMode(.inline)

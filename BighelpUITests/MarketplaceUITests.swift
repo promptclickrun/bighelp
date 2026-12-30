@@ -248,14 +248,19 @@ extension MarketplaceUITests {
         XCTAssertTrue(search.waitForExistence(timeout: 20)); search.tap(); search.typeText("Obsidian")
         let card = app.buttons["openclaw.discovery.item.ch_QG9ic2lkaWFuL29ic2lkaWFu"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 45)); card.tap()
+        let security = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@ AND label CONTAINS[c] %@", "Security scan", "clean")).firstMatch
+        XCTAssertTrue(security.waitForExistence(timeout: 45), "The real official listing verifies")
+        evidence("openclaw-obsidian-verified-listing", app)
         let install = app.buttons["openclaw.discovery.install"]
-        XCTAssertTrue(install.waitForExistence(timeout: 45), "The real official listing verifies")
+        for _ in 0..<4 where !(install.exists && install.isHittable) { app.swipeUp() }
+        XCTAssertTrue(install.waitForExistence(timeout: 10) && install.isHittable, "The install action follows the actual security/release review")
+        evidence("openclaw-obsidian-install-action", app)
         install.tap()
         let confirm = app.buttons["Install & enable"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10)); confirm.tap()
         let manage = app.buttons["Manage installed plugin"].firstMatch
-        for _ in 0..<8 where !(manage.exists && manage.isHittable) { app.swipeUp() }
         XCTAssertTrue(manage.waitForExistence(timeout: 180), "The open detail reconciles the installed manifest")
+        for _ in 0..<4 where !manage.isHittable { app.swipeUp() }
         XCTAssertFalse(install.exists, "Do not present another install after acceptance")
         XCTAssertTrue(app.staticTexts["Installed and enabled on this computer."].waitForExistence(timeout: 60))
         evidence("openclaw-obsidian-enabled-detail", app)

@@ -60,6 +60,7 @@ struct HermesProfileDeleteReview: Equatable, Sendable {
     let profile: HermesProfileLifecycleItem
     let active: HermesActiveProfileSnapshot
     fileprivate let reviewToken: Data
+    fileprivate let configRevision: String?
 }
 
 struct HermesProfileActivationReview: Equatable, Sendable {
@@ -288,7 +289,8 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         }
         return .init(
             profile: target, active: catalog.active,
-            reviewToken: try Self.reviewToken(target, active: catalog.active)
+            reviewToken: try Self.reviewToken(target, active: catalog.active),
+            configRevision: try await openClawRemovalRevision(profileID)
         )
     }
 
@@ -297,8 +299,6 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         retireProfileOwnership: @MainActor (HermesProfileLifecycleChange) async throws -> Void
     ) async throws -> HermesProfileLifecycleResult {
         try requireOwner()
-        // Reject stale actions before retiring the bot's chats or its local state.
-        guard !owner.isOpenClaw else { throw HermesProfileLifecycleError.rejected(OpenClawWorkspace.deletionUnavailable) }
         let current = try await catalog(selectedProfileID: reviewed.profile.id)
         let target = try Self.exactProfile(reviewed.profile.id, in: current)
         guard try Self.reviewToken(target, active: current.active) == reviewed.reviewToken else {
@@ -309,6 +309,10 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         }
         guard !Self.exact(target.id, current.active.activeProfileID) else {
             throw HermesProfileLifecycleError.activeDefaultProtected
+        }
+        // Recheck the exact configuration before retiring local ownership.
+        guard try await openClawRemovalRevision(target.id) == reviewed.configRevision else {
+            throw HermesProfileLifecycleError.reviewChanged
         }
         let change = HermesProfileLifecycleChange.deleted(profileID: target.id)
         try await retireProfileOwnership(change)
@@ -325,6 +329,7 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
         do {
             value = try await mutateHTTP(.init(
                 path: "/api/profiles/\(try Self.pathComponent(target.id))", method: .delete,
+                body: reviewed.configRevision.map { ["revision": .string($0)] },
                 maximumResponseBytes: 64 * 1_024, timeout: DirectHermesHTTP.longestRequestSeconds
             ))
         } catch {
@@ -340,6 +345,22 @@ final class DirectHermesProfileLifecycleClient: HermesProfileLifecycleManaging {
             throw HermesProfileLifecycleError.outcomeUnknown
         }
         return .init(change: change, catalog: readback, profile: nil)
+    }
+
+    private func openClawRemovalRevision(_ profile: String) async throws -> String? {
+        guard owner.isOpenClaw else { return nil }
+        let value: BighelpJSONValue
+        do {
+            value = try await requestHTTP(.init(
+                path: "/api/profiles/\(try Self.pathComponent(profile))/delete-review", method: .get,
+                maximumResponseBytes: 8 * 1_024))
+        } catch DirectHermesError.rpcRejected(code: 4030, let refusal) where refusal.openClaw {
+            throw HermesProfileLifecycleError.rejected(refusal.text ?? OpenClawWorkspace.deletionUnavailable)
+        }
+        guard let revision = value.object?["revision"]?.string, !revision.isEmpty else {
+            throw HermesProfileLifecycleError.invalidResponse
+        }
+        return revision
     }
 
     func prepareDefaultActivation(profileID: String) async throws -> HermesProfileActivationReview {

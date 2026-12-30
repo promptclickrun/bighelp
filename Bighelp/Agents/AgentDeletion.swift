@@ -4,6 +4,8 @@ import SwiftUI
 /// path: review, retire its chats, delete, then confirm it's gone and refresh
 /// the agent list. Absent where the connection can't delete profiles.
 struct AgentDeletionAction {
+    /// OpenClaw removes its reviewed Gateway agent entry, not the files.
+    var keepsHostData = false
     let run: @MainActor (_ profileID: String) async throws -> Void
 }
 
@@ -70,30 +72,35 @@ final class AgentDeletionRetiredChats {
 
 enum AgentDeletionPresentation {
     /// Hermes never deletes its default profile.
-    static func canDelete(_ agent: AgentProfile) -> Bool {
-        !agent.isDefault && agent.id != "default"
+    static func canDelete(_ agent: AgentProfile, keepsHostData: Bool = false) -> Bool {
+        !agent.isDefault && agent.id != "default" && (!keepsHostData || agent.id != "main")
     }
 
     static func title(_ agent: AgentProfile) -> String { "Delete \(agent.name)?" }
 
-    static func message(_ agent: AgentProfile) -> String {
-        "This permanently deletes \(agent.name) from your computer, including its instructions, memory, skills, settings and chats. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
+    static func message(_ agent: AgentProfile, keepsHostData: Bool = false) -> String {
+        if keepsHostData {
+            return "This removes \(agent.name) from your computer’s bot list. Its workspace, saved chats and other files stay on your computer. Its chats leave Bighelp and local unsent drafts are removed. Stop running work and remove its scheduled tasks first."
+        }
+        return "This permanently deletes \(agent.name) from your computer, including its instructions, memory, skills, settings and chats. A reply in progress is stopped and unsent drafts are removed. This can't be undone."
     }
 
     static func progress(_ agent: AgentProfile) -> String { "Deleting \(agent.name)…" }
 
-    static func errorMessage(_ error: any Error) -> String {
+    static func errorMessage(_ error: any Error, keepsHostData: Bool = false) -> String {
         switch error {
         case HermesProfileLifecycleError.currentProfileProtected:
-            "Hermes is running as this bot on this connection, so it can't be deleted from here."
+            keepsHostData ? "This computer's main or default bot cannot be removed." :
+                "Hermes is running as this bot on this connection, so it can't be deleted from here."
         case HermesProfileLifecycleError.activeDefaultProtected:
             "This bot is your computer's default. Make another bot the default first, in its Advanced Options › Manage bots."
         case HermesProfileLifecycleError.reviewChanged:
             "This bot changed while it was being deleted. Try again."
         case HermesProfileLifecycleError.outcomeUnknown:
-            BighelpPlatform.isMac
-                ? "Hermes didn't confirm the deletion. Refresh the list before trying again."
-                : "Hermes didn't confirm the deletion. Pull down to refresh the list before trying again."
+            keepsHostData ? "The Gateway didn't confirm the removal. Refresh the list before trying again." :
+                BighelpPlatform.isMac
+                    ? "Hermes didn't confirm the deletion. Refresh the list before trying again."
+                    : "Hermes didn't confirm the deletion. Pull down to refresh the list before trying again."
         default:
             (error as? LocalizedError)?.errorDescription ?? "The bot couldn't be deleted. Try again."
         }

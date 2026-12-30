@@ -91,6 +91,8 @@ final class OpenClawGateway {
                 }
                 workspace.sharedAvailable = methods.contains("bighelp.preferences") && canSend
                 workspace.canRenameAgents = scopes.contains("operator.admin") && methods.contains("agents.update")
+                workspace.canRemoveAgents = scopes.contains("operator.admin") &&
+                    methods.isSuperset(of: ["config.get", "config.patch", "cron.list", "sessions.list"])
                 guard scopes.contains("operator.read") || scopes.contains("operator.admin"),
                       methods.isSuperset(of: ["agents.list", "sessions.list", "chat.history"]) else {
                     throw DirectHermesError.unsupportedAuthentication

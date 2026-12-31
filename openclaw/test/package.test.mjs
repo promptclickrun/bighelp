@@ -13,6 +13,7 @@ test("the repository root is the same OpenClaw plugin as the manual subdirectory
   assert.ok(reviewed);
   assert.deepEqual([...reviewed[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).sort(), root.contracts.tools.toSorted());
   const pkg = await json("../../package.json");
+  assert.equal(pkg.version, (await json("../package.json")).version);
   assert.equal(pkg.name, "@bighelp/openclaw");
   assert.deepEqual(pkg.openclaw.extensions, ["./openclaw/index.mjs"]);
 });

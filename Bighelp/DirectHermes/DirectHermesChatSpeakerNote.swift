@@ -10,6 +10,7 @@ struct ChatSpeaker: Equatable, Sendable {
 /// talking with when several people share one host.
 @MainActor
 protocol ChatSpeakerNoting: AnyObject, Sendable {
+    var supportsOpenClawMain: Bool { get }
     /// Who a note sent now would name; nil while there's no one to name (no person ID yet).
     var speaker: ChatSpeaker? { get }
     /// Says who's about to send. Returns who the host took the note for, or nil when it didn't.
@@ -43,6 +44,8 @@ final class DirectHermesChatSpeakerNote: ChatSpeakerNoting {
         self.personID = personID
         self.pluginFeatures = pluginFeatures
     }
+
+    var supportsOpenClawMain: Bool { pluginFeatures().contains("bighelp-openclaw-main-v1") }
 
     var speaker: ChatSpeaker? {
         guard let person = personID(), BighelpPersonID.isValid(person) else { return nil }
@@ -100,9 +103,10 @@ extension DirectHermesConversationClient {
     /// the speaker. Later turns read the note when they reach the model, well after the message
     /// lands, so they go at once (a far host added round trips to each).
     func noteSpeaker() async {
-        // OpenClaw's Main Chat may also carry messages from channels. The private
-        // Bighelp companion deliberately excludes it from speaker notes and tools.
-        guard workspaceRecord?.isMainChat != true, let speakerNote, let speaker = speakerNote.speaker else { return }
+        // Updated companions check the physical Main Chat and reject shared sessions.
+        // Older ones cannot take the note, so skip the first-turn wait there.
+        guard let speakerNote, workspaceRecord?.isMainChat != true || speakerNote.supportsOpenClawMain,
+              let speaker = speakerNote.speaker else { return }
         let agentID = profile, storedID = storedID, generation = generation
         let note = Task { @MainActor [weak self] in
             // A failed or refused note, or one that lands after the chat moved to another
@@ -114,7 +118,8 @@ extension DirectHermesConversationClient {
         let known = notedSpeaker.map {
             $0.storedID == storedID && $0.generation == generation && $0.speaker == speaker
         } ?? false
-        guard projection.items.isEmpty || !known else { return }
+        // Each Main Chat turn needs fresh Gateway sharing evidence before tools can be listed.
+        guard workspaceRecord?.isMainChat == true || projection.items.isEmpty || !known else { return }
         let wait = Self.speakerNoteWait
         // Whichever ends first lets the message go: the note, or the wait. A note
         // still running after that finishes on its own.

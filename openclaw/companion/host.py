@@ -232,7 +232,7 @@ class Host:
         features = [
             "native-context-v1", "serving-profile-v1", "native-card-templates-v1",
             "native-wiki-v1", "native-wiki-disconnect-v1",
-            "bighelp-openclaw-cards-v1", "bighelp-openclaw-notifications-v1",
+            "bighelp-openclaw-cards-v1", "bighelp-openclaw-notifications-v1", "bighelp-openclaw-main-v1",
             "native-agent-board-v1", "native-agent-board-feedback-v1", "native-agent-board-answers-v1",
             "native-goal-categories-v1", "native-agent-board-goal-categories-v1",
             "native-agent-board-files-v1", "native-people-v1", "native-card-objects-v1",

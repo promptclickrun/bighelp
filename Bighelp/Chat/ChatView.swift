@@ -1209,8 +1209,7 @@ struct ChatView: View {
         }
     }
 
-    /// Main Chat may be shared by OpenClaw channels. Companion tools only run in
-    /// private Bighelp chats, so make the existing explicit New Chat action discoverable.
+    /// Keep a private alternative discoverable when OpenClaw channels share Main Chat.
     @ViewBuilder
     private var newChatItems: some View {
         if model.isOpenClawMainChat {

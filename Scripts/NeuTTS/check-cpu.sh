@@ -1,0 +1,56 @@
+#!/bin/bash
+# Linux, Swift 6, OpenSSL headers, ffmpeg/flite and strace. Use only an approved, local pack.
+set -euo pipefail
+umask 077
+repo=$(cd "$1" && pwd)
+build=$(cd "$2" && pwd)
+pack=$(cd "$3" && pwd)
+manifest=$4
+mode=${5:-speech}
+[[ "$mode" == speech || "$mode" == import-only ]] || exit 2
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp "$manifest" "$work/NeuApproved.json"
+cp "$pack/LICENSE" "$work/NeuTerms.txt"
+cp Bighelp/Resources/NeuPresets.json "$work/"
+cat >"$work/module.modulemap" <<MAP
+module Hash { header "/usr/include/openssl/sha.h" link "crypto" export * }
+module NeuTTS { header "$repo/runtime/include/neutts.h" link "neutts" export * }
+MAP
+cat >"$work/platform.swift" <<'SWIFT'
+import Foundation
+import Hash
+enum SHA256 {
+    static func hash(data: Data) -> [UInt8] {
+        var output = [UInt8](repeating: 0, count: 32)
+        _ = data.withUnsafeBytes { Hash.SHA256($0.bindMemory(to: UInt8.self).baseAddress, data.count, &output) }
+        return output
+    }
+}
+extension URL {
+    static let applicationSupportDirectory = Bundle.main.bundleURL.appending(path: "support")
+    func startAccessingSecurityScopedResource() -> Bool { false }
+    func stopAccessingSecurityScopedResource() {}
+}
+SWIFT
+# Substitute only Apple resource discovery and platform file APIs. Keep verification and the adapter.
+sed -e '/import CryptoKit/d' -e 's/#if canImport(NeuTTS).*/#if os(Linux)/' \
+    -e 's/Bundle(identifier:.*withExtension: nil)/Optional(URL(fileURLWithPath: CommandLine.arguments[5]))/' \
+    -e '/var values = URLResourceValues()/d' -e '/isExcludedFromBackup/d' -e '/try directory.setResourceValues/d' \
+    -e '/var directory = root/d' -e 's/\.atomic, .completeFileProtection/.atomic/' \
+    Bighelp/Voice/NeuTTS/NeuInstall.swift > "$work/install.swift"
+swiftc -O -swift-version 6 -I "$work" -L "$build" -lneutts "$work"/{platform,install}.swift \
+    Bighelp/Voice/NeuTTS/{NeuLibrary,NeuNative,NeuPCM}.swift Scripts/NeuTTS/CPU/main.swift -o "$work/check"
+words="The morning sun shines on the garden. Today we will plant some flowers beside the old apple tree."
+if [[ $mode == speech && -f "$pack/neutts-voice-encoder-q8_0.gguf" ]]; then
+    ffmpeg -v error -f lavfi -i "flite=text='$words':voice=slt" -ar 16000 -ac 1 -f f32le "$work/fixture.pcm"
+fi
+# Isolate the local voice library. Refuse any external socket creation while monitoring the adapter.
+HOME="$work" XDG_DATA_HOME="$work" TMPDIR="$work" LD_LIBRARY_PATH="$build:${LD_LIBRARY_PATH:-}" \
+    strace -f -qq -e trace=network -e inject=socket:error=EACCES -o "$work/network" \
+    "$work/check" "$pack" "$mode" "$work/fixture.pcm" "$words" "$build/neutts-data"
+if grep -Eq 'AF_INET|connect\(|sendto\(|sendmsg\(' "$work/network"; then
+    echo "Unexpected network attempt" >&2
+    exit 1
+fi
+echo "No outbound network calls observed"

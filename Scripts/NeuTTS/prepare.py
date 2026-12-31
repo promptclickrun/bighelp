@@ -7,6 +7,8 @@ import argparse
 import hashlib
 import json
 import pathlib
+import shutil
+import tempfile
 import re
 import subprocess
 
@@ -15,7 +17,29 @@ parser = argparse.ArgumentParser()
 parser.add_argument("upstream", type=pathlib.Path)
 parser.add_argument("approved_sums", type=pathlib.Path)
 parser.add_argument("--reviewed-sha256", required=True)
+parser.add_argument("--private-pack", type=pathlib.Path,
+                    help="Prepare a new, local import folder outside the source tree")
+parser.add_argument("--encoder", action="store_true")
+parser.add_argument("--japanese", action="store_true")
+parser.add_argument("--manifest-only", type=pathlib.Path, help="Write verification inputs for offline tests only")
 args = parser.parse_args()
+model_revision = "63e0677cc343cc022d7ed74c61530c768868de39"
+assets = args.approved_sums.resolve().parent
+for target in (args.private_pack, args.manifest_only):
+    if target and (target.resolve().is_relative_to(pathlib.Path.cwd()) or target.exists()):
+        raise SystemExit("Choose a new private path outside the checkout")
+
+def notice(*names):
+    for name in names:
+        path = assets / name
+        if path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= 262144:
+            return path.read_text()
+    raise SystemExit("Missing official " + names[0])
+
+license_text = notice("LICENSE", "LICENSE.md")
+third_party = notice("THIRD_PARTY_NOTICES", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.txt")
+if "NeuTTS" not in license_text or "1.1" not in license_text:
+    raise SystemExit("Expected NeuTTS Open License 1.1")
 raw = args.approved_sums.read_bytes()
 if len(raw) > 262144 or hashlib.sha256(raw).hexdigest() != args.reviewed_sha256:
     raise SystemExit("Wrong SHA256SUMS revision")
@@ -29,9 +53,11 @@ def upstream(path):
 base = {"neutts-backbone-q8_0.gguf", "neutts-decoder-q8_0.gguf"}
 hashes = {}
 for line in raw.decode().splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
     digest, path = line.split(maxsplit=1)
     path = path.removeprefix("*").removeprefix("./")
-    if path in base or path == "neutts-voice-encoder-q8_0.gguf" or re.fullmatch(r"japanese/[a-zA-Z0-9_\-]+\.[a-z]+", path):
+    if path in base or path == "neutts-voice-encoder-q8_0.gguf" or re.fullmatch(r"japanese/[a-zA-Z0-9_][a-zA-Z0-9_.-]*", path):
         if path in hashes or not re.fullmatch("[0-9a-f]{64}", digest):
             raise SystemExit("Invalid manifest")
         hashes[path] = digest
@@ -47,14 +73,56 @@ for key, item in voices.items():
     hashes[path] = hashlib.sha256(upstream(path)).hexdigest()
 if len(words) != 20:
     raise SystemExit("Unexpected voice catalog")
+dictionary = [name for name in hashes if name.startswith("japanese/")]
+if dictionary and (len(dictionary) != 9 or "japanese/sys.dic" not in dictionary):
+    raise SystemExit("Partial Japanese dictionary manifest")
+if args.japanese and not dictionary:
+    raise SystemExit("Missing Japanese dictionary")
+encoder = "neutts-voice-encoder-q8_0.gguf"
+if args.encoder and encoder not in hashes:
+    raise SystemExit("Missing encoder")
+
+notices = ["NeuTTS Mini 1 · Neuphonic · " + model_revision, license_text, third_party,
+           upstream("VOICES.md").decode()]
+if args.private_pack:
+    target = args.private_pack.resolve()
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        stage = pathlib.Path(directory) / "models"
+        stage.mkdir(mode=0o700)
+        for name, expected in hashes.items():
+            if (name == encoder and not args.encoder) or (name in dictionary and not args.japanese):
+                continue
+            dest = stage / name
+            dest.parent.mkdir(exist_ok=True)
+            if name.endswith(".mtv"):
+                dest.write_bytes(upstream(name))
+            else:
+                src = assets / name
+                if src.is_symlink() or not src.resolve().is_relative_to(assets) or not src.is_file():
+                    raise SystemExit("Missing authorized asset " + name)
+                shutil.copyfile(src, dest)
+            with dest.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise SystemExit("Digest mismatch for " + name)
+            if name in dictionary and dest.name.upper().startswith(("COPY", "LICENSE", "NOTICE")):
+                notices.append(dest.read_text())
+        (stage / "LICENSE").write_text(license_text)
+        (stage / "THIRD_PARTY_NOTICES.md").write_text(third_party)
+        (stage / "VOICES.md").write_bytes(upstream("VOICES.md"))
+        stage.rename(target)
+manifest = json.dumps({"revision": model_revision, "hashes": hashes, "transcripts": words}, ensure_ascii=False)
+if args.manifest_only:
+    args.manifest_only.write_text(manifest)
+    raise SystemExit(0)
 output = pathlib.Path("build/NeuTTS")
 output.mkdir(parents=True, exist_ok=True)
-(output / "NeuApproved.json").write_text(json.dumps({"hashes": hashes, "transcripts": words}, ensure_ascii=False))
+(output / "NeuApproved.json").write_text(manifest)
+(output / "NeuTerms.txt").write_text("\n\n".join(notices))
 framework = repo / "runtime/dist/apple/NeuTTS.xcframework"
 if not (framework / "Info.plist").is_file():
     raise SystemExit("Build upstream iOS framework first, with telemetry disabled")
 spec = {"include": ["project.yml"], "name": "BighelpNeuLocal",
         "targets": {"Bighelp": {"dependencies": [{"framework": str(framework), "embed": True,
                                                   "destinationFilters": ["iOS"]}],
-                                "sources": [{"path": "build/NeuTTS/NeuApproved.json"}]}}}
+                                "sources": [{"path": "build/NeuTTS/NeuApproved.json"}, {"path": "build/NeuTTS/NeuTerms.txt"}]}}}
 pathlib.Path(".neu-local.json").write_text(json.dumps(spec))

@@ -8,8 +8,10 @@ uploader or executable download is included.
 The [model card](https://huggingface.co/neuphonic/neutts-mini-1) requires individual acceptance.
 The [upstream license](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/LICENSE)
 has redistribution conditions in section 4 and a commercial-use restriction in section 5. The
-maintainer has confirmed noncommercial use. The exact gated terms, authorized artifact hashes
-and a licensed Apple framework still need verification. Keep the private build overlay out of releases pending review. An account's access alone does not establish app distribution rights.
+maintainer has confirmed noncommercial use and official model access. The coordinating session
+reviewed the gated license and verified the files at model revision
+`63e0677cc343cc022d7ed74c61530c768868de39`. Independent verification of those files in this
+workspace and an Apple framework build are outstanding. Keep the private build overlay out of releases pending review. An account's access alone does not establish app distribution rights.
 
 The conditional C adapter follows the [Swift guide](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/runtime/swift/README.md).
 If authorized, an Apple build must link an approved framework with reporting compiled out
@@ -31,17 +33,26 @@ after deletion fails closed and prompts for another voice in the picker.
 
 ## Private iOS development after license review
 
-Use only with a separately authorized upstream checkout at the revision above and the publisher's
-SHA256SUMS for the approved model revision. Review the digest independently. The app never
+Use Python 3.11 or later, the runtime checkout at `dfd1c3c88297c190f69ca6b7f7b3431373a211fa`
+and the publisher's SHA256SUMS at the model revision above. The runtime checkout's default model
+revision differs. Use the reviewed local files explicitly. Place LICENSE, THIRD_PARTY_NOTICES,
+the CPU files and any requested optional files beside SHA256SUMS. Check the manifest digest
+independently. Choose a new private folder outside the repository for PRIVATE_PACK. The app never
 trusts a manifest supplied by the file picker. Do not commit generated files or credentials.
 
 ```sh
 (cd "$NEUTTS/runtime" && NEUTTS_TELEMETRY_DEFAULT=-1 NEUTTS_TELEMETRY_URL='' \
     scripts/build_apple.sh --slices "ios ios-sim")
-python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST"
+python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
+    --private-pack "$PRIVATE_PACK" --encoder --japanese
 xcodegen generate --spec .neu-local.json
 ```
 
+Omit `--encoder` for presets alone or `--japanese` without the dictionary. The builder checks each
+requested model file and copies the pinned 20 official voice files from git, with their credits.
+It preserves the model license, third-party notices and any dictionary COPYING notices for
+Settings → Voice → NeuTTS Mini 1 → License and notices. The upstream framework carries its own
+runtime licenses. Only transfer the prepared folder privately to the authorized test device.
 Use the separate BighelpNeuLocal project, Bighelp target. It signs a manifest of file digests plus
 stock reference transcripts and embeds the framework. No weights or voice encodings go into the
 project. Preserve all framework notices and the upstream recording credits. For this private build,
@@ -79,3 +90,28 @@ Run `Scripts/NeuTTS/native-smoke.sh "$NEUTTS/runtime" "$BUILD_DIR"` from the app
 Swift 6.2 linked the production adapter against upstream 2.1.0 and confirmed reporting was off,
 the endpoint was empty, the missing backbone was rejected and the absent encoder was unavailable.
 This check needs no gated assets and produces no audio.
+
+
+## Offline CPU integration
+
+For Linux with the telemetry-disabled build above, Swift 6, OpenSSL headers, ffmpeg with flite
+and strace, prepare a fresh test folder and manifest outside the checkout. No framework is required.
+
+```sh
+python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
+    --private-pack "$PRIVATE_PACK" --encoder --japanese --manifest-only "$PRIVATE_MANIFEST"
+Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" speech
+```
+
+The script substitutes Linux resource lookup, digest and file-protection APIs in a scratch copy
+of the installer. It links NeuNative, NeuPCM and NeuLibrary directly. It blocks socket creation
+during the run and checks for outbound calls. Speech mode measures first PCM packet and total
+time per supported preset, interrupts after one packet, replays offline, and exercises enrollment
+and reloading with a generated English flite sample if an encoder is present. The sink checks
+finite, non-silent samples. It does not assess pronunciation, perceived similarity or speaker output.
+
+Only `import-only` ran in this workspace. Both the full and base layouts used the real pinned
+20 preset files and the public CPU library with synthetic placeholders for model data and notices
+from the public source checkout. A nine-file synthetic dictionary including COPYING exercised
+the import allowlist. Both layouts passed cold reopen, removal and socket checks. No gated bytes
+transferred here, so no inference timing, real streaming cancellation or clone results are available.

@@ -26,7 +26,11 @@ struct NeuVoicesView: View {
             if NeuInstall.available {
                 Section("Personal model files") {
                     Link("Check access and license terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
-                    Text("Use your own approved download from Neuphonic. Include the official preset files. The encoder is optional. Files are checked and stored only here.")
+                    Text("Choose your verified Mini 1 folder with all 20 presets (about 80 MB). Add the encoder for custom voices (49 MB) or the Japanese dictionary (107 MB). Files stay on this device.")
+                    if let runtime {
+                        Text(runtime.hasEncoder ? "Voice encoder installed" : "Presets only")
+                        Text(runtime.languages.contains("ja") ? "Japanese available" : "Japanese dictionary missing")
+                    }
                     Toggle("I accepted the model terms and have permission to use these files.", isOn: $licensed)
                     if installing {
                         Button("Cancel import") { stop() }
@@ -103,6 +107,14 @@ struct NeuVoicesView: View {
             if let error { Text(error) }
             if work != nil && !installing { Button("Stop preview") { stop() } }
             Section("Credits") {
+                if let terms = Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") {
+                    NavigationLink("License and notices") {
+                        ScrollView {
+                            Text((try? String(contentsOf: terms, encoding: .utf8)) ?? "License unavailable")
+                                .font(.footnote).textSelection(.enabled).padding()
+                        }.navigationTitle("NeuTTS Mini 1")
+                    }
+                }
                 Link("Recordings and licenses", destination: URL(string: "https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/neutts/voices/VOICES.md")!)
             }
         }

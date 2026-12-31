@@ -6,13 +6,14 @@ import CryptoKit
 actor NeuInstall {
     static let shared = NeuInstall()
     private struct Approval: Decodable {
+        let revision: String
         let hashes: [String: String]
         let transcripts: [String: String]
     }
     private static let manifest = Bundle.main.url(forResource: "NeuApproved", withExtension: "json")
     static var available: Bool {
         #if canImport(NeuTTS) && os(iOS) && !targetEnvironment(macCatalyst)
-        manifest != nil
+        manifest != nil && Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") != nil
         #else
         false
         #endif
@@ -29,12 +30,13 @@ actor NeuInstall {
     func resolve(importing source: URL? = nil) throws -> any NeuRuntime {
         #if canImport(NeuTTS) && os(iOS) && !targetEnvironment(macCatalyst)
         if source == nil, let cached { return cached }
-        guard let manifest = Self.manifest,
+        guard Self.available, let manifest = Self.manifest,
               let frontend = Bundle(identifier: "com.neuphonic.NeuTTS")?.url(forResource: "neutts-data", withExtension: nil)
         else { throw NeuError.unavailable }
         let approval = try JSONDecoder().decode(Approval.self, from: Data(contentsOf: manifest))
         let required = ["neutts-backbone-q8_0.gguf", "neutts-decoder-q8_0.gguf"]
-        guard required.allSatisfy({ approval.hashes[$0] != nil }), approval.hashes.count <= 128
+        guard approval.revision == "63e0677cc343cc022d7ed74c61530c768868de39",
+              required.allSatisfy({ approval.hashes[$0] != nil }), approval.hashes.count <= 128
         else { throw NeuError.unavailable }
         let manager = FileManager.default
         var directory = root

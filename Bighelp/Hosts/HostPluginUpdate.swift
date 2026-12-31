@@ -122,7 +122,7 @@ final class HostPluginUpdateModel {
 
     /// Installs the newest release. Returns true when the new files are in place.
     func update() async -> Bool {
-        guard state == .updateAvailable, let pin = release?.pin, let registry,
+        guard state == .updateAvailable, let release, let registry,
               let connection = currentConnection() else { return false }
         guard let lock = registry.beginPluginManagement(hostID: hostID) else {
             message = "Another plugin change is running on this computer. Try again in a moment."
@@ -130,26 +130,25 @@ final class HostPluginUpdateModel {
         }
         defer { registry.endPluginManagement(hostID: hostID, owner: lock) }
         state = .updating
-        message = "Installing Bighelp plugin \(latestVersion ?? "")…"
+        message = "Installing Bighelp plugin \(release.version)…"
         var updateFailed = false
-        do { _ = try await connection.workspace.managePlugins(pin.updateParameters) } catch { updateFailed = true }
+        do { _ = try await connection.workspace.managePlugins(release.pin.updateParameters) } catch { updateFailed = true }
         // Trust what the host now reports, not the install call's outcome.
-        guard let installed = try? await installedPlugin(connection.workspace), installed.found else {
+        guard let installed = try? await installedPlugin(connection.workspace) else {
             fail(updateFailed
                  ? "The update didn't finish. Check your computer connection and try again."
                  : "Bighelp couldn't confirm the update. Check again in a moment.")
             return false
         }
         installedVersion = installed.version
-        guard installed.pinnedSHA == pin.revision
-                || Self.state(installed: installed.version, running: nil, latest: latestVersion) != .updateAvailable else {
-            fail("The computer still has version \(installed.version ?? "unknown"). Try the update again.")
+        guard Self.confirmsUpdate(installed, to: release) else {
+            fail("Bighelp couldn't confirm the update. Check again in a moment.")
             return false
         }
         state = .restartNeeded
         message = canRestartHost
-            ? "Installed \(installed.version ?? latestVersion ?? "the update"). Restart Hermes to start using it."
-            : Self.restartOnComputerMessage(installed: installed.version ?? latestVersion, running: runningVersion)
+            ? "Installed \(release.version). Restart Hermes to start using it."
+            : Self.restartOnComputerMessage(installed: release.version, running: runningVersion)
         return true
     }
 
@@ -282,12 +281,13 @@ final class HostPluginUpdateModel {
             // Only a missing route says the dashboard hasn't loaded the plugin; a dropped answer says nothing.
             if case WorkspaceClientError.unavailable(.pluginRequired) = error { isLoaded = false } else { isLoaded = true }
         }
-        guard let installed = try? await installedPlugin(connection.workspace) else {
+        let installed: HostInstalledPlugin?
+        do { installed = try await installedPlugin(connection.workspace) } catch {
             fail("Bighelp couldn't read this computer's plugins. Check again in a moment.")
             return
         }
-        installedVersion = installed.version
-        guard installed.found else {
+        installedVersion = installed?.version
+        guard let installed else {
             state = .notInstalled
             message = "The Bighelp plugin isn't installed on this computer."
             return
@@ -319,16 +319,13 @@ final class HostPluginUpdateModel {
         }
     }
 
-    private struct Installed {
-        let found: Bool
-        let version: String?
-        let pinnedSHA: String?
+    private func installedPlugin(_ workspace: DirectHermesWorkspaceStore) async throws -> HostInstalledPlugin? {
+        try HostInstalledPlugin.decodeList(await workspace.managePlugins(["action": .string("list")])).first
     }
 
-    private func installedPlugin(_ workspace: DirectHermesWorkspaceStore) async throws -> Installed {
-        let rows = try HostInstalledPlugin.decodeList(await workspace.managePlugins(["action": .string("list")]))
-        guard let row = rows.first else { return Installed(found: false, version: nil, pinnedSHA: nil) }
-        return Installed(found: true, version: row.version, pinnedSHA: row.pinnedSHA)
+    /// A lost install reply is recoverable only when the computer confirms the release we asked for.
+    static func confirmsUpdate(_ installed: HostInstalledPlugin, to release: PluginRelease) -> Bool {
+        installed.configuredEnabled && installed.pinnedSHA == release.pin.revision && installed.version == release.version
     }
 
     /// Waits for the restarted process to accept connections again (up to ~90 s).

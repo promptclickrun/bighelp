@@ -1,9 +1,11 @@
 # Take turns with local transcription
 
 Settings → Voice → Take turns → Listens with → TinyASR. Choose a language and download its pack.
-English, Spanish, Italian and Portuguese share one file. French and German share another.
-Both use Silero VAD. The two models and detector total under 77 MB on disk. Remove all packs
-from the same page. Downloads use a fixed Git revision and signed-in-app size and SHA-256
+All 38 recognition packs at the pinned revision are available on demand. The engine lists
+94 distinct codes including scripts and dialects. English, Persian and Bengali have a second picker
+for overlapping packs. English still defaults to the English, Spanish, Italian and Portuguese pack.
+All share Silero VAD. Keep up to four packs plus the detector (under 203 MB installed).
+Remove individual packs or clear all on the same page. Removing a shared pack affects all its languages. Downloads use a fixed Git revision and signed-in-app size and SHA-256
 metadata. The app checks decompressed data before writing and again before inference. No executable
 model updates, automatic language detection, account changes or audio uploads. A normal turn still
 sends the finished text to the configured agent and may use paid inference and speech synthesis.
@@ -63,13 +65,62 @@ list.” These three phrases do not estimate general accuracy. No microphone, ne
 or battery measurement. No physical device or account audio was used.
 
 The release Rust archive cross-compiled on Linux for all six targets listed above.
-With a Linux SHA-256 compatibility layer the Swift loader decompressed both packs and Silero,
-verified offline reuse and rejected tampering. Each language opened and returned no words on silence.
+The pinned GitHub inventory and all 39 HEAD responses matched the expected URLs and compressed sizes.
+Cached archives matched the pinned Git blob IDs. No additional pack downloads were needed.
+With a Linux SHA-256 compatibility layer the Swift loader decompressed the 38 packs and Silero,
+verified offline reuse and rejected tampering. The native engine reported 100 pack and language
+combinations. On one second of digital silence, seven originally produced spurious final words.
+The adapter now requires three 10 ms frames at or above −60 dBFS before it exposes text or an endpoint.
+All 100 combinations then returned empty previews and finals with no endpoint.
+This filters digital silence and isolated clicks. It cannot distinguish speech from noisy rooms.
+The English benchmark rerun kept the same errors and audio positions. Timing above is the initial run.
 An isolated Swift harness with platform stubs exercised both speech choices and confirmed that
 releasing the microphone waits for the second pass. A stale final after cancellation and restart
 did not create a turn.
 
+## Offline catalog regression
+
+With cached gzip archives from the pinned checkout and a macOS Rust host, the following checks
+only files present locally. Supply Silero and at least one recognition pack. The script never installs
+packs or downloads missing files. It checks size, SHA-256, corruption, native code lists and silence.
+
+```sh
+export CARGO_TARGET_DIR="$(mktemp -d)"
+cargo build --manifest-path Vendor/TinyASR/Cargo.toml --frozen --features c-api --release -j 1
+swiftc -swift-version 6 -O -I Vendor/TinyASR/include -L "$CARGO_TARGET_DIR/release" \
+  Bighelp/Voice/TinyRecognizer.swift Bighelp/Voice/TinyPacks.swift Scripts/TinyASR/Catalog/main.swift \
+  -o "$CARGO_TARGET_DIR/catalog"
+"$CARGO_TARGET_DIR/catalog" "$LOCAL_TINYASR_CHECKOUT/models"
+```
+
 ## Apple validation still required
+
+Use an isolated checkout with packages available, Xcode with the target SDKs and the Rust targets
+above. Run `Scripts/voice-apple-check.sh check` first. Review memory, load, free disk, active builds
+and booted simulators. Run the following phases individually, stopping on resource pressure or error.
+Never overlap with another simulator job. The script blocks when the one-minute load reaches half
+the logical core count, free disk is below 30 GiB, free memory is below 25%, or a simulator or build
+is active. It creates and removes only its own disposable simulator. Review each test count and
+screenshots under `~/Library/Developer/BighelpVoiceChecks` before starting the next phase.
+
+```sh
+Scripts/voice-apple-check.sh ios
+Scripts/voice-apple-check.sh catalyst
+Scripts/voice-apple-check.sh mac
+Scripts/voice-apple-check.sh vision
+xcrun simctl list runtimes available
+Scripts/voice-apple-check.sh phone "$IOS_RUNTIME_ID"
+Scripts/voice-apple-check.sh duo com.apple.CoreSimulator.SimRuntime.iOS-27-1
+Scripts/voice-apple-check.sh ipad "$IOS_RUNTIME_ID"
+```
+
+Use the full installed iOS runtime identifier for the phone and iPad. The Duo starts folded.
+A third argument can override the device type suffix. The Mac voice app is Catalyst. The separate
+BighelpMac scheme checks the desktop companion. The four build phases disable signing.
+The phone phase runs fixture tests for both harnesses, the existing voice default, interim speech,
+local finalization and replay. The UI tests navigate from the demo chat to Voice settings and
+choose TinyASR without downloading. Confirm both toggle states, visible controls and unclipped
+labels, including on the Duo cover. No actual account or provider connection is required.
 
 On a Mac run VoiceModelTests, LocalVoiceTurnTests, ChatReplyReaderTests, StreamingReaderTests,
 DirectHermesVoiceClientTests, OpenClaw speech tests, TeamCallTests and OnDeviceVoiceTests.

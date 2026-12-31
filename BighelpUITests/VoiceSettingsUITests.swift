@@ -5,10 +5,15 @@ import XCTest
 final class VoiceSettingsUITests: BighelpUITestCase {
     @MainActor
     func testOfflinePackAndInterimOptInAreReachableWithoutDownloading() {
-        let app = launch("light", extra: ["-bighelp.voice.transcription", "tinyASR",
-            "-loopdy.voice.conversation-mode", "turnBased", "-bighelp.voice.speakInterim", "NO"])
+        let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
         XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
         openVoiceSettings(app)
+        let transcription = app.buttons["voice.settings.transcription"]
+        XCTAssertTrue(transcription.waitForExistence(timeout: 5))
+        transcription.tap()
+        let offline = app.buttons["TinyASR (offline)"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 5))
+        offline.tap()
         let pack = app.buttons["voice.settings.tiny-pack"]
         for _ in 0..<8 where !pack.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(pack.isHittable)

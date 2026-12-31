@@ -547,7 +547,10 @@ export function register(api, sdk) {
     // A worker started since the turn began doesn't know the chat yet.
     await runtime.worker.call({ op: "session", ...binding }, 3000);
     return await runtime.worker.call({ op: "event", ...binding, name, runId, ...fields }, 3000);
-  }).catch(() => api.logger.warn("Bighelp companion observer unavailable"));
+  }).catch(() => {
+    // Stopping or replacing this Gateway closes pending observer calls intentionally.
+    if (workers.get(key) === runtime) api.logger.warn("Bighelp companion observer unavailable");
+  });
 
   // Never pass arbitrary tool arguments or results to observers.
   function hook(eventName, observe, everyRun) {

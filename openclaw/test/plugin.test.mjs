@@ -991,6 +991,29 @@ const gone = async pid => {
   assert.fail("the worker is still running");
 };
 
+test("only a live Gateway warns when an outstanding observer fails", real, async t => {
+  const { plugin: p } = await launch(t, false);
+  p.log = [];
+  const call = Worker.prototype.call;
+  let fail;
+  t.mock.method(Worker.prototype, "call", function (message, ...rest) {
+    if (message.op === "event" && message.name === "tool_end") {
+      return new Promise((_, reject) => { fail = reject; });
+    }
+    return call.call(this, message, ...rest);
+  });
+  for (const stopping of [false, true]) {
+    fail = undefined;
+    await p.hooks.after_tool_call({ toolName: "read", toolCallId: randomUUID() }, ctx);
+    await eventually(() => assert.ok(fail));
+    if (stopping) await p.service.stop();
+    fail(new Error("closed"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(p.log, stopping ? [] : ["Bighelp companion observer unavailable"]);
+    p.log = [];
+  }
+});
+
 test("a worker that died is started again for the next request, and the Gateway log says why", real, async t => {
   const { plugin: p } = await launch(t, false);
   p.log = [];

@@ -4,12 +4,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo "Requires Xcode on macOS" >&2; exit 1; }
 phase=${1:-check}
+if [[ $phase != check && ${BIGHELP_VOICE_LOCKED:-} != "$PPID" ]]; then
+    # Acquire the same machine-wide lock as all Bighelp worktrees before the resource check.
+    # Refuse a busy machine immediately instead of queuing behind another heavy build.
+    if [[ -d ${BIGHELP_BUILD_LOCK:-/tmp/bighelp-build.lock} ]]; then
+        echo "Another Bighelp build owns the machine lock. Skipping." >&2
+        exit 1
+    fi
+    export BIGHELP_VOICE_LOCKED=$$
+    exec Scripts/with-build-lock.sh Scripts/voice-apple-check.sh "$@"
+fi
 work=${VOICE_CHECK_DIR:-"$HOME/Library/Developer/BighelpVoiceChecks"}
 mkdir -p "$work"
-lock="${TMPDIR:-/tmp}/bighelp-voice-check.lock"
-mkdir "$lock" || { echo "Another voice check owns $lock" >&2; exit 1; }
-trap 'rmdir "$lock"' EXIT
 xcodebuild -version
+xcodebuild -showsdks
+xcrun simctl list runtimes available
 uptime
 df -h "$work"
 memory_pressure -Q
@@ -44,7 +53,8 @@ case "$phase" in
             ipad) type=iPad-Pro-13-inch-M5-12GB ;;
         esac
         id=$(xcrun simctl create "Bighelp Voice $phase $$" "com.apple.CoreSimulator.SimDeviceType.${3:-$type}" "$runtime")
-        trap 'xcrun simctl shutdown "$id" 2>/dev/null || true; xcrun simctl delete "$id"; rmdir "$lock"' EXIT
+        trap 'xcrun simctl shutdown "$id" 2>/dev/null || true; xcrun simctl delete "$id"' EXIT
+        echo "Simulator $phase on $runtime ($id)"
         dest="platform=iOS Simulator,id=$id"
         args=(test -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1
               -only-testing:BighelpUITests/VoiceSettingsUITests/testOfflinePackAndInterimOptInAreReachableWithoutDownloading)
@@ -64,6 +74,15 @@ case "$phase" in
 esac
 run="$work/$phase-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$run"
+{
+    sw_vers
+    xcodebuild -version
+    xcodebuild -showsdks
+    xcrun simctl list runtimes available
+    git rev-parse HEAD
+    echo "Destination $dest"
+    if [[ -n ${id:-} ]]; then echo "Runtime $runtime"; fi
+} > "$run/environment.txt"
 export TEST_RUNNER_BIGHELP_VOICE_EVIDENCE="$run"
 export TEST_RUNNER_BIGHELP_DUO_EVIDENCE="$run"
 export CARGO_BUILD_JOBS=1

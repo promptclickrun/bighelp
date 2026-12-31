@@ -7,8 +7,9 @@ uploader or executable download is included.
 
 The [model card](https://huggingface.co/neuphonic/neutts-mini-1) requires individual acceptance.
 The [upstream license](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/LICENSE)
-has redistribution conditions in section 4 and a commercial-use restriction in section 5. Eligibility,
-authorized artifact hashes and a licensed Apple framework have not been established. Keep the private build overlay out of releases pending review. An account's access alone does not establish app distribution rights.
+has redistribution conditions in section 4 and a commercial-use restriction in section 5. The
+maintainer has confirmed noncommercial use. The exact gated terms, authorized artifact hashes
+and a licensed Apple framework still need verification. Keep the private build overlay out of releases pending review. An account's access alone does not establish app distribution rights.
 
 The conditional C adapter follows the [Swift guide](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/runtime/swift/README.md).
 If authorized, an Apple build must link an approved framework with reporting compiled out

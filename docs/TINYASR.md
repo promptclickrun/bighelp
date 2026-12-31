@@ -96,11 +96,14 @@ swiftc -swift-version 6 -O -I Vendor/TinyASR/include -L "$CARGO_TARGET_DIR/relea
 ## Apple validation still required
 
 Use an isolated checkout with packages available, Xcode with the target SDKs and the Rust targets
-above. Run `Scripts/voice-apple-check.sh check` first. Review memory, load, free disk, active builds
+above. Use Xcode with the iOS 27.1 or newer SDK for Duo APIs. Run
+`Scripts/voice-apple-check.sh check` first. Review memory, load, free disk, active builds
 and booted simulators. Run the following phases individually, stopping on resource pressure or error.
 Never overlap with another simulator job. The script blocks when the one-minute load reaches half
 the logical core count, free disk is below 30 GiB, free memory is below 25%, or a simulator or build
-is active. It creates and removes only its own disposable simulator. Review each test count and
+is active. Each phase takes the shared Bighelp build lock and records the source revision, OS,
+Xcode, SDKs, runtimes and destination in environment.txt. It creates and removes only its own
+disposable simulator. Review each test count and
 screenshots under `~/Library/Developer/BighelpVoiceChecks` before starting the next phase.
 
 ```sh

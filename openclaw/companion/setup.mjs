@@ -42,11 +42,11 @@ async function command(file, args, timeout = 120000) {
   return exec(file, args, { env: setupEnv(), timeout, maxBuffer: 256 * 1024, windowsHide: true });
 }
 
-async function findPython(preferred) {
+export async function findPython(preferred) {
   if (preferred && !isAbsolute(preferred)) throw failed();
   for (const python of preferred ? [preferred] : ["python3.13", "python3.12", "python3.11", "python3"]) {
     try {
-      await command(python, ["-I", "-c", "import sys, venv; assert (3, 11) <= sys.version_info[:2] < (3, 15)"], 5000);
+      await command(python, ["-I", "-c", "import sys, venv, ensurepip; assert (3, 11) <= sys.version_info[:2] < (3, 15)"], 5000);
       return python;
     } catch { /* Try the next interpreter, not a system package installation. */ }
   }

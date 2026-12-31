@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setupCompanion } from "../companion/setup.mjs";
+import { findPython, setupCompanion } from "../companion/setup.mjs";
 
 test("a configured companion remains untouched", async () => {
   const manual = { companionPath: "/existing/library", python: "/existing/python", liveVoice: true };
@@ -34,4 +34,20 @@ test("managed setup refuses a symlink in place of its private root", async t => 
   await mkdir(elsewhere, { mode: 0o700 });
   await symlink(elsewhere, join(state, "bighelp-companion"));
   await assert.rejects(setupCompanion(state, {}));
+});
+
+test("managed setup skips a Python with venv but no ensurepip and respects a pinned interpreter", async t => {
+  const bin = await realpath(await mkdtemp(join(tmpdir(), "bighelp-python-")));
+  const original = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = original;
+    await rm(bin, { recursive: true, force: true });
+  });
+  // Debian can provide importable venv without the module it uses to seed pip.
+  const incomplete = join(bin, "python3.13");
+  await writeFile(incomplete, '#!/bin/sh\ncase "$3" in *ensurepip*) exit 1;; esac\nexit 0\n', { mode: 0o700 });
+  await writeFile(join(bin, "python3.12"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  process.env.PATH = bin;
+  assert.equal(await findPython(), "python3.12");
+  await assert.rejects(findPython(incomplete));
 });

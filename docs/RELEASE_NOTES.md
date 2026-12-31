@@ -3,6 +3,19 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.107
+
+### New
+
+- Download a TinyASR language pack to transcribe speech on your device. Watch the words appear as you speak. Your bot gets one message when you finish.
+- Turn on **Speak interim replies** in Voice settings to hear updates in your bot's voice. By default, you hear only the final answer. Your voice provider may charge for each part.
+- On supported iPhones and iPads, download NeuTTS Mini 1 to hear replies on your device. Choose a preset voice or create a synthetic voice from your own recording. Use another person's voice only with their permission.
+
+### Fixed
+
+- OpenClaw bots can use Bighelp tools in a private Main Chat on your personal Gateway. Update the Bighelp plugin to 0.1.1. Use **New chat** if other people or channels share your Main Chat.
+- Review the permissions for the Bighelp plugin before you install it from your computer's page. Bighelp keeps your existing tool restrictions.
+
 ## 2.6.106
 
 ### Fixed

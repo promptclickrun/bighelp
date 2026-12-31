@@ -29,6 +29,8 @@ final class HostPluginUpdateModel {
     /// plugin is on disk, but the dashboard hasn't loaded it, and only a restart there starts it.
     private(set) var isLoaded = true
     @ObservationIgnored private var runtimeID: String?
+    /// Keep the requested revision across checks on this computer until its install can be verified.
+    @ObservationIgnored private var unconfirmedRelease: PluginRelease?
     @ObservationIgnored private weak var registry: BighelpHostRegistry?
     @ObservationIgnored private let releases: any PluginReleaseResolving
 
@@ -131,6 +133,7 @@ final class HostPluginUpdateModel {
         defer { registry.endPluginManagement(hostID: hostID, owner: lock) }
         state = .updating
         message = "Installing Bighelp plugin \(release.version)…"
+        unconfirmedRelease = release
         var updateFailed = false
         do { _ = try await connection.workspace.managePlugins(release.pin.updateParameters) } catch { updateFailed = true }
         // Trust what the host now reports, not the install call's outcome.
@@ -145,6 +148,7 @@ final class HostPluginUpdateModel {
             fail("Bighelp couldn't confirm the update. Check again in a moment.")
             return false
         }
+        unconfirmedRelease = nil
         state = .restartNeeded
         message = canRestartHost
             ? "Installed \(release.version). Restart Hermes to start using it."
@@ -298,8 +302,13 @@ final class HostPluginUpdateModel {
         } catch {
             releaseError = error
         }
-        state = Self.state(installed: installed.version, running: runningVersion, latest: latestVersion,
-                           loaded: isLoaded)
+        let checked = Self.stateAfterReadback(installed, running: runningVersion, latest: release,
+                                              loaded: isLoaded, unconfirmed: &unconfirmedRelease)
+        guard checked != .failed else {
+            fail("Bighelp couldn't confirm the update. Check again in a moment.")
+            return
+        }
+        state = checked
         if state == .upToDate, let releaseError {
             // Without the newest release there's no telling whether an update exists.
             fail((releaseError as? LocalizedError)?.errorDescription ?? PluginReleaseError.unreachable.errorDescription ?? "")
@@ -326,6 +335,23 @@ final class HostPluginUpdateModel {
     /// A lost install reply is recoverable only when the computer confirms the release we asked for.
     static func confirmsUpdate(_ installed: HostInstalledPlugin, to release: PluginRelease) -> Bool {
         installed.configuredEnabled && installed.pinnedSHA == release.pin.revision && installed.version == release.version
+    }
+
+    /// A later check can confirm the requested release or a newer published one.
+    /// Older files can still be updated unless their version contradicts the advertised commit.
+    static func stateAfterReadback(_ installed: HostInstalledPlugin, running: String?, latest: PluginRelease?,
+                                   loaded: Bool, unconfirmed: inout PluginRelease?) -> State {
+        let result = state(installed: installed.version, running: running, latest: latest?.version, loaded: loaded)
+        guard let requested = unconfirmed else { return result }
+        if confirmsUpdate(installed, to: requested) {
+            unconfirmed = nil
+        } else if let latest, HostPluginPin.compare(latest.version, requested.version) == .orderedDescending,
+                  confirmsUpdate(installed, to: latest) {
+            unconfirmed = nil
+        } else if result != .updateAvailable || installed.pinnedSHA == latest?.pin.revision {
+            return .failed
+        }
+        return result
     }
 
     /// Waits for the restarted process to accept connections again (up to ~90 s).

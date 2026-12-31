@@ -203,14 +203,16 @@ struct BotScreenStateTests {
     @Test func computerScreenUsesOnlyOneUseTicketsForItsOwnRoute() async throws {
         let authenticator = DirectHermesAuthenticator(endpoint: try DirectHermesEndpoint(address: "https://hermes.example/base"))
         let path = LiveComputerScreenService.streamPath
-        let grant = try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
+        let grant = try await ComputerScreenGrant.mint(supportsTicketHeader: true) { request in
             #expect(request.path == "/api/webapp/socket-ticket" && request.method == .post)
             #expect(request.body == nil)
             #expect(request.query == [URLQueryItem(name: "socket", value: "plugin"), URLQueryItem(name: "plugin", value: "loopdy")])
             return try Self.reply(200, #"{"ticket":"one-use","ttl_seconds":30,"plugin":"loopdy"}"#)
         }
-        let request = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: grant)
-        #expect(request.url?.absoluteString == "wss://hermes.example/base" + path + "?screen_ticket=screen")
+        let proof = String(repeating: "a", count: 43)
+        let request = try authenticator.botScreenStreamRequest(path: path, ticket: proof, grant: grant)
+        #expect(request.url?.absoluteString == "wss://hermes.example/base" + path)
+        #expect(request.value(forHTTPHeaderField: "X-Bighelp-Screen-Ticket") == proof)
         #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "hermes-plugin-v1, hermes-plugin-ticket.one-use")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(request.value(forHTTPHeaderField: "X-Hermes-Session-Token") == nil)
@@ -224,33 +226,65 @@ struct BotScreenStateTests {
     @Test func computerScreenKeepsLegacyPluginAndHostCompatibility() async throws {
         let authenticator = DirectHermesAuthenticator(endpoint: try DirectHermesEndpoint(address: "https://hermes.example"))
         let path = LiveComputerScreenService.streamPath
+        let proof = String(repeating: "A", count: 43)
         for separate in [true, false] {
-            let grant = try await ComputerScreenGrant.mint(supportsScreenTicket: separate) { request in
+            let grant = try await ComputerScreenGrant.mint(supportsTicketHeader: separate) { request in
                 if request.path == "/api/webapp/socket-ticket" {
                     return try Self.reply(404, #"{"detail":"Webapp plugin tickets are unavailable on this surface"}"#)
                 }
                 #expect(request.path == "/api/auth/ws-ticket" && request.method == .post)
                 return try Self.reply(200, #"{"ticket":"fresh","ttl_seconds":30}"#)
             }
-            let request = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: grant)
-            #expect(request.url?.query == (separate ? "screen_ticket=screen" : "ticket=screen"))
+            let request = try authenticator.botScreenStreamRequest(path: path, ticket: proof, grant: grant)
+            #expect(request.url?.query == (separate ? nil : "ticket=" + proof))
+            #expect(request.value(forHTTPHeaderField: "X-Bighelp-Screen-Ticket") == (separate ? proof : nil))
             #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "hermes-gateway-v1, hermes-gateway-ticket.fresh")
         }
         for (status, reply) in [(405, #"{"detail":"Method Not Allowed"}"#), (404, #"{"detail":"Not Found"}"#)] {
-            let old = try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
-                #expect(request.path == "/api/webapp/socket-ticket")
-                return try Self.reply(status, reply)
+            for header in [true, false] {
+                let old = try await ComputerScreenGrant.mint(supportsTicketHeader: header) { request in
+                    #expect(request.path == "/api/webapp/socket-ticket")
+                    return try Self.reply(status, reply)
+                }
+                let legacy = try authenticator.botScreenStreamRequest(path: path, ticket: proof, grant: old)
+                #expect(legacy.url?.query == (header ? nil : "ticket=" + proof))
+                #expect(legacy.value(forHTTPHeaderField: "X-Bighelp-Screen-Ticket") == (header ? proof : nil))
+                #expect(legacy.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == nil)
             }
-            let legacy = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: old)
-            #expect(legacy.url?.query == "ticket=screen")
-            #expect(legacy.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == nil)
+        }
+    }
+
+    @MainActor
+    @Test func screenHeaderRejectsInjectionAndAccessHeaderCollisions() throws {
+        let endpoint = try DirectHermesEndpoint(address: "https://screen-header-test.invalid")
+        let path = LiveComputerScreenService.streamPath
+        let plain = DirectHermesAuthenticator(endpoint: endpoint)
+        let prefix = String(repeating: "z", count: 42)
+        for bad in [prefix, prefix + ",", prefix + " ", prefix + "\r", prefix + "\n", "proof\r\nHost: evil.invalid"] {
+            #expect(throws: WorkspaceClientError.invalidRequest) {
+                try plain.botScreenStreamRequest(path: path, ticket: bad, grant: .plugin("once"))
+            }
+        }
+        let shared = DirectHermesAccessCredentialStore.shared
+        shared.stageCustomHeaders(try DirectHermesCustomHeader.list([("x-BigHelp-screen-ticket", "proxy")]), for: endpoint)
+        defer { shared.stageCustomHeaders(nil, for: endpoint) }
+        let collision = DirectHermesAuthenticator(endpoint: endpoint)
+        for grant in [ComputerScreenGrant.legacy, .plugin("once")] {
+            #expect(throws: WorkspaceClientError.invalidRequest) {
+                try collision.botScreenStreamRequest(path: path, ticket: prefix + "a", grant: grant)
+            }
         }
     }
 
     @MainActor
     @Test func refusalOrInvalidScopeCannotDowngradeToLegacyScreenAccess() async throws {
+        await #expect(throws: DirectHermesError.unsupportedAuthentication) {
+            try await ComputerScreenGrant.mint(supportsTicketHeader: false) { _ in
+                try Self.reply(200, #"{"ticket":"fresh","ttl_seconds":30,"plugin":"loopdy"}"#)
+            }
+        }
         await #expect(throws: DirectHermesError.invalidCredentials) {
-            try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
+            try await ComputerScreenGrant.mint(supportsTicketHeader: true) { request in
                 #expect(request.path == "/api/webapp/socket-ticket")
                 return try Self.reply(403, "{}")
             }
@@ -259,7 +293,7 @@ struct BotScreenStateTests {
                          #"{"ticket":"t","ttl_seconds":0,"plugin":"loopdy"}"#,
                          #"{"ticket":"t,other","ttl_seconds":30,"plugin":"loopdy"}"#] {
             await #expect(throws: DirectHermesError.invalidResponse) {
-                try await ComputerScreenGrant.mint(supportsScreenTicket: true) { _ in try Self.reply(200, response) }
+                try await ComputerScreenGrant.mint(supportsTicketHeader: true) { _ in try Self.reply(200, response) }
             }
         }
     }

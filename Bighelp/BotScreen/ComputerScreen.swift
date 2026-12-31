@@ -58,6 +58,7 @@ final class LiveComputerScreenService: ComputerScreenProviding {
     static let feature = "native-computer-screen-v1"
     static let streamPath = "/api/plugins/loopdy/native/computer-screen/ws"
     static let profileKey = "computer"
+    static let ticketHeader = "X-Bighelp-Screen-Ticket"
 
     let passwords: ComputerScreenPasswords
     private let signIn: WorkspaceSignIn
@@ -94,9 +95,9 @@ final class LiveComputerScreenService: ComputerScreenProviding {
         }
         var observation = BotScreenObservation(ticket: ticket, path: Self.streamPath,
                                                viewerID: viewerID ?? UUID().uuidString, status: current)
-        if let query = result["ticketQuery"] {
-            guard query.string == "screen_ticket" else { throw WorkspaceClientError.invalidResponse }
-            observation.supportsScreenTicket = true
+        if let header = result["ticketHeader"] {
+            guard header.string == Self.ticketHeader else { throw WorkspaceClientError.invalidResponse }
+            observation.supportsTicketHeader = true
         }
         return observation
     }

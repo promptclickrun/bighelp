@@ -3,7 +3,7 @@ import Foundation
 /// Opens Bot Screen's RFB socket (`/api/display/ws`) on this connection's URLSession,
 /// so it carries the same proxy and Cloudflare Access headers and the same TLS trust
 /// and redirect rules as `/api/ws`. A computer-screen plugin socket may additionally
-/// need one host ticket per dial. Never put a standing login on either socket.
+/// need one host ticket per dial. Neither socket carries a reusable Hermes login.
 @MainActor
 final class DirectHermesBotScreenStreams {
     /// Hermes' bridge sends at most 64 KB per message.
@@ -22,7 +22,8 @@ final class DirectHermesBotScreenStreams {
         var grant = ComputerScreenGrant.legacy
         if observation.path == LiveComputerScreenService.streamPath,
            authenticator.savedConnection?.isOpenClaw != true {
-            grant = try await ComputerScreenGrant.mint(supportsScreenTicket: observation.supportsScreenTicket) { request in
+            try authenticator.requireUnambiguousScreenHeader()
+            grant = try await ComputerScreenGrant.mint(supportsTicketHeader: observation.supportsTicketHeader) { request in
                 guard self.isCurrent() else { throw WorkspaceClientError.ownerChanged }
                 return try await self.authenticator.authenticatedResponse(request)
             }
@@ -52,20 +53,23 @@ final class DirectHermesBotScreenStreams {
 @MainActor
 enum ComputerScreenGrant {
     case legacy
+    case headerOnly
     case plugin(String)
-    case gateway(String, separateQuery: Bool)
+    case gateway(String, usesHeader: Bool)
 
-    static func mint(supportsScreenTicket: Bool,
+    static func mint(supportsTicketHeader: Bool,
                      send: (DirectHermesHTTPRequest) async throws -> DirectHermesHTTP.Response) async throws -> Self {
         let response = try await send(.init(path: "/api/webapp/socket-ticket", method: .post, query: [
             URLQueryItem(name: "socket", value: "plugin"), URLQueryItem(name: "plugin", value: "loopdy")
         ]))
+        // The plugin can accept a header even when the host has no socket gate.
+        let ungated: Self = supportsTicketHeader ? .headerOnly : .legacy
         // Older dashboards have only a GET catch-all here, so POST is 405.
         if response.http.statusCode == 405,
-           try response.object()["detail"]?.string == "Method Not Allowed" { return .legacy }
+           try response.object()["detail"]?.string == "Method Not Allowed" { return ungated }
         if response.http.statusCode == 404 {
             let detail = try response.object()["detail"]?.string
-            if detail == "Not Found" { return .legacy }
+            if detail == "Not Found" { return ungated }
             // This specific reply identifies a host with a socket gate but no
             // Webapp ticket endpoint. Never retry a refusal with less authority.
             guard detail == "Webapp plugin tickets are unavailable on this surface" else {
@@ -74,13 +78,13 @@ enum ComputerScreenGrant {
             let native = try await send(.init(path: "/api/auth/ws-ticket", method: .post, body: [:]))
             try DirectHermesHTTP.requireSuccess(native)
             return .gateway(try DirectHermesAuthenticator.validatedSocketTicket(native.object()),
-                            separateQuery: supportsScreenTicket)
+                            usesHeader: supportsTicketHeader)
         }
         try DirectHermesHTTP.requireSuccess(response)
         let object = try response.object()
         guard object["plugin"]?.string == "loopdy" else { throw DirectHermesError.invalidResponse }
         // Webapp reserves ?ticket= for Hermes and refuses it on plugin dials.
-        guard supportsScreenTicket else { throw DirectHermesError.unsupportedAuthentication }
+        guard supportsTicketHeader else { throw DirectHermesError.unsupportedAuthentication }
         return .plugin(try DirectHermesAuthenticator.validatedSocketTicket(object))
     }
 }
@@ -117,19 +121,29 @@ final class DirectHermesBotScreenSocket: RFBTransport, @unchecked Sendable {
 }
 
 extension DirectHermesAuthenticator {
-    /// Only the one-use screen ticket goes in the URL. The host consumes its
+    /// Fail before the session could merge a configured proxy secret with a
+    /// screen proof. Leave existing proxy settings intact for other routes.
+    fileprivate func requireUnambiguousScreenHeader() throws {
+        guard !http.accessHeaders.keys.contains(where: {
+            $0.caseInsensitiveCompare(LiveComputerScreenService.ticketHeader) == .orderedSame
+        }) else { throw WorkspaceClientError.invalidRequest }
+    }
+
+    /// New plugins take their proof in a fixed header. The host consumes its
     /// own fresh ticket from the subprotocol before reaching the plugin.
     func botScreenStreamRequest(path: String, ticket: String, grant: ComputerScreenGrant = .legacy) throws -> URLRequest {
-        let ticketName: String
+        if path == LiveComputerScreenService.streamPath { try requireUnambiguousScreenHeader() }
+        let ticketName: String?
         var protocols: String?
         switch (path, grant) {
         case (BotScreenObservation.streamPath, .legacy): ticketName = "display_ticket"
         case (LiveComputerScreenService.streamPath, .legacy): ticketName = "ticket"
+        case (LiveComputerScreenService.streamPath, .headerOnly): ticketName = nil
         case (LiveComputerScreenService.streamPath, .plugin(let credential)):
-            ticketName = "screen_ticket"
+            ticketName = nil
             protocols = "hermes-plugin-v1, hermes-plugin-ticket." + credential
-        case (LiveComputerScreenService.streamPath, .gateway(let credential, let separate)):
-            ticketName = separate ? "screen_ticket" : "ticket"
+        case (LiveComputerScreenService.streamPath, .gateway(let credential, let usesHeader)):
+            ticketName = usesHeader ? nil : "ticket"
             protocols = "hermes-gateway-v1, hermes-gateway-ticket." + credential
         default: throw WorkspaceClientError.invalidRequest
         }
@@ -138,11 +152,19 @@ extension DirectHermesAuthenticator {
             throw DirectHermesError.invalidEndpoint
         }
         components.scheme = http.endpoint.baseURL.scheme == "https" ? "wss" : "ws"
-        components.queryItems = [URLQueryItem(name: ticketName, value: ticket)]
+        if let ticketName {
+            components.queryItems = [URLQueryItem(name: ticketName, value: ticket)]
+        } else {
+            // The plugin encodes 32 random bytes as unpadded base64url.
+            guard ticket.utf8.count == 43, ticket.utf8.allSatisfy({
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95
+            }) else { throw WorkspaceClientError.invalidRequest }
+        }
         guard let url = components.url else { throw DirectHermesError.invalidEndpoint }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpShouldHandleCookies = false
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if ticketName == nil { request.setValue(ticket, forHTTPHeaderField: LiveComputerScreenService.ticketHeader) }
         if let protocols { request.setValue(protocols, forHTTPHeaderField: "Sec-WebSocket-Protocol") }
         http.applyAccessHeaders(to: &request)
         return request

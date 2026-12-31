@@ -1190,6 +1190,7 @@ private struct TinyPackRows: View {
                     catch { failed = !Task.isCancelled }
                 }
             }
+            .accessibilityIdentifier("voice.settings.tiny-pack")
             Button("Remove all TinyASR packs", role: .destructive) {
                 task = Task {
                     defer { task = nil }

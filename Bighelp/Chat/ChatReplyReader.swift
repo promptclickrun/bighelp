@@ -29,7 +29,15 @@ final class ChatReplyReader {
             submission = id
             guard let output = makeOutput() else { return }
             self.output = output
-            stream = ReplySpeechStream(busy: { [weak self] in self?.isReading = $0 }) { text in
+            stream = ReplySpeechStream(busy: { [weak self] busy in
+                guard let self else { return }
+                self.isReading = busy
+                if !busy, !self.saidVoiceNote,
+                   let error = self.stream?.failure as? DirectHermesVoiceError, error == .voiceNotSetUp {
+                    self.saidVoiceNote = true
+                    self.voiceNote = error.localizedDescription
+                }
+            }) { text in
                 try await output.speak(text, rate: rate)
             }
         }
@@ -189,7 +197,7 @@ struct ChatReplyReading: View {
             .accessibilityHidden(true)
             .onChange(of: Moment(reply: ChatReplyReader.latestReply(in: model.items), isTurnActive: model.isSending),
                       initial: true) { _, moment in
-                reader.update(reply: moment.reply, isTurnActive: moment.isTurnActive, isOn: isOn && !isVoiceActive,
+                reader.update(reply: moment.reply, isTurnActive: moment.isTurnActive, isOn: isOn && !isVoiceActive && (!speakInterim || phase == .active),
                               rate: rate, makeOutput: makeOutput)
             }
             .onChange(of: isOn) { _, isOn in
@@ -199,7 +207,8 @@ struct ChatReplyReading: View {
                 // Stop on-demand Speak playback too when Live Voice or Push-to-Talk starts, even if Auto TTS is off.
                 if isVoiceActive { reader.stop() }
             }
-            .onChange(of: speakInterim && isOn && !isVoiceActive && phase == .active, initial: true) { _, enabled in
+            .onChange(of: speakInterim && isOn && !isVoiceActive && phase == .active
+                       && model.activityVisibility.showReasoning, initial: true) { _, enabled in
                 if enabled {
                     let output = makeOutput
                     let speed = rate

@@ -1,5 +1,9 @@
 import Foundation
 
+enum VoiceRoutePolicy {
+    @TaskLocal static var requiresSelectedVoice = false
+}
+
 /// One ledger per submission. Both transports project deltas into cumulative message snapshots.
 /// A terminal snapshot may reuse an earlier segment, even with a different message ID.
 struct ReplySpeechLedger {
@@ -49,7 +53,6 @@ struct ReplySpeechLedger {
 /// Serialize synthesis and playback. Cancelling also invalidates any queued work.
 @MainActor
 final class ReplySpeechStream {
-    @TaskLocal static var requiresSelectedVoice = false
     private var ledger = ReplySpeechLedger()
     private var pending = [String]()
     private var worker: Task<Void, Never>?
@@ -74,7 +77,7 @@ final class ReplySpeechStream {
             while !self.stopped, !self.pending.isEmpty {
                 do {
                     let chunk = self.pending.removeFirst()
-                    try await Self.$requiresSelectedVoice.withValue(true) { try await self.speak(chunk) }
+                    try await VoiceRoutePolicy.$requiresSelectedVoice.withValue(true) { try await self.speak(chunk) }
                 }
                 catch {
                     guard !self.stopped else { return }

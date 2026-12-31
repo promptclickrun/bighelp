@@ -443,20 +443,28 @@ struct DirectHermesVoiceClientTests {
             speechRate: { 1 }
         )
 
+        var drafts = [String]()
         let responseTask = Task {
             try await session.respond(
                 to: "Read my calendar",
                 conversationID: conversation.conversationID,
-                onDraft: { _ in }
+                onDraft: { drafts.append($0) }
             )
         }
         for _ in 0..<100 where rpc.requests.isEmpty { await Task.yield() }
         conversation.receive(.init(type: "message.start", sessionID: "voice-runtime", payload: [:], sequence: 1))
         try await session.steer("Also include the first event", conversationID: conversation.conversationID)
+        conversation.receive(.init(type: "thinking.delta", sessionID: "voice-runtime",
+                                   payload: ["text": .string("Private")], sequence: 2))
+        conversation.receive(.init(type: "message.delta", sessionID: "voice-runtime",
+                                   payload: ["text": .string("Checking")], sequence: 3))
+        conversation.receive(.init(type: "message.interim", sessionID: "voice-runtime",
+                                   payload: ["text": .string("Checking.")], sequence: 4))
+        #expect(drafts == ["Checking", "Checking."])
         conversation.receive(.init(type: "message.complete", sessionID: "voice-runtime",
-                                   payload: ["text": .string("Three events tomorrow.")], sequence: 2))
+                                   payload: ["text": .string("Three events tomorrow.")], sequence: 5))
         conversation.receive(.init(type: "session.info", sessionID: "voice-runtime",
-                                   payload: ["running": .boolean(false)], sequence: 3))
+                                   payload: ["running": .boolean(false)], sequence: 6))
         let reply = try await responseTask.value
         try await session.speak("Read it aloud")
 

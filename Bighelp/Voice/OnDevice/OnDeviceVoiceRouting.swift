@@ -44,7 +44,7 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
                 return
             }
             guard let model = OnDeviceVoiceModel.model(id: choice.modelID), engine.canSpeak(model) else {
-                guard !ReplySpeechStream.requiresSelectedVoice else { throw VoiceSessionError.unsupported }
+                guard !VoiceRoutePolicy.requiresSelectedVoice else { throw VoiceSessionError.unsupported }
                 return try await host.speak(text, rate: rate, onPlayback: onPlayback)
             }
             try await engine.speak(text, model: model, voice: choice.voice, rate: rate, use: use, owner: self,

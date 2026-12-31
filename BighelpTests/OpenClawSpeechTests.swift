@@ -541,6 +541,13 @@ struct OpenClawSpeechTests {
         let clip = try await workspace.speech(request("default", "Hello there."), supportsTalkSpeech: true)
         #expect(clip.object?["data_url"] == .string("data:audio/wav;base64," + first))
         #expect(calls == ["talk.speak", "tts.speak"])
+        calls.removeAll()
+        await #expect(throws: DirectHermesError.self) {
+            try await VoiceRoutePolicy.$requiresSelectedVoice.withValue(true) {
+                try await workspace.speech(request("default", "An update."), supportsTalkSpeech: true)
+            }
+        }
+        #expect(calls == ["talk.speak"])
         try await workspace.setSpeech(.init(), before: try await workspace.speechChoices(agent: "main"), current: { true })
     }
 

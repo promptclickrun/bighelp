@@ -1168,49 +1168,104 @@ struct OpenClawLiveVoiceSection: View {
 
 private struct TinyPackRows: View {
     @AppStorage(TinyPack.languageKey) private var language = "en"
+    @AppStorage(TinyPack.packKey) private var preferred = ""
     @State private var task: Task<Void, Never>?
-    @State private var installed = false
+    @State private var installed: [TinyPack] = []
+    @State private var detectorInstalled = false
     @State private var failed = false
+
+    private var choices: [TinyPack] { TinyPack.models.filter { $0.codes.contains(language) } }
+    private var selected: TinyPack? { TinyPack.model(language, preferred: preferred) }
+
+    private func title(_ code: String) -> String {
+        let base = String(code.prefix { $0 != "-" && $0 != "_" })
+        let name = Locale.current.localizedString(forLanguageCode: base) ?? base
+        guard base != code else { return name }
+        let variant = String(code.dropFirst(base.count + 1))
+        if base == "ar", variant.count == 2, let region = Locale.current.localizedString(forRegionCode: variant) {
+            return name + " · " + region
+        }
+        let script = variant == "latn" ? "Latn" : variant
+        return name + " · " + (Locale.current.localizedString(forScriptCode: script) ?? variant)
+    }
+
+    private func packName(_ pack: TinyPack) -> String {
+        var seen = Set<String>()
+        let names = pack.codes.compactMap { code -> String? in
+            let base = String(code.prefix { $0 != "-" && $0 != "_" })
+            return seen.insert(base).inserted ? title(base) : nil
+        }
+        return names.formatted(.list(type: .and))
+    }
+
+    private var languages: [String] {
+        TinyPack.languages.sorted { title($0).localizedStandardCompare(title($1)) == .orderedAscending }
+    }
 
     var body: some View {
         Picker("Language", selection: $language) {
-            ForEach(TinyPack.languages, id: \.self) { code in
-                Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
+            ForEach(languages, id: \.self) { code in
+                Text(title(code)).tag(code)
             }
         }
+        .accessibilityIdentifier("voice.settings.tiny-language")
         .disabled(task != nil)
         .onChange(of: language, initial: true) { _, _ in refresh() }
-        if let task {
-            Button("Cancel download") { task.cancel() }
-        } else {
-            Button(installed ? "Check and repair pack" : "Download pack (34 MB)") {
-                task = Task {
-                    defer { task = nil }
-                    do { try await TinyPackStore.shared.install(language: language); refresh() }
-                    catch { failed = !Task.isCancelled }
+        if choices.count > 1 {
+            Picker("Language pack", selection: Binding(get: { selected?.file ?? "" }, set: { preferred = $0 })) {
+                ForEach(choices, id: \.file) { pack in
+                    Text(packName(pack)).tag(pack.file)
                 }
             }
-            .accessibilityIdentifier("voice.settings.tiny-pack")
-            Button("Remove all TinyASR packs", role: .destructive) {
-                task = Task {
-                    defer { task = nil }
-                    do { try await TinyPackStore.shared.remove(); refresh() }
-                    catch { failed = true }
+            .disabled(task != nil)
+            .onChange(of: preferred) { _, _ in refresh() }
+        }
+        if let task {
+            Button("Cancel download") { task.cancel() }
+        } else if let pack = selected {
+            let present = installed.contains { $0.file == pack.file }
+            let ready = present && detectorInstalled
+            let bytes = pack.compressed + (detectorInstalled ? 0 : TinyPack.vad.compressed)
+            if !present && installed.count >= TinyPack.maximumInstalled {
+                Text("Four packs are installed. Remove one to download another.")
+            } else {
+                Button(ready ? "Check and repair pack" : "Download pack (\((bytes + 999999) / 1000000) MB)") {
+                    task = Task {
+                        defer { task = nil }
+                        do { try await TinyPackStore.shared.install(language: language, preferred: pack.file); refresh() }
+                        catch { refresh(); failed = !Task.isCancelled }
+                    }
                 }
+                .accessibilityIdentifier("voice.settings.tiny-pack")
+            }
+            Text(ready ? "Ready offline. Only the finished text goes to your bot." :
+                 "Download a language pack before talking. Your microphone audio stays on this device.")
+                .font(.footnote)
+            ForEach(installed, id: \.file) { item in
+                Button("Remove " + packName(item), role: .destructive) { remove(item) }
+            }
+            if detectorInstalled || !installed.isEmpty {
+                Button("Remove all TinyASR packs", role: .destructive) { remove(nil) }
             }
         }
         if failed { Text("Couldn’t update the pack. Check storage and your connection, then try again.") }
-        Text(installed ? "Ready offline. Only the finished text goes to your bot." :
-             "Download a language pack before talking. Your microphone audio stays on this device.")
-            .font(.footnote)
         Link("TinyASR · Apache 2.0 and Silero VAD · MIT",
              destination: URL(string: "https://github.com/dkaraush/tinyasr#license")!)
             .font(.footnote)
             .onDisappear { task?.cancel() }
     }
 
+    private func remove(_ pack: TinyPack?) {
+        task = Task {
+            defer { task = nil }
+            do { try await TinyPackStore.shared.remove(pack); refresh() }
+            catch { failed = true }
+        }
+    }
+
     private func refresh() {
-        installed = TinyPack.model(language).exists && TinyPack.vad.exists
+        installed = TinyPack.models.filter(\.exists)
+        detectorInstalled = TinyPack.vad.exists
         failed = false
     }
 }

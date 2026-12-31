@@ -902,6 +902,34 @@ struct LocalVoiceTurnTests {
         #expect(ledger.consume(String(repeating: "word ", count: 300), sealed: true).allSatisfy { $0.count <= 320 })
     }
 
+    @Test func silenceAndIsolatedClicksCannotFinalizeWords() {
+        var gate = TinySignalGate()
+        gate.observe(Array(repeating: 0, count: 16000))
+        gate.observe([1] + Array(repeating: 0, count: 159))
+        gate.observe(Array(repeating: 0.0001, count: 16000))
+        #expect(!gate.heardSignal)
+        gate.observe(Array(repeating: 0.02, count: 319))
+        #expect(!gate.heardSignal)
+        gate.observe([0.02])
+        #expect(gate.heardSignal)
+    }
+
+    @Test func allTinyModelsAreReachable() {
+        #expect(TinyPack.models.count == 38)
+        #expect(TinyPack.languages.count == 94)
+        #expect(TinyPack.model("en")?.file == "en-es-it-pt.tzf")
+        #expect(TinyPack.model("zh-Hant")?.file == "zh.tzf")
+        #expect(TinyPack.model("unknown") == nil)
+        #expect(TinyPack.model("fr", preferred: "en-fa.tzf")?.file == "fr-de.tzf")
+        for pack in TinyPack.models {
+            #expect(pack.size < 50_000_000 && pack.compressed < 40_000_000)
+            #expect(pack.digest.count == 64 && !pack.codes.isEmpty)
+            for code in pack.codes {
+                #expect(TinyPack.model(code, preferred: pack.file)?.file == pack.file)
+            }
+        }
+    }
+
     @Test func corruptPackCannotLoad() {
         #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.unpack(Data([1, 2])) }
         #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.verify(Data(count: TinyPack.vad.size)) }

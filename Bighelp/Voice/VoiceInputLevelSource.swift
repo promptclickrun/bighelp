@@ -337,13 +337,13 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     /// Starts (or restarts) on-device recognition for this turn.
     private func startTiny(format: AVAudioFormat, generation: UInt64) throws -> VoiceTurnRecorder {
         let language = TinyPack.selected
-        let model = TinyPack.model(language)
-        guard model.exists, TinyPack.vad.exists else { throw VoiceInputLevelError.speechUnavailable }
+        guard let model = TinyPack.model(language, preferred: TinyPack.preferred),
+              model.exists, TinyPack.vad.exists else { throw VoiceInputLevelError.speechUnavailable }
         let (stream, sink) = AsyncThrowingStream<[Float], Error>.makeStream(bufferingPolicy: .bufferingOldest(128))
         let recorder = try VoiceTurnRecorder(inputFormat: format, local: sink)
         tinyWorker = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let engine = try await TinyLoader.shared.open(language: language)
+                let engine = try await TinyLoader.shared.open(language: language, preferred: model.file)
                 var previous = ""
                 var reportedEnd = false
                 for try await samples in stream {

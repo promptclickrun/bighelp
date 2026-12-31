@@ -1,7 +1,6 @@
-"""Generate a private iOS development build spec from previously approved local inputs.
+"""Generate the iOS runtime spec from previously approved local inputs.
 
-No network or account access. Run from the repo root. Never add the resulting project or
-manifest to the public build. An independent, reviewed hash is mandatory.
+No network or account access. Run from the repo root. Never commit generated files or distribute credentials. An independent, reviewed hash is mandatory.
 """
 import argparse
 import base64
@@ -22,13 +21,14 @@ parser.add_argument("approved_sums", type=pathlib.Path)
 parser.add_argument("--reviewed-sha256", required=True)
 parser.add_argument("--private-pack", type=pathlib.Path,
                     help="Prepare a new, local import folder outside the source tree")
+parser.add_argument("--release-assets", type=pathlib.Path, help="Stage reviewed GitHub assets outside the repo, never publish")
 parser.add_argument("--encoder", action="store_true")
 parser.add_argument("--japanese", action="store_true")
 parser.add_argument("--manifest-only", type=pathlib.Path, help="Write verification inputs for offline tests only")
 args = parser.parse_args()
 model_revision = "63e0677cc343cc022d7ed74c61530c768868de39"
 assets = args.approved_sums.resolve().parent
-for target in (args.private_pack, args.manifest_only):
+for target in (args.private_pack, args.manifest_only, args.release_assets):
     if target and (target.resolve().is_relative_to(pathlib.Path.cwd()) or target.exists()):
         raise SystemExit("Choose a new private path outside the checkout")
 
@@ -128,7 +128,31 @@ if args.private_pack:
         (stage / "THIRD_PARTY_NOTICES.md").write_text(third_party)
         (stage / "VOICES.md").write_bytes(upstream("VOICES.md"))
         stage.rename(target)
-manifest = json.dumps({"revision": model_revision, "hashes": hashes, "transcripts": words, "presets": presets}, ensure_ascii=False)
+sizes = {}
+if args.release_assets:
+    if not args.private_pack or not args.encoder or not args.japanese:
+        raise SystemExit("Stage the full verified private pack with encoder and Japanese first in the same command")
+    destination = args.release_assets.resolve()
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        release = pathlib.Path(directory) / "neutts-mini-1-63e0677-v1"
+        release.mkdir(mode=0o700)
+        files = {}
+        for path, digest in hashes.items():
+            if path.endswith(".mtv"):
+                continue
+            src = target / path
+            name = path.replace("/", "-")
+            sizes[path] = src.stat().st_size
+            files[name] = dict(path=path, size=sizes[path], sha256=digest)
+            shutil.copyfile(src, release / name)
+        if not all(sizes.values()) or sum(sizes.values()) > 270_000_000:
+            raise SystemExit("Invalid release size")
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "VOICES.md", "SOURCE_NOTICES.md", "Apache-2.0.txt", "openjtalk_dic.txt"):
+            shutil.copyfile(target / name, release / name)
+        (release / "NeuTerms.txt").write_text("\n\n".join(notices))
+        (release / "pack.json").write_text(json.dumps(dict(tag=release.name, revision=model_revision, files=files), indent=2))
+        release.rename(destination)
+manifest = json.dumps({"revision": model_revision, "sizes": sizes, "hashes": hashes, "transcripts": words, "presets": presets}, ensure_ascii=False)
 if args.manifest_only:
     args.manifest_only.write_text(manifest)
     raise SystemExit(0)

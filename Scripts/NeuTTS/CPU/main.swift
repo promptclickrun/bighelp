@@ -34,6 +34,41 @@ func stream(_ voice: NeuVoice, runtime: any NeuRuntime, cancel: Bool = false) as
 
 precondition(neutts_telemetry_enabled() == 0 && String(cString: neutts_telemetry_url()).isEmpty)
 print("Runtime", String(cString: neutts_version()), "reporting disabled")
+if CommandLine.arguments[2] == "transfer" {
+    precondition(NeuInstall.downloadEnabled)
+    let assets = URL(fileURLWithPath: CommandLine.arguments[1])
+    let transport: NeuInstall.Fetch = { url, size, target, report in
+        precondition(url.absoluteString.hasPrefix("https://github.com/promptclickrun/bighelp/releases/download/neutts-mini-1-63e0677-v1/"))
+        let data = try Data(contentsOf: assets.appending(path: url.lastPathComponent))
+        precondition(data.count == size)
+        report(0.5)
+        try data.write(to: target)
+        report(1)
+    }
+    let store = NeuInstall()
+    let base = try await store.download(encoder: false, japanese: false, report: { _ in }, fetch: transport)
+    precondition(!base.hasEncoder && base.languages.count == 8)
+    for mode in ["tamper", "truncate", "oversize", "interrupt", "cancel"] {
+        let task = Task {
+            try await store.download(encoder: true, japanese: false, report: { _ in }) { url, size, target, progress in
+                precondition(url.lastPathComponent == "neutts-voice-encoder-q8_0.gguf")
+                if mode == "interrupt" { throw URLError(.networkConnectionLost) }
+                if mode == "cancel" { withUnsafeCurrentTask { $0?.cancel() } }
+                let delta = mode == "truncate" ? -1 : mode == "oversize" ? 1 : 0
+                try Data(repeating: 0, count: size + delta).write(to: target)
+            }
+        }
+        do { _ = try await task.value; fatalError("Accepted " + mode) }
+        catch { if mode == "cancel" { precondition(error is CancellationError) } }
+        let reopened = try await NeuInstall().resolve()
+        precondition(!reopened.hasEncoder && reopened.languages.count == 8)
+    }
+    let upgraded = try await store.download(encoder: true, japanese: true, report: { _ in }, fetch: transport)
+    precondition(upgraded.hasEncoder && upgraded.languages.count == 9)
+    try await store.remove()
+    print("Base, add-ons, tampering, truncation, oversize, interruption, cancellation, offline reopen and retry passed")
+    exit(0)
+}
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 let install = NeuInstall()
 let runtime = try await install.resolve(importing: folder)

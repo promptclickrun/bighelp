@@ -1,9 +1,10 @@
 # NeuTTS Mini 1 readiness
 
-**Disabled in unconfigured builds.** Settings → Voice → choose a bot → Take turns → NeuTTS Mini 1
-shows the public catalog and license information. Selection, preview, recording and import are
-disabled without a verified runtime. No model, voice encoding, dictionary, credential, cloud
-uploader or executable download is included.
+Settings → Voice → choose a bot → Take turns → NeuTTS Mini 1 appears only on an iPhone
+or iPad with the verified iOS runtime and license resources. Catalyst, macOS and visionOS do
+not offer this picker. Users review the license, confirm permission and choose Download from
+GitHub. The encoder and Japanese dictionary are optional. Manual folder import remains available.
+No model downloads happen when opening settings or starting a conversation.
 
 The [model card](https://huggingface.co/neuphonic/neutts-mini-1) requires individual acceptance.
 The [upstream license](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/LICENSE)
@@ -31,7 +32,7 @@ on this device. It has a private UUID, name, language, canonical transcript, con
 The library excludes backups, uses complete file protection and limits entries to 32. A stale selection
 after deletion fails closed and prompts for another voice in the picker.
 
-## Private iOS development after license review
+## iOS build after license review
 
 Use Python 3.11 or later, the runtime checkout at `dfd1c3c88297c190f69ca6b7f7b3431373a211fa`
 and the publisher's SHA256SUMS at the model revision above. The runtime checkout's default model
@@ -40,7 +41,7 @@ the CPU files and any requested optional files beside SHA256SUMS. Check the mani
 independently. Choose a new private folder outside the repository for PRIVATE_PACK. The app never
 trusts a manifest supplied by the file picker. Do not commit generated files or credentials.
 
-These are future build instructions. Use a dedicated checkout on an idle Apple silicon machine.
+Use a dedicated checkout on an idle Apple silicon machine.
 The upstream build uses every core and applies an ad hoc signature to its frameworks. Leave it
 unrun while the machine is busy or signing is on hold. Keep the local build directories.
 The environment variables below set CMake definitions at compile time. Launch environment
@@ -70,6 +71,45 @@ Add the encoder GGUF only to create voices, and the official japanese folder for
 copies only allowlisted data into private storage, checks each hash, bounds total data at 270 MB,
 excludes backups, replaces the previous installation after verification, and rechecks on cold open.
 Use Remove model files to remove the model separately from the personal library.
+
+## Stage the optional release download
+
+For a release, add `--release-assets "$RELEASE_ASSETS"` to the preparation command above.
+Use a fresh private output directory outside the checkout, the full approved model folder,
+`--private-pack`, `--encoder` and `--japanese`. The script makes no network requests.
+Omitting the release flag produces an import-only build. Keep `BIGHELP_NEUTTS=YES` set
+in the release shell for XcodeGen and Fastlane. Check the resulting bundle for NeuTerms.txt,
+NeuApproved.json with twelve size entries, the 20 preset references and the verified framework.
+
+The proposed tag is `neutts-mini-1-63e0677-v1` in `promptclickrun/bighelp`. No assets
+have been published by this change. After independent distribution and notice approval,
+the coordinator should use an immutable GitHub release at that tag, retaining **all**
+files staged in RELEASE_ASSETS, including pack.json, licenses, dictionary COPYING,
+source attribution and notices. Do not publish the private pack, framework, generated
+app manifest, user voices or credentials. Compare all staged and downloaded bytes to the
+reviewed sources, and use a new tag and app manifest for any future revision.
+Only unmodified model data is eligible. Japanese filenames use a flat `japanese-`
+prefix on GitHub. The app restores the original path.
+
+The app uses the signed bundle’s byte sizes and SHA-256 values. It never downloads a trust
+manifest. It accepts HTTPS GitHub release redirects only to GitHub and its release asset
+hosts. Authentication, cookies, caches and telemetry are unnecessary. Base installation
+requests only two files. Add-ons reuse verified local files and request only the missing
+components. Allow free space for the installed, downloaded and verified staging trees.
+After size and digest checks, the installer atomically exchanges directories. The previous
+installation survives interrupted, corrupt or cancelled transfers. Test the public URL,
+redirects, progress and retry on iOS before approving a release.
+
+For a local fixture, use the same preparation command with `--manifest-only "$PRIVATE_MANIFEST"`
+and a fresh private pack and release directory. Then run
+
+```sh
+Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$RELEASE_ASSETS" "$PRIVATE_MANIFEST" transfer
+```
+
+This substitutes a file transport and Linux atomic exchange for the network and Apple system call.
+It covers the base, add-ons, corrupted bytes, short and oversized files, interruption, cancellation,
+cold open after failure and retry. It neither uploads assets nor synthesizes speech.
 
 ## Offline fixture
 
@@ -165,7 +205,7 @@ adapter. Neither session tested audible playback, a packaged app or the UI.
    Apache 2.0 text and dictionary license. FLEURS and VCTK recording credits, CC0 sources and
    CC BY-SA 4.0 FLoRes transcripts retain their own terms. Keep source links accessible and do
    not restrict reuse of those materials. Mark any modifications. Recheck section 5 before any
-   commercial use. No public model endpoint is configured or authorized here.
+   commercial use. Publication requires separate approval of the assets and notices.
 4. Run the per-platform checks in TINYASR.md. Inspect an iOS build for the embedded framework,
    its frontend data, license directory and notices, the two app resources and absence of GGUF
    weights. Test a direct base folder and then the complete pack with real speech, custom voice

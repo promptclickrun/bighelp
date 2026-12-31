@@ -110,7 +110,7 @@ struct VoiceSettingsView: View {
                                     computer: computer, agentID: editedAgentID, store: store,
                                     page: $page, focusedField: $focusedField)
             speechProvider
-            if showsSpeechProvider, let computer, let editedAgentID {
+            if NeuInstall.available, showsSpeechProvider, let computer, let editedAgentID {
                 Section("On this device") {
                     NavigationLink("NeuTTS Mini 1") {
                         NeuVoicesView(computer: computer, agentID: editedAgentID)

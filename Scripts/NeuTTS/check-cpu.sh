@@ -7,7 +7,7 @@ build=$(cd "$2" && pwd)
 pack=$(cd "$3" && pwd)
 manifest=$4
 mode=${5:-speech}
-[[ "$mode" == speech || "$mode" == import-only ]] || exit 2
+[[ "$mode" == speech || "$mode" == import-only || "$mode" == transfer ]] || exit 2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$manifest" "$work/NeuApproved.json"
@@ -20,6 +20,13 @@ MAP
 cat >"$work/platform.swift" <<'SWIFT'
 import Foundation
 import Hash
+// Linux equivalent of Darwin's atomic directory exchange.
+@_silgen_name("renameat2")
+func exchange(_ oldFD: Int32, _ old: UnsafePointer<CChar>, _ newFD: Int32, _ new: UnsafePointer<CChar>, _ flags: UInt32) -> Int32
+let RENAME_SWAP: UInt32 = 2
+func renamex_np(_ old: String, _ new: String, _ flags: UInt32) -> Int32 {
+    exchange(-100, old, -100, new, flags)
+}
 enum SHA256 {
     static func hash(data: Data) -> [UInt8] {
         var output = [UInt8](repeating: 0, count: 32)
@@ -34,7 +41,7 @@ extension URL {
 }
 SWIFT
 # Substitute only Apple resource discovery and platform file APIs. Keep verification and the adapter.
-sed -e '/import CryptoKit/d' -e 's/#if canImport(NeuTTS).*/#if os(Linux)/' \
+sed -e 's/import CryptoKit/import FoundationNetworking/' -e 's/#if canImport(NeuTTS).*/#if os(Linux)/' \
     -e 's/Bundle(identifier:.*withExtension: nil)/Optional(URL(fileURLWithPath: CommandLine.arguments[5]))/' \
     -e '/var values = URLResourceValues()/d' -e '/isExcludedFromBackup/d' -e '/try directory.setResourceValues/d' \
     -e '/var directory = root/d' -e 's/\.atomic, .completeFileProtection/.atomic/' \

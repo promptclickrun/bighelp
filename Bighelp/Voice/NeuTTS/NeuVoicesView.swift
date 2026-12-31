@@ -9,6 +9,11 @@ struct NeuVoicesView: View {
     @State private var picking = false
     @State private var licensed = false
     @State private var installing = false
+    @State private var fraction: Double?
+    @State private var transfer = UUID()
+    @State private var encoder = false
+    @State private var dictionary = false
+    @State private var retry = false
     @State private var language = "en"
     @State private var voices = [NeuVoice]()
     @State private var current: String?
@@ -24,17 +29,35 @@ struct NeuVoicesView: View {
     var body: some View {
         Form {
             if NeuInstall.available {
-                Section("Personal model files") {
+                Section("On-device speech") {
                     Link("Check access and license terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1/tree/63e0677cc343cc022d7ed74c61530c768868de39")!)
-                    Text("Download the backbone and decoder GGUF files together (about 80 MB). Choose their folder here. All 20 presets are included. Add the encoder for custom voices (49 MB) or the Japanese dictionary (107 MB). Files stay on this device.")
+                    Text("The base model (about 80 MB) includes all 20 synthetic voices. Japanese needs a separate dictionary. After setup, speech works offline.")
                     if let runtime {
                         Text(runtime.hasEncoder ? "Voice encoder installed" : "Presets only")
                         Text(runtime.languages.contains("ja") ? "Japanese available" : "Japanese dictionary missing")
                     }
-                    Toggle("I accepted the model terms and have permission to use these files.", isOn: $licensed)
                     if installing {
-                        Button("Cancel import") { stop() }
+                        if let fraction {
+                            ProgressView(fraction < 1 ? "Downloading…" : "Verifying…", value: fraction)
+                        } else { ProgressView("Verifying…") }
+                        Button("Cancel") { stop() }
                     } else {
+                        Toggle("I agree to the NeuTTS Open License 1.1 and have permission to use these files.", isOn: $licensed)
+                        if NeuInstall.downloadEnabled {
+                            if runtime?.hasEncoder != true {
+                                Toggle("Voice creation encoder (49 MB)", isOn: $encoder)
+                            }
+                            if runtime?.languages.contains("ja") != true {
+                                Toggle("Japanese dictionary (107 MB)", isOn: $dictionary)
+                            }
+                            if runtime == nil || (encoder && runtime?.hasEncoder != true) ||
+                                (dictionary && runtime?.languages.contains("ja") != true) {
+                                Button(retry ? "Retry download" : "Download from GitHub") { download() }
+                                    .accessibilityIdentifier("voice.neu.download")
+                                    .disabled(!licensed)
+                            }
+                        }
+                        Text("Or import a folder containing the official backbone and decoder GGUF files and any optional components.")
                         Button("Import model folder") { picking = true }.disabled(!licensed)
                         if runtime != nil {
                             Button("Remove model files", role: .destructive) {
@@ -46,11 +69,6 @@ struct NeuVoicesView: View {
                             }
                         }
                     }
-                }
-            } else if runtime == nil {
-                Section {
-                    Text("This build has no verified, licensed NeuTTS model. You can browse voices. Recording, playback and selection are unavailable.")
-                    Link("Model access and terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1/tree/63e0677cc343cc022d7ed74c61530c768868de39")!)
                 }
             }
             if current != nil {
@@ -155,6 +173,32 @@ struct NeuVoicesView: View {
         }
     }
 
+    private func download() {
+        stop()
+        let token = transfer
+        error = nil
+        installing = true
+        fraction = 0
+        work = Task {
+            defer { if token == transfer { installing = false; work = nil } }
+            do {
+                let result = try await NeuInstall.shared.download(encoder: encoder, japanese: dictionary) { value in
+                    Task { @MainActor in
+                        if token == transfer, installing { fraction = max(fraction ?? 0, value) }
+                    }
+                }
+                try Task.checkCancellation()
+                runtime = result
+                retry = false
+            } catch {
+                if !Task.isCancelled {
+                    retry = true
+                    self.error = "Couldn’t download or verify the model. Check your connection and free space, then retry or import the official files."
+                }
+            }
+        }
+    }
+
     private func row(_ id: String, _ title: String) -> some View {
         let code = voices.first { $0.id == id }?.language ?? language
         return HStack {
@@ -195,6 +239,8 @@ struct NeuVoicesView: View {
     }
 
     private func stop() {
+        transfer = UUID()
+        fraction = nil
         work?.cancel()
         work = nil
         installing = false

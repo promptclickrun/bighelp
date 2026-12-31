@@ -37,13 +37,14 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
       session: {
         resolveStorePath() {},
         async getSessionEntryByIdAsync(query) {
-          if (query.agentId !== agentId) return;
-          if (query.sessionId === sessionId) return { sessionKey, entry: plugin.entry };
-          const other = Object.entries(plugin.chats).find(([, entry]) => entry.sessionId === query.sessionId);
+          if (query.agentId !== agentId && query.agentId !== "other") return;
+          if (query.agentId === agentId && query.sessionId === sessionId) return { sessionKey, entry: plugin.entry };
+          const other = Object.entries(plugin.chats).find(([key, entry]) => key.startsWith("agent:" + query.agentId + ":") && entry.sessionId === query.sessionId);
           if (other) return { sessionKey: other[0], entry: other[1] };
         },
         async getSessionEntryAsync(query) {
-          if (query.agentId !== agentId) return;
+          if (query.agentId !== agentId && query.agentId !== "other") return;
+          if (!query.sessionKey.startsWith("agent:" + query.agentId + ":")) return;
           return query.sessionKey === sessionKey ? plugin.entry : plugin.chats[query.sessionKey];
         },
       },
@@ -58,9 +59,14 @@ function setup(workspace, allowWorkspaceWrites = true, liveVoice = false) {
     authority: () => plugin.authority ?? owner,
     resolveDefaultAgentId: () => agentId,
     listAgentIds: () => [agentId, "other"],
-    history: () => plugin.history ?? [],
+    history: query => { plugin.historyQuery = query; return plugin.history ?? []; },
     // sessions.describe and the transcript append, with the answers OpenClaw 2026.12.22 gave the plugin.
     dispatch: async (method, params) => {
+      if (method === "session.members.listEvidence") {
+        const owner = { type: "human", id: "gateway-owner" };
+        return { ok: true, payload: { sessionKey: params.sessionKey, owner, role: "owner",
+          members: [], identities: [owner], toolGrants: [], permissions: [], ...plugin.sharing } };
+      }
       assert.deepEqual([method, params], ["sessions.describe", { key: sessionKey }]);
       return { ok: true, payload: { session: { key: sessionKey, sessionId, hasActiveRun: plugin.running === true } } };
     },
@@ -154,7 +160,7 @@ test("only Gateway-authorized operator requests enter the companion", async () =
 // The README's plugin entry: with conversation access, so the Gateway calls the hooks.
 const plugins = { entries: { bighelp: { hooks: { allowConversationAccess: true } } } };
 const real = { skip: !companionPath && "set BIGHELP_PLUGIN_PATH to a bighelp-plugin checkout" };
-async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python) {
+async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools = { alsoAllow: ["bighelp"] }, python, session, channels) {
   const stateDir = await mkdtemp(join(tmpdir(), "bighelp-test-"));
   const workspace = join(stateDir, "main");
   await mkdir(workspace);
@@ -162,7 +168,7 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   const plugin = setup(stateDir, allowWorkspaceWrites, liveVoice);
   plugin.stateDir = stateDir;
   if (python) plugin.api.pluginConfig.python = python;
-  const config = { gateway: { auth: { mode: "token" } }, tools, plugins };
+  const config = { gateway: { auth: { mode: "token" } }, tools, plugins, session, channels };
   if (!tools.alsoAllow) plugin.log = [];
   plugin.service.start({ stateDir, config });
   t.after(async () => {
@@ -178,6 +184,7 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   assert.ok(features.includes("native-device-tools-v1"));
   assert.ok(features.includes("bighelp-openclaw-cards-v1"));
   assert.ok(features.includes("bighelp-openclaw-notifications-v1"));
+  assert.ok(features.includes("bighelp-openclaw-main-v1"));
   assert.equal(features.includes("bighelp-openclaw-tools-v1"), tools.alsoAllow !== undefined);
   const productSchema = plugin.factory(ctx)?.find(tool => tool.name === "bighelp_show_app")?.parameters?.properties;
   if (productSchema) assert.equal(features.includes("native-html-products-v1"), Object.hasOwn(productSchema, "products"));
@@ -189,6 +196,81 @@ async function launch(t, allowWorkspaceWrites = true, liveVoice = false, tools =
   plugin.context = response.headers.etag;
   return { plugin, workspace };
 }
+
+test("native main chats bind the current private operator session for each bot", real, async t => {
+  for (const mainKey of [undefined, "desk"]) {
+    const { plugin: p } = await launch(t, false, false, undefined, undefined, { mainKey });
+    for (const agentId of ["main", "other"]) {
+      const key = "agent:" + agentId + ":" + (mainKey ?? "main");
+      const sessionId = randomUUID();
+      const turn = { agentId, sessionId, sessionKey: key, runId: randomUUID(), messageChannel: "webchat" };
+      const entry = { ...p.entry, sessionId, delivery: { kind: "none" } };
+      p.chats[key] = entry;
+      const note = { agentId: agentId === "main" ? "default" : agentId, sessionId, name: "Sam", personId: randomUUID() };
+      assert.equal(p.factory(turn), null);
+      await p.post("people/speaking", note);
+      const resolve = { agentId: note.agentId, storedId: sessionId, items: [{ itemId: "a", text: "Hello" }] };
+      assert.deepEqual((await p.post("attachments/resolve", resolve)).items[0].attachments, []);
+      assert.equal(p.historyQuery.sessionKey, key);
+      assert.equal(p.historyQuery.agentId, agentId);
+      const notice = "/api/plugins/loopdy/notifications/enrollments/" + randomUUID() + "/sessions?profile=" + note.agentId;
+      const body = { version: 1, profile: note.agentId, sessionId, enabled: true };
+      const response = await p.request(notice, body, {}, "PUT");
+      assert.equal(response.body.detail.code, "notification_enrollment_inactive");
+      assert.equal((await p.request(notice, { ...body, sessionId: randomUUID() }, {}, "PUT")).body.error.code, "session_not_found");
+      assert.match(JSON.stringify(await p.tool("bighelp_people", {}, turn)), /Sam/);
+      assert.match(JSON.stringify(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, turn)), /Sam/);
+      for (const patch of [{ senderIsOwner: false }, { messageChannel: "telegram" },
+          { requester: { channel: "telegram" } }, { sessionId: randomUUID() }]) {
+        assert.equal(p.factory({ ...turn, ...patch }), null);
+      }
+      assert.equal(p.factory({ ...turn, runId: randomUUID() }), null);
+      const tool = p.factory(turn).find(tool => tool.name === "bighelp_people");
+      for (const sharing of [{ publicShare: { id: randomUUID() } }, { members: ["reader"] },
+          { permissions: [{}] }, { role: "viewer" }, { sessionKey: "agent:wrong:main" }]) {
+        p.sharing = sharing;
+        assert.equal((await p.request("people/speaking", note)).statusCode, 404);
+        assert.equal(p.factory(turn), null);
+        assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, turn), undefined);
+      }
+      p.sharing = undefined;
+      await p.post("people/speaking", note);
+      for (const patch of [{ delivery: { kind: "channel" } }, { lastChannel: "signal" },
+          { origin: { provider: "telegram" } }, { participantCount: 2 }, { publicRead: true },
+          { archivedAt: Date.now() }, { chatType: "group" }, { sessionId: randomUUID() }]) {
+        p.chats[key] = { ...entry, ...patch };
+        assert.equal((await p.request("people/speaking", note)).statusCode, 404);
+        assert.equal(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, turn), undefined);
+        assert.equal(p.factory(turn), null);
+      }
+      await assert.rejects(tool.execute(randomUUID(), {}));
+      if (mainKey) {
+        p.chats["agent:" + agentId + ":main"] = entry;
+        assert.equal((await p.request("people/speaking", note)).statusCode, 404);
+      }
+    }
+  }
+});
+
+test("channel DMs that could enter Main Chat preclude private tools", real, async t => {
+  const channels = { telegram: { enabled: true } };
+  for (const dmScope of [undefined, "per-channel-peer"]) {
+    const { plugin: p } = await launch(t, false, false, undefined, undefined, { dmScope }, channels);
+    const id = randomUUID();
+    p.chats["agent:main:main"] = { ...p.entry, sessionId: id };
+    const response = await p.request("people/speaking", { agentId: "default", sessionId: id,
+      name: "Sam", personId: randomUUID() });
+    assert.equal(response.statusCode, dmScope ? 200 : 404);
+  }
+});
+
+test("global scope never offers an individual Main Chat", real, async t => {
+  const { plugin: p } = await launch(t, false, false, undefined, undefined, { scope: "global" });
+  const id = randomUUID();
+  p.chats["agent:main:main"] = { ...p.entry, sessionId: id };
+  assert.equal((await p.request("people/speaking", { agentId: "default", sessionId: id,
+    name: "Sam", personId: randomUUID() })).statusCode, 404);
+});
 
 test("turns and HTTP requests require the same current operator chat", real, async t => {
   const { plugin: p } = await launch(t);

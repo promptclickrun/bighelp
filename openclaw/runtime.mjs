@@ -16,6 +16,48 @@ const headers = new Set(["content-type", "accept-language", "if-match", "x-loopd
 // service owns the worker, which must also own outstanding phone requests.
 const workers = globalThis[Symbol.for("bighelp.openclaw.workers.v1")] ??= new Map();
 
+// Only the configured per-agent key. With shared DM routing even an empty
+// chat could later deliver the owner's private tool results to another sender.
+function nativeMain({ agentId, sessionKey }, { config }) {
+  const { scope = "per-sender", mainKey = "main", dmScope = "main" } = config.session ?? {};
+  if (scope !== "per-sender" || typeof mainKey !== "string") return false;
+  const suffix = mainKey.trim().toLowerCase() || "main";
+  if (!/^[a-z0-9._-]{1,128}$/.test(suffix) || sessionKey !== "agent:" + agentId + ":" + suffix) return false;
+  return ["per-peer", "per-channel-peer", "per-account-channel-peer"].includes(dmScope) ||
+    !Object.entries(config.channels ?? {}).some(([name, settings]) =>
+      !["defaults", "modelByChannel"].includes(name) && settings && settings.enabled !== false);
+}
+
+function privateMain(entry) {
+  return !entry.publicShare && !entry.publicRead && !entry.isBackground && !entry.isDock && !entry.pluginOwnerId &&
+    !entry.hookExternalContentSource && !entry.forkSource && !entry.parentSessionKey &&
+    (!entry.delivery || entry.delivery.kind === "none") && !entry.groupId && !entry.groupChannel &&
+    [entry.channel, entry.lastChannel, entry.origin?.provider, entry.origin?.surface, entry.deliveryContext?.channel]
+      .every(channel => !channel || channel === "webchat");
+}
+
+// The SDK session row omits public links and silent readers. Only authenticated
+// HTTP handlers can ask the Gateway for these facts. Fail closed on older hosts.
+async function ownerOnly(sdk, agentId, sessionKey) {
+  const result = await sdk.dispatch("session.members.listEvidence", { agentId, sessionKey }, { timeoutMs: 3000 });
+  const facts = result?.payload;
+  const owner = actor => actor?.type === "human" && actor.id === "gateway-owner";
+  return result?.ok && facts?.sessionKey === sessionKey && facts.role === "owner" && owner(facts.owner) &&
+    !facts.publicShare && facts.members?.length === 0 && facts.permissions?.length === 0 &&
+    facts.toolGrants?.length === 0 && Array.isArray(facts.identities) && facts.identities.every(owner);
+}
+
+// A successful app note authorizes one upcoming run, never a later turn
+// after a share change. Tools may be enumerated before the first prompt.
+function checkedMain(runtime, ctx) {
+  const check = runtime.mains.get(ctx.sessionKey);
+  if (!check || check.id !== ctx.sessionId) return false;
+  if (check.runId) return check.runId === ctx.runId;
+  if (check.until <= Date.now()) return false;
+  if (ctx.runId) check.runId = ctx.runId;
+  return true;
+}
+
 function scope(ctx, runtime) {
   if (!runtime || ctx.sandboxed || ctx.backgroundRun || ctx.readOnly || ctx.oneShotCliRun ||
       ctx.memoryFlush || ctx.jobId || ctx.hookInvocation?.cacheOnly) return;
@@ -30,7 +72,10 @@ function scope(ctx, runtime) {
        (memoryAudience.sessionKey !== sessionKey || memoryAudience.sessionId !== ctx.sessionId)))) return;
   const base = "agent:" + agentId + ":bighelp:";
   const dashboard = "agent:" + agentId + ":dashboard:";
-  if (!(sessionKey?.startsWith(base) && chatName.test(sessionKey.slice(base.length))) &&
+  if (nativeMain(ctx, runtime)) {
+    if (ctx.senderIsOwner === false || [ctx.messageProvider, ctx.requester?.channel]
+        .some(source => source && source !== "webchat")) return;
+  } else if (!(sessionKey?.startsWith(base) && chatName.test(sessionKey.slice(base.length))) &&
       !(sessionKey?.startsWith(dashboard) && /^[0-9a-f-]{36}$/i.test(sessionKey.slice(dashboard.length)))) return;
   return { profile: runtime.profiles.get(agentId), sessionId: ctx.sessionId };
 }
@@ -55,6 +100,8 @@ function scheduled(ctx, runtime) {
 // chat made in the Control UI. Only a fork already checked gets the tools listed: the
 // app's note before each message checks it, so a fork has them from its first turn.
 function listed(ctx, runtime, binding) {
+  // One checked physical ID per configured main key. A reset keeps the key.
+  if (nativeMain(ctx, runtime)) return !runtime.ended.has(ctx.runId) && checkedMain(runtime, ctx);
   return !ctx.sessionKey.startsWith("agent:" + ctx.agentId + ":dashboard:") || runtime.forks.has(binding.sessionId);
 }
 
@@ -92,11 +139,22 @@ export function eligible(entry, id) {
     (!entry.chatType || entry.chatType === "direct");
 }
 
-async function currentSession(api, runtime, ctx) {
+async function currentSession(api, runtime, ctx, sdk) {
   const { agentId, sessionKey } = ctx;
   const { session } = api.runtime.agent;
   const storePath = session.resolveStorePath(runtime.config.session?.store, { agentId });
   const entry = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
+  if (nativeMain(ctx, runtime)) {
+    if (eligible(entry, ctx.sessionId) && privateMain(entry)) {
+      if (!sdk) return checkedMain(runtime, ctx);
+      if (await ownerOnly(sdk, agentId, sessionKey).catch(() => false)) {
+        const latest = await session.getSessionEntryAsync({ agentId, storePath, sessionKey, readConsistency: "latest" });
+        if (eligible(latest, ctx.sessionId) && privateMain(latest)) return true;
+      }
+    }
+    runtime.mains.delete(sessionKey);
+    return false;
+  }
   if (!eligible(entry, ctx.sessionId)) return false;
   if (!sessionKey.startsWith("agent:" + agentId + ":dashboard:")) return true;
   const fork = await bighelpFork(session, storePath, agentId, sessionKey, entry);
@@ -169,7 +227,7 @@ function start(api, sdk, { stateDir, config }) {
         "Add \"bighelp\" to tools.alsoAllow (or to that agent's tools.allow) in openclaw.json.");
     }
   }
-  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), allowed,
+  const runtime = { profiles, config, tools: [], budgets: new Map(), forks: new Map(), mains: new Map(), allowed,
     runs: new Map(), ended: new Set(), settled: new Map(), turns: new Map(), models: new Map(), helpers: new Map(),
     children: new Map(), approvals: new Map(), telling: new Map(), speaking: new Map() };
   // An alert is titled with the agent's own name. The primary agent's profile is always "default".
@@ -228,12 +286,12 @@ async function bindHttp(runtime, api, sdk, path, body, authority, noticeProfile)
   const lookup = { agentId, storePath, sessionId: id };
   const row = await session.getSessionEntryByIdAsync({ ...lookup, readConsistency: "latest" });
   if (!eligible(row?.entry, id) || !scope({ ...lookup, sessionKey: row.sessionKey }, runtime)) return false;
-  if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey })) return false;
+  if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey }, sdk)) return false;
   const binding = { op: "session", profile, sessionId: id };
   if (path.endsWith("/attachments/resolve") || path.endsWith("/voice/offer")) {
     if (runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return false;
     const rows = await sdk.history({ agentId, storePath, sessionKey: row.sessionKey, limit: 50 });
-    if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey })) return false;
+    if (!await currentSession(api, runtime, { ...lookup, sessionKey: row.sessionKey }, sdk)) return false;
     binding.history = rows.map(({ role, text }) => ({ role, content: text.slice(0, 16384) }));
   }
   authority.assertCurrent(authority.requiredGrantPluginId);
@@ -333,6 +391,9 @@ async function http(api, sdk, runtime, req, res) {
     const reply = await runtime.worker.call({ op: "http", method: req.method, path: req.url,
       headers: forwarded, body: body.toString("base64") });
     authority.assertCurrent(authority.requiredGrantPluginId);
+    if (reply.status === 200 && path.endsWith("/people/speaking") && nativeMain(chat, runtime)) {
+      runtime.mains.set(chat.sessionKey, { id: chat.sessionId, until: Date.now() + 60000 });
+    }
     if (reply.status !== 200 || !spoken) return reply;
     const answer = await saveSpoken(runtime, sdk, chat, runtime.profiles.get(chat.agentId), reply);
     return answer && { ...reply, body: answer.toString("base64") };
@@ -453,14 +514,15 @@ export function register(api, sdk) {
     const run = anywhere ? scheduled(ctx, runtime) : undefined;
     const binding = run ?? scope(ctx, runtime);
     if (!binding || (!run && !listed(ctx, runtime, binding))) return null;
-    const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
+    const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId: ctx.runId };
     return runtime.tools.filter(tool => names.includes(tool.name)).map(tool => ({
       ...tool,
       label: tool.name,
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         ctx.assertInvocationCurrent?.();
-        if (!(run || await currentSession(api, runtime, chat)) || workers.get(key) !== runtime) {
+        if ((nativeMain(chat, runtime) && (!chat.runId || runtime.ended.has(chat.runId))) ||
+            !(run || await currentSession(api, runtime, chat)) || workers.get(key) !== runtime) {
           throw new Error("Bighelp session is unavailable");
         }
         await runtime.worker.call({ op: "session", ...binding });
@@ -495,7 +557,7 @@ export function register(api, sdk) {
       const binding = scope(ctx, runtime);
       if (!binding || runtime.config.plugins?.entries?.bighelp?.hooks?.allowConversationAccess !== true) return;
       const runId = ctx.runId ?? event.runId;
-      const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId };
+      const chat = { agentId: ctx.agentId, sessionKey: ctx.sessionKey, sessionId: ctx.sessionId, runId };
       const isCurrent = () => currentSession(api, runtime, chat);
       return observe(event, { runtime, binding, runId, ctx, isCurrent, tell: (name, fields) =>
         tell(runtime, binding, runId, name, fields, async () => {
@@ -547,6 +609,7 @@ export function register(api, sdk) {
   hook("before_prompt_build", async (event, turn) => {
     const { runtime, runId, ctx, isCurrent, tell } = turn;
     if (!await isCurrent().catch(() => false)) return;
+    if (nativeMain(ctx, runtime) && !runId) return;
     const first = !runtime.runs.has(runId);
     const run = follow(turn);
     if (run) {

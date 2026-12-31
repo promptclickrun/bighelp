@@ -3138,7 +3138,7 @@ struct NativeMidSessionTests {
         #expect(!rpc.requests.contains { ["prompt.submit", "session.steer", "session.interrupt", "session.history"].contains($0.method) })
     }
 
-    @Test func openClawActivationUpdatesRetainedChatIdentityThroughWorkspaceLease() throws {
+    @Test func openClawActivationUpdatesRetainedChatIdentityThroughWorkspaceLease() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = WorkspaceOwner(
@@ -3164,6 +3164,17 @@ struct NativeMidSessionTests {
             client.applySnapshotMetadata(snapshot)
             client.publishSnapshot()
             #expect(client.workspaceRecord?.isMainChat == main)
+            let log = SpeakerLog()
+            let note = RecordingSpeakerNote(log: log)
+            client.notedSpeaker = nil
+            client.speakerNote = note
+            await client.noteSpeaker()
+            #expect(log.events == (main ? [] : ["speaker:alpha/saved"]))
+            if main {
+                note.supportsOpenClawMain = true
+                await client.noteSpeaker()
+                #expect(log.events == ["speaker:alpha/saved"])
+            }
             #expect(model.sourceSession?.isMainChat == main)
             #expect(model.sourceSession?.isBotChat == false)
             #expect(client.title == (main ? "Main Chat" : "Older title"))
@@ -3694,6 +3705,7 @@ struct NativeMidSessionTests {
 }
 
 @MainActor private final class RecordingSpeakerNote: ChatSpeakerNoting {
+    var supportsOpenClawMain = false
     let log: SpeakerLog
     var delay: Duration?
     var speaker: ChatSpeaker? = ChatSpeaker(personID: "3f0b6a1e-5c2d-4e8f-9a7b-1c2d3e4f5a6b", name: "Avery")

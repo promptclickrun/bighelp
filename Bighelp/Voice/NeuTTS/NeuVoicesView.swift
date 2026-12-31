@@ -88,7 +88,7 @@ struct NeuVoicesView: View {
                         }
                 }
                 if let runtime, runtime.hasEncoder, runtime.languages.contains(language),
-                   TinyPack.languages.contains(language) {
+                   TinyPack.languages.contains(TinyPack.referenceCode(language)) {
                     NavigationLink("Create a synthetic voice") {
                         NeuReferenceView(runtime: runtime, language: language, select: select)
                     }

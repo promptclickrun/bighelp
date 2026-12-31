@@ -147,7 +147,7 @@ def main():
             else:
                 raise RuntimeError("Isolated stock host readiness timed out")
             if args.auth_mode == "password":
-                _, _, tokens = exercise_http(origin, "native-fixture", password)
+                _, _, tokens = exercise_http(origin, "native-fixture", password, public_host="native-fixture.invalid")
                 token = tokens["access_token"]
             else:
                 assert health["auth_required"] is False

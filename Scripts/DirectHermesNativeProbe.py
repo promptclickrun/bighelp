@@ -81,7 +81,7 @@ def main():
                 if time.monotonic() > deadline:
                     raise TimeoutError("Host readiness")
                 time.sleep(0.2)
-            _, _, session_tokens = exercise_http(origin, "direct-fixture", password)
+            _, _, session_tokens = exercise_http(origin, "direct-fixture", password, public_host="direct-fixture.invalid")
             handoff = PrivateProbeConfiguration(temp, {"address": origin, "username": "direct-fixture",
                 "password": password, "token": session_tokens["access_token"], "isolated_fixture": "true"})
             secret_config = handoff.__enter__()

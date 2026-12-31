@@ -58,6 +58,7 @@ final class LiveComputerScreenService: ComputerScreenProviding {
     static let feature = "native-computer-screen-v1"
     static let streamPath = "/api/plugins/loopdy/native/computer-screen/ws"
     static let profileKey = "computer"
+    static let ticketHeader = "X-Bighelp-Screen-Ticket"
 
     let passwords: ComputerScreenPasswords
     private let signIn: WorkspaceSignIn
@@ -92,8 +93,13 @@ final class LiveComputerScreenService: ComputerScreenProviding {
               (result["path"]?.string ?? Self.streamPath) == Self.streamPath else {
             throw WorkspaceClientError.invalidResponse
         }
-        return BotScreenObservation(ticket: ticket, path: Self.streamPath, viewerID: viewerID ?? UUID().uuidString,
-                                    status: current)
+        var observation = BotScreenObservation(ticket: ticket, path: Self.streamPath,
+                                               viewerID: viewerID ?? UUID().uuidString, status: current)
+        if let header = result["ticketHeader"] {
+            guard header.string == Self.ticketHeader else { throw WorkspaceClientError.invalidResponse }
+            observation.supportsTicketHeader = true
+        }
+        return observation
     }
 
     func takeControl(agentID: String, viewerID: String) async throws -> BotScreenLease {
@@ -108,7 +114,7 @@ final class LiveComputerScreenService: ComputerScreenProviding {
 
     func openStream(_ observation: BotScreenObservation) async throws -> any RFBTransport {
         guard let current = connection(), current.owner.signIn == signIn else { throw WorkspaceClientError.ownerChanged }
-        return try current.streams.open(observation)
+        return try await current.streams.open(observation)
     }
 
     func events() -> AsyncStream<BotScreenEvent> { AsyncStream { $0.finish() } }

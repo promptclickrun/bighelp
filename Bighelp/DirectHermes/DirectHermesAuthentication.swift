@@ -1052,6 +1052,10 @@ final class DirectHermesAuthenticator {
         }
         try DirectHermesHTTP.requireSuccess(response)
         let object = try response.object()
+        return try Self.validatedSocketTicket(object)
+    }
+
+    static func validatedSocketTicket(_ object: [String: BighelpJSONValue]) throws -> String {
         guard let ticket = object["ticket"]?.string, !ticket.isEmpty, ticket.utf8.count <= 4_096,
               ticket.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }),
               let ttl = object["ttl_seconds"]?.number, ttl > 0, ttl <= 300 else {

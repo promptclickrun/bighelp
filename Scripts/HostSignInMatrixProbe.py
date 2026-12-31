@@ -1030,7 +1030,8 @@ def run_mode(mode: str, args, repo: Path) -> int:
                 probe["project_dir"] = str(project / "garden")
                 probe["workspace_file"] = "garden-notes.md"
             if mode in ("password", "sso"):
-                _, _, tokens = exercise_http(origin, "signin-fixture", password)
+                _, _, tokens = exercise_http(origin, "signin-fixture", password,
+                                             public_host=urllib.parse.urlsplit(public).netloc)
                 probe.update(username="signin-fixture", password=password, token=tokens["access_token"])
             secret.write_text(json.dumps(probe))
             secret.chmod(0o600)

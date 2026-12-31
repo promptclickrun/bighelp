@@ -62,6 +62,13 @@ after lowercasing and removing punctuation. Shopping rendered “Add Milkes and 
 list.” These three phrases do not estimate general accuracy. No microphone, network latency, thermal
 or battery measurement. No physical device or account audio was used.
 
+The release Rust archive cross-compiled on Linux for all six targets listed above.
+With a Linux SHA-256 compatibility layer the Swift loader decompressed both packs and Silero,
+verified offline reuse and rejected tampering. Each language opened and returned no words on silence.
+An isolated Swift harness with platform stubs exercised both speech choices and confirmed that
+releasing the microphone waits for the second pass. A stale final after cancellation and restart
+did not create a turn.
+
 ## Apple validation still required
 
 On a Mac run VoiceModelTests, LocalVoiceTurnTests, ChatReplyReaderTests, StreamingReaderTests,

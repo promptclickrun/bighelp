@@ -110,3 +110,17 @@ actor TinyPackStore {
         }
     }
 }
+
+/// Serialize cold loads so rapid stop/restart cannot unpack several copies concurrently.
+/// Each recognition session then has a single, independent worker.
+actor TinyLoader {
+    static let shared = TinyLoader()
+
+    func open(language: String) throws -> sending TinyRecognizer {
+        try Task.checkCancellation()
+        let model = try TinyPack.model(language).checkedFile()
+        let vad = try TinyPack.vad.checkedFile()
+        try Task.checkCancellation()
+        return try TinyRecognizer(asr: model, vad: vad, language: language)
+    }
+}

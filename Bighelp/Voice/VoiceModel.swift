@@ -252,6 +252,7 @@ final class VoiceModel {
     }
 
     func stopMonitoring() {
+        isAwaitingWalkieTalkieTranscript = false
         monitoringGeneration &+= 1
         inputLevelSource.stop()
         inputLevelSource.onLevel = nil
@@ -299,7 +300,7 @@ final class VoiceModel {
 
     func armWalkieTalkieCapture() -> UInt64? {
         guard mode == .walkieTalkie,
-              !isWalkieTalkieCapturing,
+              !isWalkieTalkieCapturing, !isAwaitingWalkieTalkieTranscript,
               (status == .listening || isAgentRunActive),
               steeringTask == nil,
               isActive,
@@ -335,8 +336,9 @@ final class VoiceModel {
         walkieTalkieGeneration &+= 1
         isWalkieTalkieCapturing = false
         walkieTalkieTranscript = nil
-        if submit, transcription != .onDevice, meterState == .monitoring {
-            // The computer transcribes the recording; the turn goes out when it answers.
+        if submit, transcription == .hermes || (transcription == .tinyASR && transcript == nil),
+           meterState == .monitoring {
+            // Wait for the recognizer's final pass. A preview is never a submission.
             isAwaitingWalkieTalkieTranscript = true
             inputLevelSource.finishNow()
             return true
@@ -348,8 +350,8 @@ final class VoiceModel {
 
     func cancelWalkieTalkieCapture() {
         walkieTalkieGeneration &+= 1
+        guard isAwaitingWalkieTalkieTranscript || isWalkieTalkieCapturing || walkieTalkieTranscript != nil else { return }
         isAwaitingWalkieTalkieTranscript = false
-        guard isWalkieTalkieCapturing || walkieTalkieTranscript != nil else { return }
         isWalkieTalkieCapturing = false
         walkieTalkieTranscript = nil
         stopMonitoring()
@@ -443,7 +445,10 @@ final class VoiceModel {
             return
         }
         guard meterState == .monitoring, shouldMonitor else { return }
-        if update.isFinal, text.isEmpty { isUserSpeaking = false }
+        if update.isFinal, text.isEmpty {
+            isUserSpeaking = false
+            if mode == .walkieTalkie, transcription == .tinyASR { cancelWalkieTalkieCapture(); return }
+        }
         if update.isFinal, text.isEmpty, mode == .pressToTalk, !isCollectingBargeIn {
             // Nothing was heard after all: listen again.
             restartListening()
@@ -456,7 +461,7 @@ final class VoiceModel {
                   status == .listening || isAgentRunActive
             else { return }
             let boundedText = String(text.prefix(100_000))
-            walkieTalkieTranscript = boundedText
+            if transcription != .tinyASR || update.isFinal { walkieTalkieTranscript = boundedText }
             partialUserTranscript = boundedText
             return
         }
@@ -762,12 +767,12 @@ final class VoiceModel {
 
     private func receiveUnavailable(_ error: VoiceInputLevelError, generation: UInt64) {
         guard owns(generation), isActive else { return }
+        isAwaitingWalkieTalkieTranscript = false
+        isTranscribing = false
         if transcription == .tinyASR, error == .speechUnavailable {
-            isAwaitingWalkieTalkieTranscript = false
             turnErrorMessage = String(localized: "TinyASR stopped. Check the pack in Voice settings and try again.")
         }
         if error == .hostTranscriptionFailed {
-            isAwaitingWalkieTalkieTranscript = false
             turnErrorMessage = String(localized: "Your computer couldn't turn that into text. Try again, or switch Speech to text to This device in Voice settings.")
             if mode == .pressToTalk { restartListening() } else { stopMonitoring() }
             return

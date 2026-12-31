@@ -126,7 +126,7 @@ final class CarPlayVoiceSession {
             // The agent's own voice type from its Default Voice, else Settings › Voice.
             let agentVoice = settings()?.voicePreference(computer: workspace.catalog.currentHostID(), agentID: agent.id)
             let mode = agentVoice?.mode ?? .turnBased
-            guard mode == .codexLive || speechAllowed() else {
+            guard mode == .codexLive || settings()?.voiceTranscription == .tinyASR || speechAllowed() else {
                 phase = .problem(Self.permissionProblem)
                 return releaseHostConnection()
             }
@@ -162,7 +162,7 @@ final class CarPlayVoiceSession {
                 }
             } else {
                 // Without live voice, this device hears the words itself.
-                guard speechAllowed() else {
+                guard presentation.model.transcription == .tinyASR || speechAllowed() else {
                     phase = .problem(Self.permissionProblem)
                     return releaseHostConnection()
                 }

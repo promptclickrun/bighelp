@@ -870,6 +870,25 @@ struct LocalVoiceTurnTests {
         #expect(client.spoken == (speakUpdates ? ["Checking.", "Ready."] : ["Ready."]))
     }
 
+    @Test func cancelDuringSecondPassRejectsStaleFinalAfterRestart() async {
+        let source = ControlledVoiceInputLevelSource()
+        let client = SnapshotVoiceClient()
+        let model = VoiceModel(conversationID: "chat", mode: .walkieTalkie, transcription: .tinyASR,
+                               client: client, inputLevelSource: source)
+        #expect(await model.beginWalkieTalkieCapture())
+        let old = source.latestGeneration
+        let callback = source.onTranscript
+        source.emitTranscript("Unfinished", isFinal: false, generation: old)
+        #expect(model.endWalkieTalkieCapture(submit: true))
+        #expect(model.armWalkieTalkieCapture() == nil)
+        model.cancelWalkieTalkieCapture()
+        #expect(await model.beginWalkieTalkieCapture())
+        callback?(.init(text: "Stale answer", isFinal: true), old)
+        #expect(model.partialUserTranscript == nil)
+        model.setMonitoringAllowed(false)
+        #expect(client.turns.isEmpty && model.meterState == .idle)
+    }
+
     @Test func replayAndPrivatePayloads() {
         var ledger = ReplySpeechLedger()
         #expect(ledger.consume("Checking", sealed: false).isEmpty)

@@ -343,8 +343,7 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
         let recorder = try VoiceTurnRecorder(inputFormat: format, local: sink)
         tinyWorker = Task.detached(priority: .userInitiated) { [weak self] in
             do {
-                let engine = try TinyRecognizer(asr: model.checkedFile(), vad: TinyPack.vad.checkedFile(),
-                                                language: language)
+                let engine = try await TinyLoader.shared.open(language: language)
                 var previous = ""
                 var reportedEnd = false
                 for try await samples in stream {

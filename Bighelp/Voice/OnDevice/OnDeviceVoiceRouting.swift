@@ -9,6 +9,8 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
     private let choice: @MainActor () -> OnDeviceVoiceChoices.Choice?
     private let engine: OnDeviceSpeechEngine
     private let use: VoiceAudioUse
+    private var synthetic: NeuPlayer?
+    private var generation = 0
 
     init(host: any VoiceSpeechOutput, use: VoiceAudioUse = .conversation,
          engine: OnDeviceSpeechEngine = .shared,
@@ -25,7 +27,22 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
 
     func speak(_ text: String, rate: Float,
                onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
+        generation &+= 1
+        let ticket = generation
         if let choice = choice() {
+            if choice.modelID == NeuAccess.modelID {
+                guard let runtime = NeuAccess.runtime else { throw NeuError.unavailable }
+                let reference = try await NeuAccess.voice(choice.voice, runtime: runtime)
+                guard ticket == generation, self.choice() == choice else { throw CancellationError() }
+                let player = synthetic ?? NeuPlayer()
+                synthetic = player
+                var ledger = ReplySpeechLedger()
+                for chunk in ledger.consume(text, sealed: true) {
+                    guard ticket == generation else { throw CancellationError() }
+                    try await player.play(chunk, voice: reference, runtime: runtime, use: use, event: onPlayback)
+                }
+                return
+            }
             guard let model = OnDeviceVoiceModel.model(id: choice.modelID), engine.canSpeak(model) else {
                 guard !ReplySpeechStream.requiresSelectedVoice else { throw VoiceSessionError.unsupported }
                 return try await host.speak(text, rate: rate, onPlayback: onPlayback)
@@ -38,6 +55,8 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
     }
 
     func stop() {
+        generation &+= 1
+        synthetic?.stop()
         engine.stop(owner: self)
         host.stop()
     }

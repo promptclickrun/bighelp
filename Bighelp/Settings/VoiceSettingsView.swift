@@ -110,6 +110,14 @@ struct VoiceSettingsView: View {
                                     computer: computer, agentID: editedAgentID, store: store,
                                     page: $page, focusedField: $focusedField)
             speechProvider
+            if showsSpeechProvider, let computer, let editedAgentID {
+                Section("On this device") {
+                    NavigationLink("NeuTTS Mini 1") {
+                        NeuVoicesView(computer: computer, agentID: editedAgentID)
+                    }
+                    .accessibilityIdentifier("voice.settings.neutts")
+                }
+            }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             // Only an iPhone connects to CarPlay, and the car is a voice chat.
             if UIDevice.current.userInterfaceIdiom == .phone { CarPlaySettingsSection() }

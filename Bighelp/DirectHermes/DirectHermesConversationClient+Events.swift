@@ -209,6 +209,16 @@ extension DirectHermesConversationClient {
                     voiceReplyUnavailable = true
                 }
             }
+            if let submission = liveTurnSubmission, !terminalSeen, !turnFailed,
+               change.sideTaskResult == nil, !voiceReplyUnavailable,
+               event.type == "message.delta" || event.type == "message.interim",
+               item.role == .assistant, item.sender.kind == .agent, case .message(let text) = item.content {
+                if returnsVoiceReply {
+                    draftSink?(item)
+                } else if model?.isBotMode == false {
+                    model?.liveSpeech?(submission, text, event.type == "message.interim")
+                }
+            }
             if let model {
                 model.acceptExternal([item], isLiveAssistantText: change.sideTaskResult == nil)
                 // Timed only from this prompt's own live turn: not a replay, a side task or another turn.
@@ -216,7 +226,7 @@ extension DirectHermesConversationClient {
                     ChatPerformanceProbe.answerReceived(item.id, submission: submission, in: model)
                 }
             }
-            else if let draftSink, pendingTurnID == projection.turnID, !terminalSeen { draftSink(item) }
+            else if !returnsVoiceReply, let draftSink, pendingTurnID == projection.turnID, !terminalSeen { draftSink(item) }
         }
         if let settled = change.settledAnswer { model?.updateNativeMetadata(settled, from: self) }
         for activity in change.activities { _ = model?.acceptActivity(activity) }

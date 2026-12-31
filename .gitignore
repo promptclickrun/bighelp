@@ -26,3 +26,7 @@ Config/Local.xcconfig
 
 # Local Workers runtime state from service tests
 .wrangler/
+
+# Private development spec generated from approved local NeuTTS inputs
+/.neu-local.json
+/BighelpNeuLocal.xcodeproj/

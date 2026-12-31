@@ -40,6 +40,11 @@ final class DeferredVoiceSessionClient: VoiceSessionClient {
         throw WorkspaceClientError.transportUnavailable
     }
 
+    func respondStreaming(to transcript: String, conversationID: String,
+                          onSnapshot: @escaping (String, Bool) -> Void) async throws -> VoiceAgentReply {
+        try await client().respondStreaming(to: transcript, conversationID: conversationID, onSnapshot: onSnapshot)
+    }
+
     func respond(to transcript: String, conversationID: String,
                  onDraft: @escaping (String) -> Void) async throws -> VoiceAgentReply {
         try await client().respond(to: transcript, conversationID: conversationID, onDraft: onDraft)

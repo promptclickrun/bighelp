@@ -442,7 +442,7 @@ struct VoiceView: View {
         guard let permissionCenter else { return true }
         // Hermes transcribes the recording itself; on-device captions are optional then.
         return permissionCenter.status(for: .microphone).authorization == .authorized
-            && (model.transcription == .hermes || permissionCenter.status(for: .speech).authorization == .authorized)
+            && (model.transcription != .onDevice || permissionCenter.status(for: .speech).authorization == .authorized)
     }
 
     private func authorizeVoiceInput() async {
@@ -454,7 +454,8 @@ struct VoiceView: View {
             model.stopMonitoring()
             return
         }
-        guard await permissionCenter.authorizeContextualAccess(.speech) || model.transcription == .hermes else {
+        if model.transcription != .tinyASR,
+           !(await permissionCenter.authorizeContextualAccess(.speech)), model.transcription == .onDevice {
             model.stopMonitoring()
             return
         }
@@ -549,7 +550,7 @@ struct VoiceView: View {
             let speech = permissionCenter.status(for: .speech).authorization
             if microphone == .denied || microphone == .restricted {
                 ContextualPermissionRecoveryView(center: permissionCenter, kind: .microphone)
-            } else if speech == .denied || speech == .restricted {
+            } else if model.transcription == .onDevice, speech == .denied || speech == .restricted {
                 ContextualPermissionRecoveryView(center: permissionCenter, kind: .speech)
             }
         }

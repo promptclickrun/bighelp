@@ -846,3 +846,109 @@ private final class DeferredVoiceInputLevelSource: VoiceInputLevelSource {
         }
     }
 }
+
+@MainActor
+struct LocalVoiceTurnTests {
+    @Test(arguments: [true, false])
+    func oneLocalTurnAndOneReadingPerSentence(speakUpdates: Bool) async {
+        let source = ControlledVoiceInputLevelSource()
+        let client = SnapshotVoiceClient()
+        let model = VoiceModel(conversationID: "chat", mode: .walkieTalkie, transcription: .tinyASR,
+                               client: client, inputLevelSource: source, speakInterim: speakUpdates)
+        #expect(await model.beginWalkieTalkieCapture())
+        #expect(source.transcription == .tinyASR && source.hostTranscriber == nil)
+        let generation = source.latestGeneration
+        source.emitTranscript("Plan", isFinal: false, generation: generation)
+        source.emitTranscript("Plan the", isFinal: false, generation: generation)
+        #expect(model.partialUserTranscript == "Plan the")
+        #expect(model.endWalkieTalkieCapture(submit: true))
+        #expect(client.turns.isEmpty && source.finishNowCount == 1)
+        source.emitTranscript("Plan the day.", isFinal: true, generation: generation)
+        source.emitTranscript("Late.", isFinal: true, generation: generation)
+        await model.waitUntilTurnSettles()
+        #expect(client.turns == ["Plan the day."])
+        #expect(client.spoken == (speakUpdates ? ["Checking.", "Ready."] : ["Ready."]))
+    }
+
+    @Test func cancelDuringSecondPassRejectsStaleFinalAfterRestart() async {
+        let source = ControlledVoiceInputLevelSource()
+        let client = SnapshotVoiceClient()
+        let model = VoiceModel(conversationID: "chat", mode: .walkieTalkie, transcription: .tinyASR,
+                               client: client, inputLevelSource: source)
+        #expect(await model.beginWalkieTalkieCapture())
+        let old = source.latestGeneration
+        let callback = source.onTranscript
+        source.emitTranscript("Unfinished", isFinal: false, generation: old)
+        #expect(model.endWalkieTalkieCapture(submit: true))
+        #expect(model.armWalkieTalkieCapture() == nil)
+        model.cancelWalkieTalkieCapture()
+        #expect(await model.beginWalkieTalkieCapture())
+        callback?(.init(text: "Stale answer", isFinal: true), old)
+        #expect(model.partialUserTranscript == nil)
+        model.setMonitoringAllowed(false)
+        #expect(client.turns.isEmpty && model.meterState == .idle)
+    }
+
+    @Test func replayAndPrivatePayloads() {
+        var ledger = ReplySpeechLedger()
+        #expect(ledger.consume("Checking", sealed: false).isEmpty)
+        #expect(ledger.consume("Checking.", sealed: false) == ["Checking."])
+        #expect(ledger.consume("Checking.", sealed: true).isEmpty)
+        #expect(ledger.consume("Checking. Done!", sealed: true) == ["Done!"])
+        for payload in ["<think>Do not read.</think>", "NO_REPLY", "```json\n{\"private\":true}\n```",
+                        "{\"approval\":\"no\"}", "```loopdy-card\nsecret."] {
+            #expect(ledger.consume(payload, sealed: true).isEmpty)
+        }
+        #expect(ledger.consume(String(repeating: "word ", count: 300), sealed: true).allSatisfy { $0.count <= 320 })
+    }
+
+    @Test func silenceAndIsolatedClicksCannotFinalizeWords() {
+        var gate = TinySignalGate()
+        gate.observe(Array(repeating: 0, count: 16000))
+        gate.observe([1] + Array(repeating: 0, count: 159))
+        gate.observe(Array(repeating: 0.0001, count: 16000))
+        #expect(!gate.heardSignal)
+        gate.observe(Array(repeating: 0.02, count: 319))
+        #expect(!gate.heardSignal)
+        gate.observe([0.02])
+        #expect(gate.heardSignal)
+    }
+
+    @Test func allTinyModelsAreReachable() {
+        #expect(TinyPack.models.count == 38)
+        #expect(TinyPack.languages.count == 94)
+        #expect(TinyPack.model("en")?.file == "en-es-it-pt.tzf")
+        #expect(TinyPack.model("zh-Hant")?.file == "zh.tzf")
+        #expect(TinyPack.model("unknown") == nil)
+        #expect(TinyPack.model("fr", preferred: "en-fa.tzf")?.file == "fr-de.tzf")
+        for pack in TinyPack.models {
+            #expect(pack.size < 50_000_000 && pack.compressed < 40_000_000)
+            #expect(pack.digest.count == 64 && !pack.codes.isEmpty)
+            for code in pack.codes {
+                #expect(TinyPack.model(code, preferred: pack.file)?.file == pack.file)
+            }
+        }
+    }
+
+    @Test func corruptPackCannotLoad() {
+        #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.unpack(Data([1, 2])) }
+        #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.verify(Data(count: TinyPack.vad.size)) }
+    }
+}
+
+@MainActor
+private final class SnapshotVoiceClient: VoiceSessionClient {
+    var turns = [String]()
+    var spoken = [String]()
+    func respond(to transcript: String, conversationID: String,
+                 onDraft: @escaping (String) -> Void) async throws -> VoiceAgentReply {
+        turns.append(transcript)
+        onDraft("Checking")
+        onDraft("Checking.")
+        onDraft("Checking.")
+        onDraft("Ready.")
+        return VoiceAgentReply(speaker: "Bot", text: "Ready.", timelineItems: [])
+    }
+    func speak(_ text: String) async throws { spoken.append(text) }
+    func endSession(conversationID: String) async throws {}
+}

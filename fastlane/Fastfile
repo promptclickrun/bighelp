@@ -122,7 +122,7 @@ end
 def write_build_number(build_number)
   source = File.read(PROJECT_SPEC_PATH)
   matches = source.scan(/CURRENT_PROJECT_VERSION:\s*\d+/)
-  UI.user_error!("Expected five XcodeGen build-number settings, found #{matches.length}.") unless matches.length == 5
+  UI.user_error!("Expected seven XcodeGen build-number settings, found #{matches.length}.") unless matches.length == 7
 
   updated = source.gsub(
     /CURRENT_PROJECT_VERSION:\s*\d+/,

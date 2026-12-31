@@ -234,6 +234,7 @@ final class ChatModel {
     var connectionIsOverdue = false
     /// How long Send stays on without a connection, and how long a staged message waits.
     @ObservationIgnored var connectionGrace: Duration = .seconds(25)
+    @ObservationIgnored var liveSpeech: ((UUID, String, Bool) -> Void)?
     var isSending = false {
         didSet {
             // The runtime controls are the authority for whether a model or

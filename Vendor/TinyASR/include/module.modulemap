@@ -1,0 +1,7 @@
+module CTinyASR {
+    header "tinyasr.h"
+    header "inflate_pack.h"
+    link "tinyasr"
+    link "z"
+    export *
+}

@@ -34,9 +34,9 @@ extension DirectHermesConversationClient {
 
     /// The timeline is still driven by the ordinary native reducer. Voice gets
     /// only this submission's verified final segments, without replaying rows.
-    func sendForVoice(message: String) async throws -> ConversationResponse {
+    func sendForVoice(message: String, onDraft: @escaping (TimelineItem) -> Void = { _ in }) async throws -> ConversationResponse {
         guard preparingAttachmentID == nil else { throw DirectHermesWorkspaceError.reviewRequired }
-        return try await submit(message: message, conversationID: conversationID, onDraft: { _ in }, voiceReply: true)
+        return try await submit(message: message, conversationID: conversationID, onDraft: onDraft, voiceReply: true)
     }
 
     func perform(action: QuickAction, conversationID: String) async throws -> ConversationResponse {

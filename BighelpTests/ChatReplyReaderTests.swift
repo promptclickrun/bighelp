@@ -438,3 +438,23 @@ final class ReplySpeechSpy: VoiceSpeechOutput {
         }
     }
 }
+
+@MainActor
+struct StreamingReaderTests {
+    @Test func aSavedCopyAndTheFinalDoNotRepeatUpdates() async {
+        let reader = ChatReplyReader()
+        let output = ReplySpeechSpy()
+        let turn = UUID()
+        reader.update(reply: nil, isTurnActive: true, isOn: true, rate: 1) { output }
+        reader.snapshot(turn, text: "Checking.", sealed: false, rate: 1) { output }
+        reader.snapshot(turn, text: "Checking.", sealed: true, rate: 1) { output }
+        reader.update(reply: .init(id: "new", text: "Checking. Done."), isTurnActive: false,
+                      isOn: true, rate: 1) { output }
+        for _ in 0..<100 where reader.isReading { await Task.yield() }
+        #expect(output.spoken == ["Checking.", "Done."])
+        reader.snapshot(UUID(), text: "Next turn.", sealed: true, rate: 1) { output }
+        reader.stop()
+        await Task.yield()
+        #expect(output.spoken == ["Checking.", "Done."])
+    }
+}

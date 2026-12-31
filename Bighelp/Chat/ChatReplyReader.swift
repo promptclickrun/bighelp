@@ -17,7 +17,33 @@ final class ChatReplyReader {
         let text: String
     }
 
+    private var stream: ReplySpeechStream?
+    var hasStream: Bool { stream != nil }
+    private var submission: UUID?
     private var isPrimed = false
+
+    func snapshot(_ id: UUID, text: String, sealed: Bool, rate: Float,
+                  makeOutput: () -> (any VoiceSpeechOutput)?) {
+        if submission != id {
+            stop()
+            submission = id
+            guard let output = makeOutput() else { return }
+            self.output = output
+            stream = ReplySpeechStream(busy: { [weak self] busy in
+                guard let self else { return }
+                self.isReading = busy
+                if !busy, !self.saidVoiceNote,
+                   let error = self.stream?.failure as? DirectHermesVoiceError, error == .voiceNotSetUp {
+                    self.saidVoiceNote = true
+                    self.voiceNote = error.localizedDescription
+                }
+            }) { text in
+                try await output.speak(text, rate: rate)
+            }
+        }
+        awaitsReply = true
+        stream?.append(text, sealed: sealed)
+    }
     /// A turn ran since the last reply was read; its reply is the next to read.
     private var awaitsReply = false
     private var heardText: String?
@@ -61,9 +87,19 @@ final class ChatReplyReader {
         if isTurnActive {
             // The person sent something new: the last reply has had its say, and the next one is
             // new even in the same words ("Done." twice).
-            stop()
+            if submission == nil || reply == nil {
+                stop()
+                submission = nil
+            }
             awaitsReply = true
             if reply == nil { heardText = nil }
+            return
+        }
+        if submission != nil {
+            submission = nil
+            awaitsReply = false
+            heardText = reply?.text
+            if isOn, let reply { stream?.append(reply.text, sealed: true) }
             return
         }
         guard awaitsReply, let reply, reply.text != heardText else { return }
@@ -92,6 +128,8 @@ final class ChatReplyReader {
     }
 
     func stop() {
+        stream?.cancel()
+        stream = nil
         reading?.cancel()
         reading = nil
         output?.stop()
@@ -102,6 +140,7 @@ final class ChatReplyReader {
     /// The chat left the screen: quiet now, and what it holds when it's back counts as heard.
     func reset() {
         stop()
+        submission = nil
         isPrimed = false
         awaitsReply = false
         voiceNote = nil
@@ -144,6 +183,9 @@ struct ChatReplyReading: View {
     let rate: Float
     let makeOutput: @MainActor () -> (any VoiceSpeechOutput)?
 
+    @AppStorage("bighelp.voice.speakInterim") private var speakInterim = false
+    @Environment(\.scenePhase) private var phase
+
     private struct Moment: Equatable {
         let reply: ChatReplyReader.Reply?
         let isTurnActive: Bool
@@ -155,7 +197,7 @@ struct ChatReplyReading: View {
             .accessibilityHidden(true)
             .onChange(of: Moment(reply: ChatReplyReader.latestReply(in: model.items), isTurnActive: model.isSending),
                       initial: true) { _, moment in
-                reader.update(reply: moment.reply, isTurnActive: moment.isTurnActive, isOn: isOn && !isVoiceActive,
+                reader.update(reply: moment.reply, isTurnActive: moment.isTurnActive, isOn: isOn && !isVoiceActive && (!speakInterim || phase == .active),
                               rate: rate, makeOutput: makeOutput)
             }
             .onChange(of: isOn) { _, isOn in
@@ -165,7 +207,21 @@ struct ChatReplyReading: View {
                 // Stop on-demand Speak playback too when Live Voice or Push-to-Talk starts, even if Auto TTS is off.
                 if isVoiceActive { reader.stop() }
             }
-            .onDisappear { reader.reset() }
+            .onChange(of: speakInterim && isOn && !isVoiceActive && phase == .active
+                       && model.activityVisibility.showReasoning, initial: true) { _, enabled in
+                if enabled {
+                    let output = makeOutput
+                    let speed = rate
+                    model.liveSpeech = { [weak reader] id, text, sealed in
+                        reader?.snapshot(id, text: text, sealed: sealed, rate: speed, makeOutput: output)
+                    }
+                } else {
+                    model.liveSpeech = nil
+                    if reader.hasStream { reader.stop() }
+                }
+            }
+            .onChange(of: model.isStopping) { _, stopping in if stopping { reader.stop() } }
+            .onDisappear { model.liveSpeech = nil; reader.reset() }
             .alert("Nothing was read aloud", isPresented: Binding(get: { reader.voiceNote != nil },
                                                                   set: { if !$0 { reader.dismissVoiceNote() } })) {
                 Button("OK") { reader.dismissVoiceNote() }

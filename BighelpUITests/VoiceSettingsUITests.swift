@@ -3,6 +3,33 @@ import XCTest
 /// Settings › Voice on the demo data: Hold music (#651), the
 /// on-device Phonon voice (#649) and the Advanced section. `BIGHELP_VOICE_EVIDENCE` saves screenshots there.
 final class VoiceSettingsUITests: BighelpUITestCase {
+    @MainActor
+    func testOfflinePackAndInterimOptInAreReachableWithoutDownloading() {
+        let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
+        XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
+        openVoiceSettings(app)
+        let transcription = app.buttons["voice.settings.transcription"]
+        XCTAssertTrue(transcription.waitForExistence(timeout: 5))
+        transcription.tap()
+        let offline = app.buttons["TinyASR (offline)"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 5))
+        offline.tap()
+        let pack = app.buttons["voice.settings.tiny-pack"]
+        for _ in 0..<8 where !pack.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(pack.isHittable)
+        XCTAssertLessThanOrEqual(pack.frame.maxX, app.windows.firstMatch.frame.maxX)
+        let updates = app.switches["voice.settings.speak-interim"]
+        for _ in 0..<8 where !updates.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(updates.isHittable)
+        XCTAssertFalse(isOn(updates))
+        updates.switches.firstMatch.tap()
+        XCTAssertTrue(isOn(updates))
+        save("voice-interim-opt-in", app)
+        updates.switches.firstMatch.tap()
+        XCTAssertFalse(isOn(updates))
+        app.terminate()
+    }
+
     /// Take turns lists Hold music, and every bot's providers start with this iPhone's Phonon,
     /// which downloads before it can be saved.
     @MainActor

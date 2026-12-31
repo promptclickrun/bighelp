@@ -46,6 +46,7 @@ extension OpenClawWorkspace {
             do {
                 result = try await call(useTalk ? "talk.speak" : "tts.speak", payload)
             } catch let error as DirectHermesError where index == 0 && useTalk && supportsTTS && Self.talkSpeechIsNotSetUp(error) {
+                guard !VoiceRoutePolicy.requiresSelectedVoice else { throw error }
                 // The one refusal that is safe to answer with the Gateway's own
                 // voice: it comes before any provider runs. Without this, a bot
                 // with a saved voice never spoke on a Gateway that has only tts.

@@ -1,4 +1,9 @@
 name: Bighelp
+# Opt in only after preparing and verifying a local Apple framework and reviewed manifest.
+include:
+  - path: build/NeuTTS/runtime.json
+    relativePaths: false
+    enable: ${BIGHELP_NEUTTS}
 options:
   minimumXcodeGenVersion: 2.43.0
   developmentLanguage: en
@@ -77,8 +82,16 @@ targets:
         destinationFilters: [visionOS]
       - package: BuzzKit
         product: BuzzKit
+    preBuildScripts:
+      - name: Build TinyASR
+        script: '"$SRCROOT/Scripts/build-tinyasr.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/libtinyasr.a"
     settings:
       base:
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/TinyASR/include"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)"
         PRODUCT_BUNDLE_IDENTIFIER: app.loopdy.mobile
         # The Mac menu bar and Finder show the product name too: Bighelp.app, "Bighelp".
         PRODUCT_NAME: Bighelp
@@ -285,6 +298,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.loopdy.mobile.tests
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/TinyASR/include"
         GENERATE_INFOPLIST_FILE: YES
   BighelpUITests:
     type: bundle.ui-testing

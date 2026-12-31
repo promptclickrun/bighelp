@@ -22,8 +22,7 @@ enum NeuReference {
         }
         converter.discard()
         var audio = [Float]()
-        let engine = try TinyRecognizer(asr: TinyPack.model(language).checkedFile(),
-                                        vad: TinyPack.vad.checkedFile(), language: language)
+        let engine = try await TinyLoader.shared.open(language: language)
         for try await packet in stream {
             try Task.checkCancellation()
             guard audio.count + packet.count <= 320000 else { throw NeuError.recording }

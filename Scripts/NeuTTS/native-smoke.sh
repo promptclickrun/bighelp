@@ -7,7 +7,7 @@ work="$(mktemp -d)"
 printf 'module NeuTTS { header "%s/include/neutts.h" link "neutts" export * }\n' "$source_dir" > "$work/module.modulemap"
 cat > "$work/main.swift" <<'SWIFT'
 import Foundation
-import NeuTTS
+internal import NeuTTS
 
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 let frontend = URL(fileURLWithPath: CommandLine.arguments[2])

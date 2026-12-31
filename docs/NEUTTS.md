@@ -71,3 +71,10 @@ in Linux to check the iOS-only link and embed phases. A mismatched approved dige
 A Linux harness exercised installer logic with a SHA-256 compatibility layer and synthetic files.
 All 20 fixture records opened without an encoder. A damaged replacement was rejected, the old
 installation reloaded, and removal made it unavailable. No signed framework or real model was used.
+
+For the native smoke test, build the pinned upstream runtime on Linux with CMake options
+`-DNEUTTS_SHARED=ON -DNEUTTS_TELEMETRY_URL= -DNEUTTS_TELEMETRY_DEFAULT=-1`.
+Run `Scripts/NeuTTS/native-smoke.sh "$NEUTTS/runtime" "$BUILD_DIR"` from the app repository.
+Swift 6.2 linked the production adapter against upstream 2.1.0 and confirmed reporting was off,
+the endpoint was empty, the missing backbone was rejected and the absent encoder was unavailable.
+This check needs no gated assets and produces no audio.

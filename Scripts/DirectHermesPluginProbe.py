@@ -211,19 +211,31 @@ def main():
                                 else:
                                     request_id = prompts[-1]["payload"].get("request_id")
                                 assert isinstance(request_id,str) and request_id
-                                with sqlite3.connect(journal) as db:
-                                    observed=db.execute("SELECT e.detail_json,a.state FROM events e JOIN approval_attention a ON a.event_id=e.event_id WHERE e.grant_id=?",(grant_id,)).fetchone()
-                                assert observed and observed[1]=="pending", "native approval did not reach managed observer"
-                                approval_detail=json.loads(observed[0])
-                                assert approval_detail["eventType"]=="approval.required" and approval_detail["sessionId"]==stored
-                                assert "requestId" not in approval_detail
-                                verify_sealed(approval_detail)
-                                if requests:
-                                    await ws.send(json.dumps({"jsonrpc":"2.0","id":request_id,"result":{"choice":"deny","all":False}}))
-                                else:
-                                    response=await rpc("approval.respond",{"session_id":sid,"request_id":request_id,"choice":"deny","all":False},4)
-                                    assert response.get("resolved"), "exact fixture denial was not accepted"
-                                denied_request = request_id
+                                try:
+                                    # Socket delivery can precede the observer's journal commit.
+                                    # Read only this run's grant and require a pending row before denial.
+                                    limit = time.monotonic() + 10
+                                    while True:
+                                        with sqlite3.connect(journal) as db:
+                                            observed = db.execute(
+                                                "SELECT e.detail_json,a.state FROM events e JOIN approval_attention a "
+                                                "ON a.event_id=e.event_id WHERE e.grant_id=?", (grant_id,)).fetchone()
+                                        if observed or time.monotonic() >= limit:
+                                            break
+                                        await asyncio.sleep(.1)
+                                    assert observed and observed[1]=="pending", "native approval did not reach managed observer"
+                                    approval_detail=json.loads(observed[0])
+                                    assert approval_detail["eventType"]=="approval.required" and approval_detail["sessionId"]==stored
+                                    assert "requestId" not in approval_detail
+                                    verify_sealed(approval_detail)
+                                finally:
+                                    # Even a failed assertion must release this exact pending turn.
+                                    if requests:
+                                        await ws.send(json.dumps({"jsonrpc":"2.0","id":request_id,"result":{"choice":"deny","all":False}}))
+                                    else:
+                                        response=await rpc("approval.respond",{"session_id":sid,"request_id":request_id,"choice":"deny","all":False},4)
+                                        assert response.get("resolved"), "exact fixture denial was not accepted"
+                                    denied_request = request_id
                         with sqlite3.connect(journal) as db:
                             event=db.execute("SELECT detail_json FROM events WHERE grant_id=? AND json_extract(detail_json,'$.eventType')='session.completed'",(grant_id,)).fetchone()
                         if event:

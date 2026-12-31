@@ -214,6 +214,8 @@ private struct VoicePreferenceSections: View {
         )
     }
 
+    @AppStorage("bighelp.voice.speakInterim") private var speakInterim = false
+
     private var voice: Binding<String> {
         Binding(get: { preference.liveVoice },
                 set: { settings.setLiveVoice($0, computer: computer, agentID: agentID) })
@@ -248,8 +250,12 @@ private struct VoicePreferenceSections: View {
         Section {
             Toggle("Read replies aloud", isOn: $settings.autoSpeakRepliesEnabled)
                 .accessibilityIdentifier("voice.settings.auto-tts")
+            Toggle("Speak interim replies", isOn: $speakInterim)
+                .accessibilityIdentifier("voice.settings.speak-interim")
         } header: {
-            Text("In chats")
+            Text("Spoken replies")
+        } footer: {
+            Text("In Take turns and Read replies aloud, hear updates as well as the answer. Your bot’s voice provider may charge for each part.")
         }
     }
 
@@ -283,6 +289,7 @@ private struct VoicePreferenceSections: View {
             }
         }
         .accessibilityIdentifier("voice.settings.transcription")
+        if settings.voiceTranscription == .tinyASR { TinyPackRows() }
         if settings.voiceTranscription == .hermes, let store {
             VoiceSettingsTranscriptionRows(
                 store: store, page: $page, focusedField: $focusedField
@@ -1148,5 +1155,53 @@ struct OpenClawLiveVoiceSection: View {
         // Read the provider's readiness after the host applied the change;
         // the saved config alone is not a successful setup.
         refresh += 1
+    }
+}
+
+private struct TinyPackRows: View {
+    @AppStorage(TinyPack.languageKey) private var language = "en"
+    @State private var task: Task<Void, Never>?
+    @State private var installed = false
+    @State private var failed = false
+
+    var body: some View {
+        Picker("Language", selection: $language) {
+            ForEach(TinyPack.languages, id: \.self) { code in
+                Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
+            }
+        }
+        .disabled(task != nil)
+        .onChange(of: language, initial: true) { _, _ in refresh() }
+        if let task {
+            Button("Cancel download") { task.cancel() }
+        } else {
+            Button(installed ? "Check and repair pack" : "Download pack (34 MB)") {
+                task = Task {
+                    defer { task = nil }
+                    do { try await TinyPackStore.shared.install(language: language); refresh() }
+                    catch { failed = !Task.isCancelled }
+                }
+            }
+            Button("Remove all TinyASR packs", role: .destructive) {
+                task = Task {
+                    defer { task = nil }
+                    do { try await TinyPackStore.shared.remove(); refresh() }
+                    catch { failed = true }
+                }
+            }
+        }
+        if failed { Text("Couldn’t update the pack. Check storage and your connection, then try again.") }
+        Text(installed ? "Ready offline. Only the finished text goes to your bot." :
+             "Download a language pack before talking. Your microphone audio stays on this device.")
+            .font(.footnote)
+        Link("TinyASR · Apache 2.0 and Silero VAD · MIT",
+             destination: URL(string: "https://github.com/dkaraush/tinyasr#license")!)
+            .font(.footnote)
+            .onDisappear { task?.cancel() }
+    }
+
+    private func refresh() {
+        installed = TinyPack.model(language).exists && TinyPack.vad.exists
+        failed = false
     }
 }

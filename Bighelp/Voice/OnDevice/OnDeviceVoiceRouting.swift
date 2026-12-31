@@ -25,7 +25,11 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
 
     func speak(_ text: String, rate: Float,
                onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
-        if let choice = choice(), let model = OnDeviceVoiceModel.model(id: choice.modelID), engine.canSpeak(model) {
+        if let choice = choice() {
+            guard let model = OnDeviceVoiceModel.model(id: choice.modelID), engine.canSpeak(model) else {
+                guard !ReplySpeechStream.requiresSelectedVoice else { throw VoiceSessionError.unsupported }
+                return try await host.speak(text, rate: rate, onPlayback: onPlayback)
+            }
             try await engine.speak(text, model: model, voice: choice.voice, rate: rate, use: use, owner: self,
                                    onPlayback: onPlayback)
         } else {

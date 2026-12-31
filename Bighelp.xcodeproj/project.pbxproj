@@ -689,6 +689,7 @@
 		4A8275691E57D26470A02EB2 /* ChatMessageExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B56EED93E3FC1D9919E9187A /* ChatMessageExportTests.swift */; };
 		4A992C3202A4AC4865948631 /* HostSignInMethodTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ABF63171EFA2FB67EB1ABBA /* HostSignInMethodTests.swift */; };
 		4AB6403BD9CD0499AB34FFA1 /* BighelpCardNovelUseCaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09472D14EDEDAF8E2EC2DEDF /* BighelpCardNovelUseCaseTests.swift */; };
+		4AC5B7A386D8A46D3A51189E /* ReplySpeechStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5D9FC89FE77D1973642E1DD /* ReplySpeechStream.swift */; };
 		4B27018216A53D6864A7860A /* live-earthquakes.json in Resources */ = {isa = PBXBuildFile; fileRef = 43E999D974BD5735B4179BF6 /* live-earthquakes.json */; };
 		4B2D72DAFDA29AAF1D7BB25A /* NewChatSendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D073861D277DC7E6AA6DACBB /* NewChatSendTests.swift */; };
 		4B821EE1EFD8C51E964F110C /* ChatLayoutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B6C2E9F7E97E148B6F57E26 /* ChatLayoutSettingsView.swift */; };
@@ -1096,6 +1097,7 @@
 		7808D408745B44A93B8B5F6A /* BighelpSealedAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA0002262A5B6F643EA50FB4 /* BighelpSealedAlerts.swift */; };
 		781E6EFB79EB0B8836DF6E2E /* DirectHermesBotScreenStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = 401EF3EF0F27952E31CE9822 /* DirectHermesBotScreenStream.swift */; };
 		78269EBC10C58BA4BFDAB67B /* SimpleBotsSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E870F072CBA0B66AC95493FB /* SimpleBotsSearchView.swift */; };
+		782F2BF5F32AD1367FE1D3CD /* TinyPacks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81150C4AEC6617B2E114D09 /* TinyPacks.swift */; };
 		7842F1110DEB2F0851754D9E /* BotModeRoomStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7773C53167EE878A8E8CF470 /* BotModeRoomStoreTests.swift */; };
 		78B010DFBBDC0E4BA4FFFBAD /* OpenClawAdministrationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B734AFA49FF37C541C14996F /* OpenClawAdministrationView.swift */; };
 		78E349D99DD30D98CAABB4BE /* RootWidgetFeeds.swift in Sources */ = {isa = PBXBuildFile; fileRef = 997011A9007216A348E31523 /* RootWidgetFeeds.swift */; };
@@ -1634,6 +1636,7 @@
 		B4F4B1352D13D6A5610D71D5 /* NotoSans-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 5075EA67E589FD9D2CB5FC85 /* NotoSans-SemiBold.ttf */; };
 		B50D48CBABF05CFADAEF2A91 /* ThinkingSliderEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E024549DABF034C2D3D3F4E6 /* ThinkingSliderEngine.swift */; };
 		B532598FCEB85F153DA7919C /* ChatAttentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF33B10BBB5C75516E3D7032 /* ChatAttentionTests.swift */; };
+		B540616DE19CAB19569F0D88 /* TinyRecognizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FE2AAD75ACA94E3ADCAD4F1 /* TinyRecognizer.swift */; };
 		B54C3E410F572AC1183BCC0D /* WorkspaceManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24C695CB2C5FB60CCFC33ED5 /* WorkspaceManagementView.swift */; };
 		B5920AF611C069B79333A4CA /* ChatEdgeBlurTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255997EE9AA60BD554229F3F /* ChatEdgeBlurTests.swift */; };
 		B598DBD3C404AFA3AD5AC17F /* DeviceAccessCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E50F92A2CE1A53DB818A95B /* DeviceAccessCardView.swift */; };
@@ -1698,6 +1701,7 @@
 		BC7B57469E1268DD27B11EA3 /* HostPluginFeatureSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DF82BA7299F40EB33E02A2F /* HostPluginFeatureSetup.swift */; };
 		BC7DCDAFBDDBE80C04159386 /* bighelp-lifter-coding-light.json in Resources */ = {isa = PBXBuildFile; fileRef = 1A1C12EF6DEBB15C46912148 /* bighelp-lifter-coding-light.json */; };
 		BCC283422BC214F9CC005AB2 /* SharedWireValidation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 748E848CAEB082A507B830B0 /* SharedWireValidation.swift */; };
+		BCC4551DDD5DFB7FE8C17F4E /* TinyASR-Licenses.txt in Resources */ = {isa = PBXBuildFile; fileRef = FC821DBCDBC279104736DA64 /* TinyASR-Licenses.txt */; };
 		BCD379362F360EA0EC49DD3C /* SessionOpenLatencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8F660F333A668B6DBEB99A8 /* SessionOpenLatencyTests.swift */; };
 		BCFCB6C6E57094F0EFD0A454 /* runs-get-code-command.json in Resources */ = {isa = PBXBuildFile; fileRef = E8281B9CB87395A29B8C307B /* runs-get-code-command.json */; };
 		BD831F910C487B700185FFAB /* BighelpActivityPose.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD81C509ADE4E67B19BA9F6E /* BighelpActivityPose.swift */; };
@@ -2853,6 +2857,7 @@
 		2F84A337096DA59B68CAF506 /* ImageActionsSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageActionsSettings.swift; sourceTree = "<group>"; };
 		2FA73AFA26F8900D33EE46AF /* telemetry-v1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "telemetry-v1.json"; sourceTree = "<group>"; };
 		2FCAEFB8B77DA001E3EDD520 /* AlertReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertReplyTests.swift; sourceTree = "<group>"; };
+		2FE2AAD75ACA94E3ADCAD4F1 /* TinyRecognizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TinyRecognizer.swift; sourceTree = "<group>"; };
 		2FE55A8596FE2BA8F810C73E /* HomeShellUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeShellUITests.swift; sourceTree = "<group>"; };
 		30032BB7A11575E32DECD170 /* BotChatActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotChatActivityTests.swift; sourceTree = "<group>"; };
 		301F7F2D182A2BEC6F9B21B1 /* BighelpLoaderGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpLoaderGallery.swift; sourceTree = "<group>"; };
@@ -4221,6 +4226,7 @@
 		C57D8A18708453461E88F17A /* NativeContinuousStreamLiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeContinuousStreamLiveTests.swift; sourceTree = "<group>"; };
 		C5A88F3ECDD2C240F9283D56 /* CompanionReactionSignals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionReactionSignals.swift; sourceTree = "<group>"; };
 		C5C5208F6702E30ED928E2AC /* ChatTimelineBuiltRowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelineBuiltRowsTests.swift; sourceTree = "<group>"; };
+		C5D9FC89FE77D1973642E1DD /* ReplySpeechStream.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplySpeechStream.swift; sourceTree = "<group>"; };
 		C5E2FFB60768D022AEC0FED9 /* MarketplaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketplaceUITests.swift; sourceTree = "<group>"; };
 		C603DE42602AC9A5FCC2D68B /* BighelpLiveActivity.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BighelpLiveActivity.entitlements; sourceTree = "<group>"; };
 		C60D1F3543B0CA4B104597F3 /* AgentScreenTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentScreenTab.swift; sourceTree = "<group>"; };
@@ -4239,6 +4245,7 @@
 		C7AFBAD05FFB3A2C204E28E5 /* ReferenceCanonicalState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReferenceCanonicalState.swift; sourceTree = "<group>"; };
 		C7F0E6A28B2BDF60EFA57809 /* BighelpLandingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BighelpLandingTests.swift; sourceTree = "<group>"; };
 		C7F3009E78870A5880C0A883 /* ComposioSignInHostUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposioSignInHostUITests.swift; sourceTree = "<group>"; };
+		C81150C4AEC6617B2E114D09 /* TinyPacks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TinyPacks.swift; sourceTree = "<group>"; };
 		C820C988D3FE3D2A125EA670 /* AgentDuplicateModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDuplicateModelTests.swift; sourceTree = "<group>"; };
 		C8499E3EEEDAB4A1BCEC5D20 /* CrossComputerPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossComputerPicker.swift; sourceTree = "<group>"; };
 		C84F2D4992C6433A25A6C762 /* OpenClawUsageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawUsageTests.swift; sourceTree = "<group>"; };
@@ -4673,6 +4680,7 @@
 		FC3F5DFA60CB944EBA4AC304 /* ChatTimelinePresentationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTimelinePresentationPolicy.swift; sourceTree = "<group>"; };
 		FC5FF84A7BFB9842FEF2E239 /* SlashCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlashCommands.swift; sourceTree = "<group>"; };
 		FC7A06A6391FB704F789A1C5 /* DirectHermesProjectGitClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectHermesProjectGitClientTests.swift; sourceTree = "<group>"; };
+		FC821DBCDBC279104736DA64 /* TinyASR-Licenses.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "TinyASR-Licenses.txt"; sourceTree = "<group>"; };
 		FC854F0D36DF921039364BA9 /* OpenClawAdministrationDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawAdministrationDelivery.swift; sourceTree = "<group>"; };
 		FC90F1E6006570C9305AFBF4 /* NewBotChatHostUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewBotChatHostUITests.swift; sourceTree = "<group>"; };
 		FCB46164ED10DBD654E8A0FA /* QuietHoursUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuietHoursUITests.swift; sourceTree = "<group>"; };
@@ -5592,6 +5600,7 @@
 				580AB2B819C0E24ADA7B2FB0 /* ProviderLogos-NOTICES.txt */,
 				36C6B36320C5DD61770E9025 /* ProviderLogos.xcassets */,
 				8A0AC2A81630DA201B3B4F2D /* ThirdParty-NOTICES.txt */,
+				FC821DBCDBC279104736DA64 /* TinyASR-Licenses.txt */,
 				4257C42FC04B0F807EEA538B /* VoiceHoldLoop.wav */,
 				C340AD81178E4864E29F460B /* WebRTC-LICENSE.txt */,
 				E139B9A34680AA588EEF5A95 /* Fonts */,
@@ -7089,6 +7098,9 @@
 				C060C8B5BD2262CCDADA50B1 /* LiveVoiceUnavailable.swift */,
 				3DE2AFF1D5FD9181A8FD5C0C /* LiveVoiceView.swift */,
 				F83C6C89073925B7B902D076 /* NativeLiveVoiceSession.swift */,
+				C5D9FC89FE77D1973642E1DD /* ReplySpeechStream.swift */,
+				C81150C4AEC6617B2E114D09 /* TinyPacks.swift */,
+				2FE2AAD75ACA94E3ADCAD4F1 /* TinyRecognizer.swift */,
 				575B740F78EC2FF36FFBE2A8 /* VoiceAudioSessionCoordinator.swift */,
 				4F8BF318C1BCE640F33A4775 /* VoiceHoldMusic.swift */,
 				BB055075BDC1FED5B3372015 /* VoiceInputLevelSource.swift */,
@@ -8161,6 +8173,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = D0F30F69B2D7B40DD5160D5F /* Build configuration list for PBXNativeTarget "Bighelp" */;
 			buildPhases = (
+				418E7BF3FFA095FF0DB61DEA /* Build TinyASR */,
 				1E02E390DF55385E2CCD44C4 /* Sources */,
 				9AA12A035CA49E513ACD751B /* Resources */,
 				39367AB11F2CD5DC2B7D134A /* Frameworks */,
@@ -8303,7 +8316,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					2136C8E00479F350BF823226 = {
 						DevelopmentTeam = "";
@@ -8376,16 +8389,16 @@
 			projectRoot = "";
 			targets = (
 				7CE09B77A448A8E7D15C0A23 /* Bighelp */,
-				A66FE6642245F7E09F86421A /* BighelpLiveActivity */,
-				2136C8E00479F350BF823226 /* BighelpMac */,
-				21DF24D438EDB555CB66254C /* BighelpMacTests */,
-				D17D965678E81BFD18979A98 /* BighelpMacUpdater */,
+				C114D08ED479D2C418AD1539 /* BighelpWatch */,
 				7C1FA35F1F84117EC6A80A31 /* BighelpNotificationService */,
 				D7EC3066BBDA37D406DA0F6B /* BighelpShare */,
+				A66FE6642245F7E09F86421A /* BighelpLiveActivity */,
+				D17D965678E81BFD18979A98 /* BighelpMacUpdater */,
+				2136C8E00479F350BF823226 /* BighelpMac */,
+				21DF24D438EDB555CB66254C /* BighelpMacTests */,
 				6030931B97EA021016557A7B /* BighelpTests */,
 				A3EAA77788E8D84CF0437C12 /* BighelpUITests */,
 				D6857BF3EF7434B1CC635174 /* BighelpVisionUITests */,
-				C114D08ED479D2C418AD1539 /* BighelpWatch */,
 				31936358D8184A143F70128E /* BighelpWatchUITests */,
 			);
 		};
@@ -8537,6 +8550,7 @@
 				A9862F72D31D162D35B57E4E /* ProviderLogos-NOTICES.txt in Resources */,
 				A582F3328EE33F409851F15D /* ProviderLogos.xcassets in Resources */,
 				FBC635B8327275A2634C2A47 /* ThirdParty-NOTICES.txt in Resources */,
+				BCC4551DDD5DFB7FE8C17F4E /* TinyASR-Licenses.txt in Resources */,
 				F62DCC59F91BE8711406AEFB /* VoiceHoldLoop.wav in Resources */,
 				3DCFA4FF2C0CECCF12FA6B26 /* WebRTC-LICENSE.txt in Resources */,
 				AC9497CDB56CECF6D397B1E0 /* bighelp-lifter-coding-dark.json in Resources */,
@@ -8585,6 +8599,29 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		418E7BF3FFA095FF0DB61DEA /* Build TinyASR */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build TinyASR";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/libtinyasr.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Scripts/build-tinyasr.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		1E02E390DF55385E2CCD44C4 /* Sources */ = {
@@ -9652,6 +9689,7 @@
 				DA8C20B69EE62BF047DE012B /* RegistryRoomPeerHosts.swift in Sources */,
 				9CE86616EA10FACAC1B49303 /* RegistryTelemetryHosts.swift in Sources */,
 				6DB2FA5ADB0A93BC0C11D1EB /* ReminderLocationTrigger.swift in Sources */,
+				4AC5B7A386D8A46D3A51189E /* ReplySpeechStream.swift in Sources */,
 				102318C3EA490692A1F42CEC /* ResponseHaptics.swift in Sources */,
 				07AC57088F0A3AB316390448 /* RetiredChatAppearance.swift in Sources */,
 				9D4CBAB6B3911D5906AE4FD5 /* RichDraftEditingTransaction.swift in Sources */,
@@ -9834,6 +9872,8 @@
 				2B8EBA772AE58A240B6C5AF0 /* ThinkingLooksScenes.swift in Sources */,
 				B50D48CBABF05CFADAEF2A91 /* ThinkingSliderEngine.swift in Sources */,
 				E3D10F586399F1391433AC71 /* ThinkingSliderTrack.swift in Sources */,
+				782F2BF5F32AD1367FE1D3CD /* TinyPacks.swift in Sources */,
+				B540616DE19CAB19569F0D88 /* TinyRecognizer.swift in Sources */,
 				3F7DCF39A1DE7F0EE751BA26 /* TodayBoardPage.swift in Sources */,
 				A744B22B79EAF3F73C85C874 /* TodayBoardsPanel.swift in Sources */,
 				036CFADFEE4116FF69BD1BDF /* TodayBoardsStore.swift in Sources */,
@@ -10910,6 +10950,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.loopdy.mobile.tests;
 				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Vendor/TinyASR/include";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Bighelp.app/Bighelp";
 			};
@@ -11027,6 +11068,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.loopdy.mobile.tests;
 				SDKROOT = iphoneos;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Vendor/TinyASR/include";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Bighelp.app/Bighelp";
 			};
@@ -11063,6 +11105,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(BUILT_PRODUCTS_DIR)";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = 2.6.106;
 				PRODUCT_BUNDLE_IDENTIFIER = app.loopdy.mobile;
@@ -11074,6 +11117,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Vendor/TinyASR/include";
 				TARGETED_DEVICE_FAMILY = "1,2,6,7";
 				XROS_DEPLOYMENT_TARGET = 26.0;
 			};
@@ -11388,6 +11432,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = "$(inherited) $(BUILT_PRODUCTS_DIR)";
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
 				MARKETING_VERSION = 2.6.106;
 				PRODUCT_BUNDLE_IDENTIFIER = app.loopdy.mobile;
@@ -11399,6 +11444,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/Vendor/TinyASR/include";
 				TARGETED_DEVICE_FAMILY = "1,2,6,7";
 				XROS_DEPLOYMENT_TARGET = 26.0;
 			};

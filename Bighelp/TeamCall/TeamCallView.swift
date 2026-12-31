@@ -114,7 +114,7 @@ struct TeamCallEntry: ViewModifier {
             // speech-to-text, like a Bot chat uses the active profile's.
             hostTranscriber: profileIDs.first.flatMap { services.makeTranscriber(profileID: $0) },
             deviceRecognizerAvailable: {
-                !usesDeviceMicrophone || permissionCenter.status(for: .speech).authorization == .authorized
+                transcription == .tinyASR || !usesDeviceMicrophone || permissionCenter.status(for: .speech).authorization == .authorized
             },
             loadSettings: { await services.loadSettings(profileIDs: profileIDs) },
             onEnded: {
@@ -428,7 +428,7 @@ struct TeamCallView: View {
         guard await permissionCenter.authorizeContextualAccess(.microphone) else { return reconcileMicrophone() }
         // Hermes transcribes your turns itself; on this device speech
         // recognition is still what hears you cut in.
-        _ = await permissionCenter.authorizeContextualAccess(.speech)
+        if !model.usesTinyASR { _ = await permissionCenter.authorizeContextualAccess(.speech) }
         reconcileMicrophone()
     }
 }

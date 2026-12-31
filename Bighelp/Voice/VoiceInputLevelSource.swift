@@ -104,12 +104,14 @@ final class VoiceBargeInDetector {
 private final class VoiceAudioBufferGate: @unchecked Sendable {
     private let lock = NSLock()
     private var isOpen = false
+    private var generation: UInt64?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recorder: VoiceTurnRecorder?
 
-    func open(request: SFSpeechAudioBufferRecognitionRequest?, recorder: VoiceTurnRecorder?) {
+    func open(request: SFSpeechAudioBufferRecognitionRequest?, recorder: VoiceTurnRecorder?, generation: UInt64? = nil) {
         lock.lock()
         isOpen = true
+        self.generation = generation
         self.request = request
         self.recorder = recorder
         lock.unlock()
@@ -135,10 +137,10 @@ private final class VoiceAudioBufferGate: @unchecked Sendable {
 
     enum Append { case closed, appended, recordingFull }
 
-    func append(_ buffer: AVAudioPCMBuffer) -> Append {
+    func append(_ buffer: AVAudioPCMBuffer, generation: UInt64) -> Append {
         lock.lock()
         defer { lock.unlock() }
-        guard isOpen else { return .closed }
+        guard isOpen, self.generation == nil || self.generation == generation else { return .closed }
         request?.append(buffer)
         if let recorder, !recorder.append(buffer) { return .recordingFull }
         return .appended
@@ -228,6 +230,7 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     nonisolated(unsafe) private var recognitionTask: SFSpeechRecognitionTask?
     nonisolated(unsafe) private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     nonisolated(unsafe) private var sessionClaim: VoiceAudioSessionClaim?
+    nonisolated(unsafe) private var tinyWorker: Task<Void, Never>?
     private var recognizer: SFSpeechRecognizer?
     private var activeGeneration: UInt64 = 0
     /// Bumped whenever the recognition task is replaced, so a stale task's
@@ -279,7 +282,7 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
         }
         let usesHost = transcription == .hermes && hostTranscriber != nil
         // Hermes does the transcribing; on-device captions are a bonus there.
-        guard usesHost || Self.hasSpeechAuthorization else {
+        guard transcription == .tinyASR || usesHost || Self.hasSpeechAuthorization else {
             stop()
             throw VoiceInputLevelError.speechPermissionDenied
         }
@@ -296,23 +299,28 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
                 throw VoiceInputLevelError.noInputAvailable
             }
 
-            if Self.hasSpeechAuthorization,
+            let recorder: VoiceTurnRecorder?
+            if transcription == .tinyASR {
+                recognizer = nil
+                recorder = try startTiny(format: format, generation: generation)
+            } else if Self.hasSpeechAuthorization,
                let recognizer = SFSpeechRecognizer(locale: Locale.current),
                recognizer.isAvailable, recognizer.supportsOnDeviceRecognition {
                 self.recognizer = recognizer
+                recorder = usesHost ? try VoiceTurnRecorder(inputFormat: format) : nil
             } else if usesHost {
+                recorder = try VoiceTurnRecorder(inputFormat: format)
                 recognizer = nil
             } else {
                 throw VoiceInputLevelError.speechUnavailable
             }
-            let recorder = usesHost ? try VoiceTurnRecorder(inputFormat: format) : nil
             endOfSpeechDetector.countsVoiceAsSpeech = recognizer == nil
             let request = recognizer.map { startRecognition(with: $0, generation: generation) }
 
             let tapCallback = Self.makeTapCallback(generation: generation, source: self)
             inputNode.installTap(onBus: 0, bufferSize: 1_024, format: format, block: tapCallback)
             tapInstalled = true
-            audioBufferGate.open(request: request, recorder: recorder)
+            audioBufferGate.open(request: request, recorder: recorder, generation: generation)
             audioEngine.prepare()
             try audioEngine.start()
             installInterruptionObserver()
@@ -327,6 +335,52 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     }
 
     /// Starts (or restarts) on-device recognition for this turn.
+    private func startTiny(format: AVAudioFormat, generation: UInt64) throws -> VoiceTurnRecorder {
+        let language = TinyPack.selected
+        let model = TinyPack.model(language)
+        guard model.exists, TinyPack.vad.exists else { throw VoiceInputLevelError.speechUnavailable }
+        let (stream, sink) = AsyncThrowingStream<[Float], Error>.makeStream(bufferingPolicy: .bufferingOldest(128))
+        let recorder = try VoiceTurnRecorder(inputFormat: format, local: sink)
+        tinyWorker = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let engine = try TinyRecognizer(asr: model.checkedFile(), vad: TinyPack.vad.checkedFile(),
+                                                language: language)
+                var previous = ""
+                var reportedEnd = false
+                for try await samples in stream {
+                    try Task.checkCancellation()
+                    let text = try engine.push(samples)
+                    let endpoint = engine.endpoint && !reportedEnd
+                    if previous != text || endpoint {
+                        await self?.tinyUpdate(text, endpoint: endpoint, generation: generation)
+                        previous = text
+                        reportedEnd = engine.endpoint
+                    }
+                }
+                try Task.checkCancellation()
+                let text = try engine.finish()
+                try Task.checkCancellation()
+                await self?.deliverFinal(text, generation: generation)
+            } catch {
+                if !Task.isCancelled { await self?.tinyFailed(generation: generation) }
+            }
+        }
+        return recorder
+    }
+
+    private func tinyUpdate(_ text: String, endpoint: Bool, generation: UInt64) {
+        guard generation == activeGeneration, !hasDeliveredFinal, !isFinishingRecognition else { return }
+        onTranscript?(.init(text: text, isFinal: false), generation)
+        if endpoint, endsAfterSilence, generation == activeGeneration { finishTurn() }
+    }
+
+    private func tinyFailed(generation: UInt64) {
+        guard generation == activeGeneration else { return }
+        let callback = onUnavailable
+        stop()
+        callback?(.speechUnavailable, generation)
+    }
+
     private func startRecognition(
         with recognizer: SFSpeechRecognizer,
         generation: UInt64
@@ -415,6 +469,11 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
         }
         audioEngine.stop()
         let generation = activeGeneration
+        if transcription == .tinyASR {
+            onTranscribing?(true, generation)
+            recorder?.discard() // Close the stream. The worker drains and re-decodes once.
+            return
+        }
         if transcription == .hermes, let hostTranscriber {
             let recording = recorder?.finish()
             // Hermes has the audio; the on-device words are only a fallback now.
@@ -470,6 +529,7 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     private func deliverFinal(_ text: String, generation: UInt64) {
         guard activeGeneration == generation, !hasDeliveredFinal else { return }
         hasDeliveredFinal = true
+        if transcription == .tinyASR { onTranscribing?(false, generation) }
         recognitionTask?.cancel()
         recognitionTask = nil
         recognitionRequest = nil
@@ -496,6 +556,8 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     }
 
     nonisolated private func teardownResources() {
+        tinyWorker?.cancel()
+        tinyWorker = nil
         audioBufferGate.close()?.discard()
         removeInterruptionObserver()
         removeConfigurationObserver()
@@ -622,14 +684,14 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
     ) -> AVAudioNodeTapBlock {
         { [weak source] buffer, _ in
             guard let source else { return }
-            let appended = source.audioBufferGate.append(buffer)
+            let appended = source.audioBufferGate.append(buffer, generation: generation)
             guard appended != .closed else { return }
             let level = rmsLevel(buffer)
             let duration = bufferDuration(buffer)
             Task { @MainActor [weak source] in
                 source?.receiveLevel(level, duration: duration, generation: generation)
                 // As long a turn as Hermes accepts: send what's there.
-                if appended == .recordingFull { source?.finishTurn() }
+                if appended == .recordingFull, generation == source?.activeGeneration { source?.finishTurn() }
             }
         }
     }
@@ -641,6 +703,7 @@ final class AVAudioEngineVoiceInputLevelSource: VoiceInputLevelSource {
 
     private func receiveLevel(_ level: Float, duration: Duration, generation: UInt64) {
         onLevel?(level, generation)
+        guard transcription != .tinyASR else { return }
         guard activeGeneration == generation, !isFinishingRecognition, endsAfterSilence else { return }
         endOfSpeechDetector.receiveLevel(level, duration: duration)
     }

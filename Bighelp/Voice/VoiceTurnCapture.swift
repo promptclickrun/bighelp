@@ -7,12 +7,14 @@ enum VoiceTranscriptionSource: String, CaseIterable, Identifiable, Sendable {
     case onDevice
     /// The speech-to-text provider set up in Hermes on the computer.
     case hermes
+    case tinyASR
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .onDevice: String(localized: "This device")
+        case .tinyASR: String(localized: "TinyASR (offline)")
         case .hermes: String(localized: "Computer")
         }
     }
@@ -21,6 +23,8 @@ enum VoiceTranscriptionSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .onDevice:
             "Apple's speech recognition turns what you say into text right on this device."
+        case .tinyASR:
+            "TinyASR listens on this device with a downloaded language pack."
         case .hermes:
             "Your computer turns what you say into text with the speech-to-text provider set up there."
         }
@@ -231,7 +235,10 @@ final class VoiceTurnRecorder: @unchecked Sendable {
     private let outputFormat: AVAudioFormat
     private(set) var recordedSeconds: Double = 0
 
-    init(inputFormat: AVAudioFormat) throws {
+    private let local: AsyncThrowingStream<[Float], Error>.Continuation?
+
+    init(inputFormat: AVAudioFormat, local: AsyncThrowingStream<[Float], Error>.Continuation? = nil) throws {
+        self.local = local
         guard let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate,
                                          channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: inputFormat, to: output) else {
@@ -241,6 +248,7 @@ final class VoiceTurnRecorder: @unchecked Sendable {
         self.converter = converter
         url = FileManager.default.temporaryDirectory
             .appendingPathComponent("bighelp-voice-\(UUID().uuidString.lowercased()).wav")
+        if local != nil { return } // RAM only. Never create a recording for TinyASR.
         file = try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Self.sampleRate, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
@@ -249,7 +257,7 @@ final class VoiceTurnRecorder: @unchecked Sendable {
 
     /// Adds one tap buffer. False once the turn is as long as Hermes accepts.
     func append(_ buffer: AVAudioPCMBuffer) -> Bool {
-        guard let file, buffer.frameLength > 0, buffer.format.sampleRate > 0 else { return file != nil }
+        guard buffer.frameLength > 0, buffer.format.sampleRate > 0 else { return true }
         if buffer.format != converter.inputFormat {
             guard let replacement = AVAudioConverter(from: buffer.format, to: outputFormat) else { return true }
             converter = replacement
@@ -261,7 +269,15 @@ final class VoiceTurnRecorder: @unchecked Sendable {
         var error: NSError?
         converter.convert(to: converted, error: &error) { _, status in input.next(status) }
         guard error == nil, converted.frameLength > 0 else { return true }
-        do { try file.write(from: converted) } catch { return true }
+        if let local, let channel = converted.floatChannelData?[0] {
+            let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+            guard case .enqueued = local.yield(samples) else {
+                local.finish(throwing: TinyRecognizer.Failure.recognition)
+                return false
+            }
+        } else if let file {
+            do { try file.write(from: converted) } catch { return true }
+        }
         recordedSeconds += Double(converted.frameLength) / Self.sampleRate
         return recordedSeconds < Self.maximumSeconds
     }
@@ -275,6 +291,7 @@ final class VoiceTurnRecorder: @unchecked Sendable {
     }
 
     func discard() {
+        if let local { local.finish(); return }
         file = nil
         try? FileManager.default.removeItem(at: url)
     }

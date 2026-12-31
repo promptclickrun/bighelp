@@ -37,7 +37,7 @@ final class VoiceModel {
     /// transcribed, while the agent works, and while its reply is made into audio. Talking again
     /// or the reply starting ends it.
     var wantsHoldMusic: Bool {
-        guard isActive, !isEndPending, !isAgentAudioMuted, !isUserSpeaking, !isWalkieTalkieCapturing else { return false }
+        guard !readingUpdate, isActive, !isEndPending, !isAgentAudioMuted, !isUserSpeaking, !isWalkieTalkieCapturing else { return false }
         return isTranscribing || isAwaitingWalkieTalkieTranscript || status == .working
             || (status == .speaking && isAwaitingReplyAudio)
     }
@@ -60,10 +60,21 @@ final class VoiceModel {
     private var turnTask: Task<Void, Never>?
     private var steeringTask: Task<Void, Never>?
     private var isMonitoringAllowed = true
+    private let speakInterim: Bool
+    private var speechStream: ReplySpeechStream?
+    private var readingUpdate = false
+
+    private func interruptUpdates() {
+        guard let speechStream else { return }
+        speechStream.cancel()
+        readingUpdate = false
+        client.stopSpeaking()
+    }
 
     func setMonitoringAllowed(_ allowed: Bool) {
         isMonitoringAllowed = allowed
         if !allowed {
+            interruptUpdates()
             cancelWalkieTalkieCapture()
             stopMonitoring()
         }
@@ -93,7 +104,8 @@ final class VoiceModel {
         onSteeredTurn: @escaping (String) -> Void = { _ in },
         onCompletedTurn: @escaping (String, VoiceAgentReply) -> Void = { _, _ in },
         onFailedTurn: @escaping () -> Void = {},
-        holdMusic: (any VoiceHoldMusicPlaying)? = nil
+        holdMusic: (any VoiceHoldMusicPlaying)? = nil,
+        speakInterim: Bool = UserDefaults.standard.bool(forKey: "bighelp.voice.speakInterim")
     ) {
         self.conversationID = conversationID
         self.agentName = agentName
@@ -111,6 +123,7 @@ final class VoiceModel {
         self.onCompletedTurn = onCompletedTurn
         self.onFailedTurn = onFailedTurn
         self.holdMusic = holdMusic
+        self.speakInterim = speakInterim
         followHoldMusic()
     }
 
@@ -128,6 +141,7 @@ final class VoiceModel {
     func toggleAgentAudio() {
         isAgentAudioMuted.toggle()
         if isAgentAudioMuted {
+            interruptUpdates()
             client.stopSpeaking()
             resetPlaybackPresentation()
             if status == .speaking {
@@ -206,7 +220,7 @@ final class VoiceModel {
         // Interruptions while the agent speaks are caught on this device;
         // only the person's own turns go to Hermes.
         let usesHost = transcription == .hermes && status != .speaking
-        inputLevelSource.transcription = usesHost ? .hermes : .onDevice
+        inputLevelSource.transcription = transcription == .tinyASR ? .tinyASR : (usesHost ? .hermes : .onDevice)
         if usesHost {
             let client = self.client
             inputLevelSource.hostTranscriber = { @MainActor audio in try await client.transcribe(audio) }
@@ -230,6 +244,9 @@ final class VoiceModel {
             inputLevelSource.onUnavailable = nil
             inputLevelSource.stop()
             inputLevel = 0
+            if transcription == .tinyASR, error as? VoiceInputLevelError == .speechUnavailable {
+                turnErrorMessage = String(localized: "Download or repair the TinyASR pack in Voice settings.")
+            }
             meterState = .unavailable
         }
     }
@@ -287,6 +304,7 @@ final class VoiceModel {
               steeringTask == nil,
               isActive,
               !isMicrophoneMuted else { return nil }
+        interruptUpdates()
         walkieTalkieTranscript = nil
         partialUserTranscript = nil
         isWalkieTalkieCapturing = true
@@ -317,7 +335,7 @@ final class VoiceModel {
         walkieTalkieGeneration &+= 1
         isWalkieTalkieCapturing = false
         walkieTalkieTranscript = nil
-        if submit, transcription == .hermes, meterState == .monitoring {
+        if submit, transcription != .onDevice, meterState == .monitoring {
             // The computer transcribes the recording; the turn goes out when it answers.
             isAwaitingWalkieTalkieTranscript = true
             inputLevelSource.finishNow()
@@ -370,6 +388,7 @@ final class VoiceModel {
         resetPlaybackPresentation()
         let handsOffRunningTurn = turnTask != nil || status == .working
         isTurnHandedOff = handsOffRunningTurn
+        interruptUpdates()
         client.stopSpeaking()
         isEndPending = true
         endErrorMessage = nil
@@ -390,7 +409,7 @@ final class VoiceModel {
     private static let endFailureMessage = String(localized: "Voice chat could not end. Try again.")
 
     var allowsInputMonitoring: Bool {
-        isMonitoringAllowed && isActive
+        isMonitoringAllowed && isActive && !readingUpdate
             && !isMicrophoneMuted
             && (status == .listening || status == .speaking || isAgentRunActive)
             && (mode == .pressToTalk || isWalkieTalkieCapturing)
@@ -447,6 +466,7 @@ final class VoiceModel {
                 let boundedText = String(text.prefix(100_000))
                 partialUserTranscript = boundedText
                 currentSpokenReply = nil
+                interruptUpdates()
                 client.stopSpeaking()
                 resetPlaybackPresentation()
                 status = .listening
@@ -547,19 +567,45 @@ final class VoiceModel {
     }
 
     private func performTurn(transcript: String, generation: UInt64) async {
+        if speakInterim {
+            speechStream = ReplySpeechStream(busy: { [weak self] busy in
+                guard let self, generation == self.turnGeneration else { return }
+                // Pause the steering microphone while updates play. The final answer
+                // still has the usual echo-aware barge-in detector.
+                self.readingUpdate = busy && self.status == .working
+                if self.readingUpdate { self.stopMonitoring() }
+                else if self.status == .working, self.isAgentRunActive {
+                    Task { await self.startMonitoring() }
+                }
+            }, speak: { [weak self] text in
+                guard let self, generation == self.turnGeneration, self.isActive,
+                      !self.isAgentAudioMuted, !self.isTurnHandedOff else { throw CancellationError() }
+                let playback = self.playbackGeneration
+                try await self.client.speak(text) { [weak self] event in
+                    self?.receivePlayback(event, generation: generation, playbackGeneration: playback)
+                }
+            })
+        }
         defer {
             if generation == turnGeneration {
+                speechStream?.cancel()
+                speechStream = nil
+                readingUpdate = false
                 turnTask = nil
                 beginPendingBargeInTurnIfNeeded()
             }
         }
         do {
-            let reply = try await client.respond(
+            let reply = try await client.respondStreaming(
                 to: transcript,
                 conversationID: conversationID,
-                onDraft: { [weak self] draft in
+                onSnapshot: { [weak self] draft, sealed in
                     guard let self, generation == self.turnGeneration, self.status == .working,
                           !ChatSilentReply.mayBecomeMarker(draft) else { return }
+                    if self.isActive, !self.isTurnHandedOff, !self.isAgentAudioMuted,
+                       !self.isUserSpeaking, !self.isWalkieTalkieCapturing {
+                        self.speechStream?.append(draft, sealed: sealed)
+                    }
                     self.liveAgentTranscript = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
             )
@@ -591,13 +637,24 @@ final class VoiceModel {
                 status = .listening
                 return
             }
+            if let speechStream {
+                try await speechStream.drain()
+                guard generation == turnGeneration, isActive, !isAgentAudioMuted,
+                      !isWalkieTalkieCapturing else { status = .listening; return }
+            }
             isAwaitingReplyAudio = true
             status = .speaking
             currentSpokenReply = normalizedReply
             bargeInDetector.begin(spokenText: normalizedReply)
             let ownedPlaybackGeneration = playbackGeneration
-            try await client.speak(normalizedReply) { [weak self] event in
-                self?.receivePlayback(event, generation: generation, playbackGeneration: ownedPlaybackGeneration)
+            if let speechStream {
+                speechStream.append(normalizedReply, sealed: true)
+                try await speechStream.drain()
+                guard !isCollectingBargeIn, pendingBargeInTranscript == nil else { return }
+            } else {
+                try await client.speak(normalizedReply) { [weak self] event in
+                    self?.receivePlayback(event, generation: generation, playbackGeneration: ownedPlaybackGeneration)
+                }
             }
             guard generation == turnGeneration, isActive else { return }
             resetPlaybackPresentation()
@@ -605,6 +662,7 @@ final class VoiceModel {
             stopMonitoring()
             status = .listening
         } catch is CancellationError {
+            interruptUpdates()
             if generation == turnGeneration, isTurnHandedOff {
                 isAgentRunActive = false
                 onFailedTurn()
@@ -621,6 +679,7 @@ final class VoiceModel {
             }
             status = .listening
         } catch {
+            interruptUpdates()
             if generation == turnGeneration, isTurnHandedOff {
                 isAgentRunActive = false
                 onFailedTurn()
@@ -703,6 +762,10 @@ final class VoiceModel {
 
     private func receiveUnavailable(_ error: VoiceInputLevelError, generation: UInt64) {
         guard owns(generation), isActive else { return }
+        if transcription == .tinyASR, error == .speechUnavailable {
+            isAwaitingWalkieTalkieTranscript = false
+            turnErrorMessage = String(localized: "TinyASR stopped. Check the pack in Voice settings and try again.")
+        }
         if error == .hostTranscriptionFailed {
             isAwaitingWalkieTalkieTranscript = false
             turnErrorMessage = String(localized: "Your computer couldn't turn that into text. Try again, or switch Speech to text to This device in Voice settings.")

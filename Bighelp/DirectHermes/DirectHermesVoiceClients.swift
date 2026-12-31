@@ -982,17 +982,24 @@ final class DirectHermesVoiceSessionClient: VoiceSessionClient {
         conversationID: String,
         onDraft: @escaping (String) -> Void
     ) async throws -> VoiceAgentReply {
+        try await respondStreaming(to: transcript, conversationID: conversationID) { text, _ in onDraft(text) }
+    }
+
+    func respondStreaming(to transcript: String, conversationID: String,
+                          onSnapshot: @escaping (String, Bool) -> Void) async throws -> VoiceAgentReply {
         guard conversationID == conversation.conversationID else {
             throw WorkspaceClientError.ownerChanged
         }
-        let response = try await conversation.sendForVoice(message: transcript)
+        let response = try await conversation.sendForVoice(message: transcript) { item in
+            guard case .message(let text) = item.content else { return }
+            onSnapshot(text, item.metadata.delivery == "Received")
+        }
         guard let item = response.items.last(where: { item in
-            guard item.role == .assistant, case .message(let text) = item.content else { return false }
+            guard item.role == .assistant, item.sender.kind == .agent, case .message(let text) = item.content else { return false }
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }), case .message(let text) = item.content else {
             throw VoiceSessionError.emptyResponse
         }
-        onDraft(text)
         return VoiceAgentReply(speaker: item.sender.snapshot.name, text: text, timelineItems: response.items)
     }
 

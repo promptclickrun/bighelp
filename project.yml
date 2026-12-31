@@ -77,8 +77,16 @@ targets:
         destinationFilters: [visionOS]
       - package: BuzzKit
         product: BuzzKit
+    preBuildScripts:
+      - name: Build TinyASR
+        script: '"$SRCROOT/Scripts/build-tinyasr.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - "$(BUILT_PRODUCTS_DIR)/libtinyasr.a"
     settings:
       base:
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/TinyASR/include"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(BUILT_PRODUCTS_DIR)"
         PRODUCT_BUNDLE_IDENTIFIER: app.loopdy.mobile
         # The Mac menu bar and Finder show the product name too: Bighelp.app, "Bighelp".
         PRODUCT_NAME: Bighelp
@@ -285,6 +293,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.loopdy.mobile.tests
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/TinyASR/include"
         GENERATE_INFOPLIST_FILE: YES
   BighelpUITests:
     type: bundle.ui-testing

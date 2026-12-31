@@ -84,7 +84,7 @@ final class BighelpVoiceSessionClient: VoiceSessionClient {
                 message: transcript,
                 conversationID: conversationID,
                 onDraft: { item in
-                    guard case .message(let text) = item.content else { return }
+                    guard item.role == .assistant, item.sender.kind == .agent, case .message(let text) = item.content else { return }
                     onDraft(text)
                 }
             )
@@ -96,7 +96,7 @@ final class BighelpVoiceSessionClient: VoiceSessionClient {
         }
 
         guard let item = response.items.last(where: { item in
-            guard item.role == .assistant, case .message(let text) = item.content else {
+            guard item.role == .assistant, item.sender.kind == .agent, case .message(let text) = item.content else {
                 return false
             }
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

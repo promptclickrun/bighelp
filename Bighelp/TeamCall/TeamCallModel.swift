@@ -204,8 +204,10 @@ final class TeamCallModel: Identifiable {
     }
 
     /// Your turns are heard by this device's speech recognition.
+    var usesTinyASR: Bool { transcription == .tinyASR }
+
     var transcriptionNeedsDeviceSpeech: Bool {
-        transcription == .onDevice || hostTranscriber == nil
+        transcription == .onDevice || (transcription == .hermes && hostTranscriber == nil)
     }
 
     func member(_ id: String) -> Member? {
@@ -421,7 +423,7 @@ final class TeamCallModel: Identifiable {
         }
         // Cutting in is caught on this device; only your own turns go to Hermes.
         let usesHost = mode == .turn && transcription == .hermes && hostTranscriber != nil
-        input.transcription = usesHost ? .hermes : .onDevice
+        input.transcription = transcription == .tinyASR ? .tinyASR : (usesHost ? .hermes : .onDevice)
         input.hostTranscriber = usesHost ? hostTranscriber : nil
         input.endsAfterSilence = mode == .turn
         input.silenceLimit = settings.silenceLimit

@@ -846,3 +846,62 @@ private final class DeferredVoiceInputLevelSource: VoiceInputLevelSource {
         }
     }
 }
+
+@MainActor
+struct LocalVoiceTurnTests {
+    @Test(arguments: [true, false])
+    func oneLocalTurnAndOneReadingPerSentence(speakUpdates: Bool) async {
+        let source = ControlledVoiceInputLevelSource()
+        let client = SnapshotVoiceClient()
+        let model = VoiceModel(conversationID: "chat", mode: .walkieTalkie, transcription: .tinyASR,
+                               client: client, inputLevelSource: source, speakInterim: speakUpdates)
+        #expect(await model.beginWalkieTalkieCapture())
+        #expect(source.transcription == .tinyASR && source.hostTranscriber == nil)
+        let generation = source.latestGeneration
+        source.emitTranscript("Plan", isFinal: false, generation: generation)
+        source.emitTranscript("Plan the", isFinal: false, generation: generation)
+        #expect(model.partialUserTranscript == "Plan the")
+        #expect(model.endWalkieTalkieCapture(submit: true))
+        #expect(client.turns.isEmpty && source.finishNowCount == 1)
+        source.emitTranscript("Plan the day.", isFinal: true, generation: generation)
+        source.emitTranscript("Late.", isFinal: true, generation: generation)
+        await model.waitUntilTurnSettles()
+        #expect(client.turns == ["Plan the day."])
+        #expect(client.spoken == (speakUpdates ? ["Checking.", "Ready."] : ["Ready."]))
+    }
+
+    @Test func replayAndPrivatePayloads() {
+        var ledger = ReplySpeechLedger()
+        #expect(ledger.consume("Checking", sealed: false).isEmpty)
+        #expect(ledger.consume("Checking.", sealed: false) == ["Checking."])
+        #expect(ledger.consume("Checking.", sealed: true).isEmpty)
+        #expect(ledger.consume("Checking. Done!", sealed: true) == ["Done!"])
+        for payload in ["<think>Do not read.</think>", "NO_REPLY", "```json\n{\"private\":true}\n```",
+                        "{\"approval\":\"no\"}", "```loopdy-card\nsecret."] {
+            #expect(ledger.consume(payload, sealed: true).isEmpty)
+        }
+        #expect(ledger.consume(String(repeating: "word ", count: 300), sealed: true).allSatisfy { $0.count <= 320 })
+    }
+
+    @Test func corruptPackCannotLoad() {
+        #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.unpack(Data([1, 2])) }
+        #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.verify(Data(count: TinyPack.vad.size)) }
+    }
+}
+
+@MainActor
+private final class SnapshotVoiceClient: VoiceSessionClient {
+    var turns = [String]()
+    var spoken = [String]()
+    func respond(to transcript: String, conversationID: String,
+                 onDraft: @escaping (String) -> Void) async throws -> VoiceAgentReply {
+        turns.append(transcript)
+        onDraft("Checking")
+        onDraft("Checking.")
+        onDraft("Checking.")
+        onDraft("Ready.")
+        return VoiceAgentReply(speaker: "Bot", text: "Ready.", timelineItems: [])
+    }
+    func speak(_ text: String) async throws { spoken.append(text) }
+    func endSession(conversationID: String) async throws {}
+}

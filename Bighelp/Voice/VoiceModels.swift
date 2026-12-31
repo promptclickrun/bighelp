@@ -144,6 +144,8 @@ enum VoicePlaybackEvent: Equatable, Sendable {
 
 @MainActor
 protocol VoiceSessionClient {
+    func respondStreaming(to transcript: String, conversationID: String,
+                          onSnapshot: @escaping (String, Bool) -> Void) async throws -> VoiceAgentReply
     func respond(
         to transcript: String,
         conversationID: String,
@@ -164,6 +166,11 @@ protocol VoiceSessionClient {
 
 @MainActor
 extension VoiceSessionClient {
+    func respondStreaming(to transcript: String, conversationID: String,
+                          onSnapshot: @escaping (String, Bool) -> Void) async throws -> VoiceAgentReply {
+        try await respond(to: transcript, conversationID: conversationID) { onSnapshot($0, false) }
+    }
+
     func respond(
         to transcript: String,
         conversationID: String,

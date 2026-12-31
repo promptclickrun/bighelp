@@ -117,6 +117,8 @@ struct BotScreenObservation: Equatable, Sendable {
     var path: String
     var viewerID: String
     var status: BotScreenStatus
+    /// Only newer computer-screen plugins accept a separate, unambiguous query key.
+    var supportsScreenTicket = false
 
     /// The only socket path bighelp opens; anything else from the host is refused.
     static let streamPath = "/api/display/ws"

@@ -79,7 +79,7 @@ final class LiveBotScreenService: BotScreenService {
 
     func openStream(_ observation: BotScreenObservation) async throws -> any RFBTransport {
         guard let current = connection(), current.owner.signIn == signIn else { throw WorkspaceClientError.ownerChanged }
-        return try current.streams.open(observation)
+        return try await current.streams.open(observation)
     }
 
     func events() -> AsyncStream<BotScreenEvent> { BotScreenEventHub.shared.events(hostID: hostID) }

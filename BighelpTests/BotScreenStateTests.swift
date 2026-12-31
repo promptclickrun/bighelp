@@ -199,6 +199,77 @@ struct BotScreenStateTests {
         }
     }
 
+    @MainActor
+    @Test func computerScreenUsesOnlyOneUseTicketsForItsOwnRoute() async throws {
+        let authenticator = DirectHermesAuthenticator(endpoint: try DirectHermesEndpoint(address: "https://hermes.example/base"))
+        let path = LiveComputerScreenService.streamPath
+        let grant = try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
+            #expect(request.path == "/api/webapp/socket-ticket" && request.method == .post)
+            #expect(request.body == nil)
+            #expect(request.query == [URLQueryItem(name: "socket", value: "plugin"), URLQueryItem(name: "plugin", value: "loopdy")])
+            return try Self.reply(200, #"{"ticket":"one-use","ttl_seconds":30,"plugin":"loopdy"}"#)
+        }
+        let request = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: grant)
+        #expect(request.url?.absoluteString == "wss://hermes.example/base" + path + "?screen_ticket=screen")
+        #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "hermes-plugin-v1, hermes-plugin-ticket.one-use")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "X-Hermes-Session-Token") == nil)
+        #expect(!request.httpShouldHandleCookies)
+        #expect(throws: WorkspaceClientError.invalidRequest) {
+            try authenticator.botScreenStreamRequest(path: BotScreenObservation.streamPath, ticket: "screen", grant: grant)
+        }
+    }
+
+    @MainActor
+    @Test func computerScreenKeepsLegacyPluginAndHostCompatibility() async throws {
+        let authenticator = DirectHermesAuthenticator(endpoint: try DirectHermesEndpoint(address: "https://hermes.example"))
+        let path = LiveComputerScreenService.streamPath
+        for separate in [true, false] {
+            let grant = try await ComputerScreenGrant.mint(supportsScreenTicket: separate) { request in
+                if request.path == "/api/webapp/socket-ticket" {
+                    return try Self.reply(404, #"{"detail":"Webapp plugin tickets are unavailable on this surface"}"#)
+                }
+                #expect(request.path == "/api/auth/ws-ticket" && request.method == .post)
+                return try Self.reply(200, #"{"ticket":"fresh","ttl_seconds":30}"#)
+            }
+            let request = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: grant)
+            #expect(request.url?.query == (separate ? "screen_ticket=screen" : "ticket=screen"))
+            #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "hermes-gateway-v1, hermes-gateway-ticket.fresh")
+        }
+        for (status, reply) in [(405, #"{"detail":"Method Not Allowed"}"#), (404, #"{"detail":"Not Found"}"#)] {
+            let old = try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
+                #expect(request.path == "/api/webapp/socket-ticket")
+                return try Self.reply(status, reply)
+            }
+            let legacy = try authenticator.botScreenStreamRequest(path: path, ticket: "screen", grant: old)
+            #expect(legacy.url?.query == "ticket=screen")
+            #expect(legacy.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == nil)
+        }
+    }
+
+    @MainActor
+    @Test func refusalOrInvalidScopeCannotDowngradeToLegacyScreenAccess() async throws {
+        await #expect(throws: DirectHermesError.invalidCredentials) {
+            try await ComputerScreenGrant.mint(supportsScreenTicket: true) { request in
+                #expect(request.path == "/api/webapp/socket-ticket")
+                return try Self.reply(403, "{}")
+            }
+        }
+        for response in [#"{"ticket":"t","ttl_seconds":30,"plugin":"other"}"#,
+                         #"{"ticket":"t","ttl_seconds":0,"plugin":"loopdy"}"#,
+                         #"{"ticket":"t,other","ttl_seconds":30,"plugin":"loopdy"}"#] {
+            await #expect(throws: DirectHermesError.invalidResponse) {
+                try await ComputerScreenGrant.mint(supportsScreenTicket: true) { _ in try Self.reply(200, response) }
+            }
+        }
+    }
+
+    private static func reply(_ status: Int, _ body: String) throws -> DirectHermesHTTP.Response {
+        let url = try #require(URL(string: "https://hermes.example"))
+        let http = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+        return .init(http: http, body: Data(body.utf8))
+    }
+
     private static func onePixelPNG() throws -> Data {
         let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
                                              space: CGColorSpaceCreateDeviceRGB(),

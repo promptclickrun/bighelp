@@ -92,8 +92,13 @@ final class LiveComputerScreenService: ComputerScreenProviding {
               (result["path"]?.string ?? Self.streamPath) == Self.streamPath else {
             throw WorkspaceClientError.invalidResponse
         }
-        return BotScreenObservation(ticket: ticket, path: Self.streamPath, viewerID: viewerID ?? UUID().uuidString,
-                                    status: current)
+        var observation = BotScreenObservation(ticket: ticket, path: Self.streamPath,
+                                               viewerID: viewerID ?? UUID().uuidString, status: current)
+        if let query = result["ticketQuery"] {
+            guard query.string == "screen_ticket" else { throw WorkspaceClientError.invalidResponse }
+            observation.supportsScreenTicket = true
+        }
+        return observation
     }
 
     func takeControl(agentID: String, viewerID: String) async throws -> BotScreenLease {
@@ -108,7 +113,7 @@ final class LiveComputerScreenService: ComputerScreenProviding {
 
     func openStream(_ observation: BotScreenObservation) async throws -> any RFBTransport {
         guard let current = connection(), current.owner.signIn == signIn else { throw WorkspaceClientError.ownerChanged }
-        return try current.streams.open(observation)
+        return try await current.streams.open(observation)
     }
 
     func events() -> AsyncStream<BotScreenEvent> { AsyncStream { $0.finish() } }

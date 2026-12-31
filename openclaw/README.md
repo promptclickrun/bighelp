@@ -6,6 +6,14 @@ Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this
 
 In Bighelp, open Settings → Your computers → the connected OpenClaw computer and choose **Install & enable Bighelp plugin**. An administrator pairing is required. Bighelp uses the Gateway's plugin installer to install the package from this repository, then adds just Bighelp to existing tool and plugin permissions. Explicit deny rules and other plugin settings stay in place. The Gateway installs the companion into its own private Python environment and keeps it between restarts; no separate Hermes setup is needed. Python 3.11–3.14 with venv support, Git, POSIX file permissions, and access to GitHub and PyPI are required on the Gateway computer. A policy-managed computer can refuse installation. Bighelp reports readiness only when the authenticated context offers the tools; use Check Bighelp plugin if the installation is still being provisioned.
 
+### Upgrading the Gateway plugin for Main Chat
+
+For a tracked Git install from this repository’s main branch, run `openclaw plugins update bighelp` on the Gateway computer. Restart the Gateway when idle and check that `openclaw plugins inspect bighelp` shows version 0.1.1 or newer and that the plugin is enabled. For a local path install, update the checkout at the configured path instead. **Check Bighelp plugin** checks readiness and does not upgrade installed code. Updating the Python companion alone does not update the Gateway plugin.
+
+Main Chat tools also require an owner run. On stock OpenClaw 2026.12.24 the tested owner pairing included `operator.admin`. A write-only chat request was treated as a non-owner even when the speaker note succeeded. Keep limited pairings limited and use **New chat** for separate Bighelp chats.
+
+On OpenClaw 2026.12.24 a fresh install can require capability review before staging the disabled plugin. If the app cannot stage it, check the installed inventory first. If absent, run `openclaw plugins install git:https://github.com/promptclickrun/bighelp.git@main --no-enable` interactively on the Gateway computer and review the source and requested permissions. Once installed, return to Bighelp to enable it. Respect administrator restrictions.
+
 ### Manual setup
 
 OpenClaw 2026.12.21 or later, Node 24 or newer and Python 3.12 or 3.13 are required. The adapter uses the Gateway SDK rather than requiring a particular OpenClaw release. The worker requires POSIX file permissions. Keep all three directories below outside any agent workspace. As the user who runs the Gateway, start in this repository's `openclaw` directory and use a new private directory for the worker.

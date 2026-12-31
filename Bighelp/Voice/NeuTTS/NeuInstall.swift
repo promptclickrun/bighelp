@@ -200,30 +200,49 @@ actor NeuInstall {
     }
 }
 
-private final class NeuTransfer: NSObject, URLSessionDownloadDelegate, Sendable {
-    let size: Int
-    let progress: NeuInstall.Progress
+// Share one anonymous session across the pack. Registration and cancellation
+// can race. Only the serial delegate queue writes each file and finishes its task.
+private final class NeuTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class Writer {
+        let size: Int
+        let progress: NeuInstall.Progress
+        let handle: FileHandle
+        var received = 0
+        var completion: CheckedContinuation<Void, Error>?
 
-    init(size: Int, progress: @escaping NeuInstall.Progress) {
-        self.size = size
-        self.progress = progress
+        init(size: Int, output: URL, progress: @escaping NeuInstall.Progress) throws {
+            self.size = size
+            self.progress = progress
+            try Data().write(to: output, options: .withoutOverwriting)
+            handle = try FileHandle(forWritingTo: output)
+        }
     }
 
-    static func fetch(_ url: URL, _ size: Int, _ output: URL, _ progress: @escaping NeuInstall.Progress) async throws {
+    private static let delegate = NeuTransfer()
+    private let lock = NSLock()
+    private var writers = [Int: Writer]()
+    private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 1200
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        let (file, reply) = try await session.download(from: url, delegate: NeuTransfer(size: size, progress: progress))
-        defer { try? FileManager.default.removeItem(at: file) }
-        try Task.checkCancellation()
-        guard (reply as? HTTPURLResponse)?.statusCode == 200, allowed(reply.url),
-              reply.expectedContentLength == -1 || reply.expectedContentLength == Int64(size)
-        else { throw URLError(.badServerResponse) }
-        try FileManager.default.moveItem(at: file, to: output)
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+    }()
+
+    static func fetch(_ url: URL, _ size: Int, _ output: URL, _ progress: @escaping NeuInstall.Progress) async throws {
+        let writer = try Writer(size: size, output: output, progress: progress)
+        let task = session.dataTask(with: url)
+        let id = task.taskIdentifier
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                writer.completion = continuation
+                delegate.lock.withLock { delegate.writers[id] = writer }
+                if Task.isCancelled { task.cancel() } else { task.resume() }
+            }
+        } onCancel: {
+            if delegate.lock.withLock({ delegate.writers[id] != nil }) { task.cancel() }
+        }
     }
 
     static func allowed(_ url: URL?) -> Bool {
@@ -237,11 +256,32 @@ private final class NeuTransfer: NSObject, URLSessionDownloadDelegate, Sendable 
         completionHandler(Self.allowed(request.url) ? request : nil)
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > size || totalBytesExpectedToWrite > size { downloadTask.cancel(); return }
-        progress(Double(totalBytesWritten) / Double(size))
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        guard let writer = lock.withLock({ writers[dataTask.taskIdentifier] }),
+              (response as? HTTPURLResponse)?.statusCode == 200, Self.allowed(response.url),
+              response.expectedContentLength == -1 || response.expectedContentLength == Int64(writer.size)
+        else { completionHandler(.cancel); return }
+        completionHandler(.allow)
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let writer = lock.withLock({ writers[dataTask.taskIdentifier] }),
+              data.count <= writer.size - writer.received else { dataTask.cancel(); return }
+        do {
+            try writer.handle.write(contentsOf: data)
+            writer.received += data.count
+            writer.progress(Double(writer.received) / Double(writer.size))
+        } catch { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let writer = lock.withLock({ writers.removeValue(forKey: task.taskIdentifier) }) else { return }
+        do {
+            try writer.handle.close()
+            if let error { throw error }
+            guard writer.received == writer.size else { throw URLError(.badServerResponse) }
+            writer.completion?.resume()
+        } catch { writer.completion?.resume(throwing: error) }
+    }
 }

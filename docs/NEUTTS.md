@@ -11,8 +11,8 @@ The [upstream license](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190
 has redistribution conditions in section 4 and a commercial-use restriction in section 5. The
 maintainer has confirmed noncommercial use and official model access. The coordinating session
 reviewed the gated license and verified the files at model revision
-`63e0677cc343cc022d7ed74c61530c768868de39`. Independent verification of those files in this
-workspace and an Apple framework build are outstanding. Keep the private build overlay out of releases pending review. An account's access alone does not establish app distribution rights.
+`63e0677cc343cc022d7ed74c61530c768868de39`. The coordinator approved and published the unmodified data with its notices.
+All 20 release assets were independently verified in Linux. Apple validation remains open.
 
 The conditional C adapter follows the [Swift guide](https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/runtime/swift/README.md).
 If authorized, an Apple build must link an approved framework with reporting compiled out
@@ -72,24 +72,29 @@ copies only allowlisted data into private storage, checks each hash, bounds tota
 excludes backups, replaces the previous installation after verification, and rechecks on cold open.
 Use Remove model files to remove the model separately from the personal library.
 
-## Stage the optional release download
+## Published model download
 
-For a release, add `--release-assets "$RELEASE_ASSETS"` to the preparation command above.
-Use a fresh private output directory outside the checkout, the full approved model folder,
-`--private-pack`, `--encoder` and `--japanese`. The script makes no network requests.
-Omitting the release flag produces an import-only build. Keep `BIGHELP_NEUTTS=YES` set
-in the release shell for XcodeGen and Fastlane. Check the resulting bundle for NeuTerms.txt,
-NeuApproved.json with twelve size entries, the 20 preset references and the verified framework.
+The coordinator published [neutts-mini-1-63e0677-v1](https://github.com/promptclickrun/bighelp/releases/tag/neutts-mini-1-63e0677-v1)
+as a data-only prerelease. GitHub does not enforce immutability here. Never replace those files.
+Use a new tag and review new pins for any revision. Scripts/NeuTTS/release.json pins the size and
+SHA-256 of all 20 files, including pack.json, the licenses, dictionary COPYING, credits and notices.
+Japanese assets have a flat `japanese-` prefix. The installer restores their original paths.
 
-The proposed tag is `neutts-mini-1-63e0677-v1` in `promptclickrun/bighelp`. No assets
-have been published by this change. After independent distribution and notice approval,
-the coordinator should use an immutable GitHub release at that tag, retaining **all**
-files staged in RELEASE_ASSETS, including pack.json, licenses, dictionary COPYING,
-source attribution and notices. Do not publish the private pack, framework, generated
-app manifest, user voices or credentials. Compare all staged and downloaded bytes to the
-reviewed sources, and use a new tag and app manifest for any future revision.
-Only unmodified model data is eligible. Japanese filenames use a flat `japanese-`
-prefix on GitHub. The app restores the original path.
+To use the published files instead of a previous approved download, choose a fresh folder
+outside the repository and run the following before preparing the Apple build or CPU tests.
+
+```sh
+python3 Scripts/NeuTTS/fetch_release.py "$MODEL_INPUT"
+APPROVED_SUMS="$MODEL_INPUT/SHA256SUMS"
+APPROVED_DIGEST=375fad9cf03b097b2e3eca7d77775464d2e10c1962efefb5096c0f2965cae62f
+```
+
+This digest covers the twelve-file release subset, not the full upstream repository.
+The build script enables downloads for the published model hashes and verifies the complete
+NeuTerms.txt digest. Unrecognized model inputs are import-only. Keep `BIGHELP_NEUTTS=YES`
+set for XcodeGen and Fastlane. Check the resulting bundle for NeuTerms.txt, NeuApproved.json
+with twelve size entries, 20 preset references and the verified framework. Do not publish
+the private pack, framework, generated app manifest, user voices or credentials.
 
 The app uses the signed bundle’s byte sizes and SHA-256 values. It never downloads a trust
 manifest. It accepts HTTPS GitHub release redirects only to GitHub and its release asset
@@ -101,7 +106,7 @@ installation survives interrupted, corrupt or cancelled transfers. Test the publ
 redirects, progress and retry on iOS before approving a release.
 
 For a local fixture, use the same preparation command with `--manifest-only "$PRIVATE_MANIFEST"`
-and a fresh private pack and release directory. Then run
+and `--release-assets "$RELEASE_ASSETS"` with fresh private pack and release directories. Then run
 
 ```sh
 Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$RELEASE_ASSETS" "$PRIVATE_MANIFEST" transfer
@@ -149,20 +154,49 @@ and strace, prepare a fresh test folder and manifest outside the checkout. No fr
 python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
     --private-pack "$PRIVATE_PACK" --encoder --japanese --manifest-only "$PRIVATE_MANIFEST"
 Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" speech
+# Optional network test. Downloads the released files and tests cancellation before offline inference.
+Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" live
 ```
 
 The script substitutes Linux resource lookup, digest and file-protection APIs in a scratch copy
 of the installer. It links NeuNative, NeuPCM and NeuLibrary directly. It blocks socket creation
-during the run and checks for outbound calls. Speech mode measures first PCM packet and total
+during inference and checks for outbound calls. Live mode downloads in a separate process. Speech mode measures first PCM packet and total
 time per supported preset, interrupts after one packet, replays offline, and exercises enrollment
 and reloading with a generated English flite sample if an encoder is present. The sink checks
 finite, non-silent samples. It does not assess pronunciation, perceived similarity or speaker output.
 
-Only `import-only` ran in this workspace. Both the full and base layouts used the real pinned
-20 preset files and the public CPU library with synthetic placeholders for model data and notices
-from the public source checkout. A nine-file synthetic dictionary including COPYING exercised
-the import allowlist. Both layouts passed cold reopen, removal and socket checks. No gated bytes
-transferred here, so no inference timing, real streaming cancellation or clone results are available.
+## Release validation on Linux
+
+Unauthenticated checks verified all 20 published files (235,136,858 bytes). Each followed one HTTPS
+redirect to release-assets.githubusercontent.com. All digests matched release.json. Rebuilding
+from the verified input reproduced the same 20 files byte for byte. The app’s anonymous URLSession
+installed the 78,536,544-byte base and reopened it after a cancelled encoder download. Retry
+installed the 49,207,712-byte encoder and 107,304,813-byte Japanese dictionary. The streaming
+writer enforces the size limit as each block arrives. This replaced the previous download task
+which produced a double-length file under Linux FoundationNetworking during a live test.
+
+The live installation was reopened in a separate process with socket creation denied under
+strace. The Linux adapter used Swift 6.2 without Swift optimization and the telemetry-disabled
+NeuTTS 2.1.0 Release CPU library on a shared x86_64 Xeon Platinum 8573C runner (four CPU quota).
+All 20 official presets across nine languages produced finite non-silent PCM, including both
+Japanese presets. The sink acknowledged 344 packets (702,240 mono samples at 24 kHz).
+First packet times were 840–4,981 ms, median 1,502 ms. Whole samples took 2,382–10,634 ms,
+median 4,661 ms. Generating 29.26 s of audio took 108.48 s across the 20 model opens.
+This traced run was slower than real time. Peak observed process VmHWM was 658,216 KiB,
+including cloning. Sampled process CPU counters near exit reached 135.34 user and 54.54
+system seconds. The runner was shared with other checks. These figures are not Apple estimates.
+
+The first-packet interruption stopped after one packet. A focused repeat measured 414 ms
+from the first packet until return, then replayed 38,880 samples offline. The initial timing
+probe mixed elapsed time and uptime, so only the corrected repeat is reported. A synthetic
+Flite SLT recording (95,040 samples at 16 kHz) encoded in 6,727 ms to 150,032 bytes.
+The synthetic voice generated 42,720 samples both before and after saving and reopening.
+Encoding and transcript matched exactly and the test removed the saved voice. The trace
+observed no outbound calls during inference. No personal recordings or saved audio were used.
+
+The Apple project was generated with the real approved metadata and a placeholder framework.
+The generated notice bundle matched the published NeuTerms.txt. Apple compilation, Darwin
+atomic exchange, actual speaker playback, interruption handling and energy remain untested.
 
 ## Reporting checks and native evidence
 
@@ -205,7 +239,7 @@ adapter. Neither session tested audible playback, a packaged app or the UI.
    Apache 2.0 text and dictionary license. FLEURS and VCTK recording credits, CC0 sources and
    CC BY-SA 4.0 FLoRes transcripts retain their own terms. Keep source links accessible and do
    not restrict reuse of those materials. Mark any modifications. Recheck section 5 before any
-   commercial use. Publication requires separate approval of the assets and notices.
+   commercial use. Keep the published release and notices intact.
 4. Run the per-platform checks in TINYASR.md. Inspect an iOS build for the embedded framework,
    its frontend data, license directory and notices, the two app resources and absence of GGUF
    weights. Test a direct base folder and then the complete pack with real speech, custom voice

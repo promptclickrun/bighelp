@@ -7,7 +7,7 @@ build=$(cd "$2" && pwd)
 pack=$(cd "$3" && pwd)
 manifest=$4
 mode=${5:-speech}
-[[ "$mode" == speech || "$mode" == import-only || "$mode" == transfer ]] || exit 2
+[[ "$mode" == speech || "$mode" == import-only || "$mode" == transfer || "$mode" == live ]] || exit 2
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$manifest" "$work/NeuApproved.json"
@@ -49,8 +49,13 @@ sed -e 's/import CryptoKit/import FoundationNetworking/' -e 's/#if canImport(Neu
 swiftc -O -swift-version 6 -I "$work" -L "$build" -lneutts "$work"/{platform,install}.swift \
     Bighelp/Voice/NeuTTS/{NeuLibrary,NeuNative,NeuPCM}.swift Scripts/NeuTTS/CPU/main.swift -o "$work/check"
 words="The morning sun shines on the garden. Today we will plant some flowers beside the old apple tree."
-if [[ $mode == speech && -f "$pack/neutts-voice-encoder-q8_0.gguf" ]]; then
+if [[ $mode == live || $mode == speech && -f "$pack/neutts-voice-encoder-q8_0.gguf" ]]; then
     ffmpeg -v error -f lavfi -i "flite=text='$words':voice=slt" -ar 16000 -ac 1 -f f32le "$work/fixture.pcm"
+fi
+if [[ $mode == live ]]; then
+    # Run the production downloader separately. No synthesis in this process.
+    HOME="$work" XDG_DATA_HOME="$work" TMPDIR="$work" LD_LIBRARY_PATH="$build:${LD_LIBRARY_PATH:-}" \
+        "$work/check" "$pack" download "" "" "$build/neutts-data"
 fi
 # Isolate the local voice library. Refuse any external socket creation while monitoring the adapter.
 HOME="$work" XDG_DATA_HOME="$work" TMPDIR="$work" LD_LIBRARY_PATH="$build:${LD_LIBRARY_PATH:-}" \

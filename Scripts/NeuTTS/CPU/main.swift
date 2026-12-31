@@ -28,7 +28,7 @@ func stream(_ voice: NeuVoice, runtime: any NeuRuntime, cancel: Bool = false) as
               "first ms", Int(first * 1000), "total ms", Int((ProcessInfo.processInfo.systemUptime - start) * 1000))
     } catch {
         guard cancel, packets == 1 else { throw error }
-        print("Stopped after first packet")
+        print("Stopped after first packet, return ms", Int((ProcessInfo.processInfo.systemUptime - start - first) * 1000))
     }
 }
 
@@ -71,7 +71,34 @@ if CommandLine.arguments[2] == "transfer" {
 }
 let folder = URL(fileURLWithPath: CommandLine.arguments[1])
 let install = NeuInstall()
-let runtime = try await install.resolve(importing: folder)
+if CommandLine.arguments[2] == "download" {
+    let base = try await install.download(encoder: false, japanese: false, report: { _ in })
+    precondition(base.languages.count == 8 && !base.hasEncoder)
+    print("Downloaded and installed base through URLSession")
+    let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let interrupted = Task {
+        defer { signal.finish() }
+        return try await install.download(encoder: true, japanese: false) { _ in signal.yield(()) }
+    }
+    var started = false
+    for await _ in events {
+        started = true
+        interrupted.cancel()
+        break
+    }
+    do { _ = try await interrupted.value; fatalError("Ignored live cancellation") }
+    catch {
+        precondition(started && (error is CancellationError || (error as? URLError)?.code == .cancelled))
+    }
+    let retained = try await NeuInstall().resolve()
+    precondition(retained.languages.count == 8 && !retained.hasEncoder)
+    print("Cancelled live encoder download and reopened original base")
+    let all = try await install.download(encoder: true, japanese: true, report: { _ in })
+    precondition(all.hasEncoder && all.languages.count == 9)
+    print("Downloaded and installed encoder and Japanese")
+    exit(0)
+}
+let runtime = try await install.resolve(importing: CommandLine.arguments[2] == "live" ? nil : folder)
 for entry in NeuPreset.all {
     let voice = try await NeuAccess.voice(entry.id, runtime: runtime)
     precondition(voice.language == entry.language && !voice.representation.isEmpty)
@@ -91,8 +118,11 @@ if CommandLine.arguments[2] == "import-only" {
     if cold.hasEncoder {
         let file = URL(fileURLWithPath: CommandLine.arguments[3])
         let samples = try Data(contentsOf: file).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        let started = ProcessInfo.processInfo.systemUptime
         let clone = try await NeuEnrollment.encode(cold, audio: samples, transcript: CommandLine.arguments[4],
                                                   language: "en", name: "Synthetic fixture", consent: true)
+        print("Synthetic reference samples", samples.count, "encoded bytes", clone.representation.count,
+              "encode ms", Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
         try await stream(clone, runtime: cold)
         try await NeuLibrary.shared.save(clone)
         let saved = try await NeuAccess.voice(clone.id, runtime: cold)

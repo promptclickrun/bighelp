@@ -128,8 +128,22 @@ if args.private_pack:
         (stage / "THIRD_PARTY_NOTICES.md").write_text(third_party)
         (stage / "VOICES.md").write_bytes(upstream("VOICES.md"))
         stage.rename(target)
+# Only enable a production download for the exact published data and notice set.
+# The tag can move. Pins are reviewed repository inputs, not remote metadata.
+pins = json.loads(pathlib.Path(__file__).with_name("release.json").read_text())["files"]
+models = {path: digest for path, digest in hashes.items() if not path.endswith(".mtv")}
+published = len(models) == 12 and all(pins.get(path.replace("/", "-"), {}).get("sha256") == digest
+                                      for path, digest in models.items())
 sizes = {}
+if published:
+    sizes = {path: pins[path.replace("/", "-")]["size"] for path in models}
+    if not args.private_pack or not args.japanese:
+        notices.append(dictionary_license)  # The published japanese/COPYING is byte-identical.
+    if hashlib.sha256("\n\n".join(notices).encode()).hexdigest() != pins["NeuTerms.txt"]["sha256"]:
+        raise SystemExit("Published license and notice bundle mismatch")
 if args.release_assets:
+    if not published and not args.manifest_only:
+        raise SystemExit("Unpublished model data cannot enable app downloads")
     if not args.private_pack or not args.encoder or not args.japanese:
         raise SystemExit("Stage the full verified private pack with encoder and Japanese first in the same command")
     destination = args.release_assets.resolve()

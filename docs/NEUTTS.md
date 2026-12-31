@@ -1,6 +1,6 @@
 # NeuTTS Mini 1 readiness
 
-**Unavailable in this build.** Settings → Voice → choose a bot → Take turns → NeuTTS Mini 1
+**Disabled in unconfigured builds.** Settings → Voice → choose a bot → Take turns → NeuTTS Mini 1
 shows the public catalog and license information. Selection, preview, recording and import are
 disabled without a verified runtime. No model, voice encoding, dictionary, credential, cloud
 uploader or executable download is included.
@@ -52,7 +52,8 @@ Scripts/with-build-lock.sh env NEUTTS_OFFICIAL_BUILD=OFF NEUTTS_TELEMETRY_DEFAUL
 python3 Scripts/NeuTTS/verify_runtime.py "$NEUTTS/runtime"
 python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
     --private-pack "$PRIVATE_PACK" --encoder --japanese
-xcodegen generate --spec .neu-local.json
+export BIGHELP_NEUTTS=YES
+xcodegen generate
 ```
 
 Omit `--encoder` for presets alone or `--japanese` without the dictionary. The builder checks each
@@ -60,11 +61,11 @@ requested model file and copies the pinned 20 official voice files from git, wit
 It preserves the model license, third-party notices and any dictionary COPYING notices for
 Settings → Voice → NeuTTS Mini 1 → License and notices. The upstream framework carries its own
 runtime licenses. Only transfer the prepared folder privately to the authorized test device.
-Use the separate BighelpNeuLocal project, Bighelp target. It signs a manifest of file digests plus
-stock reference transcripts and embeds the framework. No weights or voice encodings go into the
-project. Preserve all framework notices and the upstream recording credits. For this private build,
-a person with their own lawful access can select a folder containing the backbone and decoder GGUF
-files and all 20 current .mtv files from that same upstream checkout. The picker accepts no tokens.
+The opt-in project includes the verified iOS framework, terms and a local manifest with the
+20 unmodified official encodings and transcripts from the pinned public repository. All generated
+inputs stay in ignored build/NeuTTS. Keep BIGHELP_NEUTTS=YES for every regeneration including
+Fastlane. The user can select their own official backbone and decoder GGUF folder directly.
+No separate preset files, account token, hosted mirror or automatic acceptance are necessary.
 Add the encoder GGUF only to create voices, and the official japanese folder for Japanese. The importer
 copies only allowlisted data into private storage, checks each hash, bounds total data at 270 MB,
 excludes backups, replaces the previous installation after verification, and rechecks on cold open.
@@ -150,3 +151,31 @@ of nine languages produced nonzero 24 kHz mono PCM16. First PCM took 134–257 m
 Samantha recording took 1513 ms and produced 135668 bytes. A new process reopened it and
 generated 39840 samples, with first PCM at 184 ms. These measurements apply only to that
 adapter. Neither session tested audible playback, a packaged app or the UI.
+
+## Coordinated release checklist
+
+1. Confirm the intended merged revision contains only approved work. Verify the current app version,
+   pending store status and release notes before choosing a new build. Keep the existing signing setup.
+2. Use the source build and preparation instructions above in a disposable release checkout.
+   Keep a copy of the reviewed manifest digest and runtime binary digests outside git. Inspect the
+   generated Bighelp project for the iOS-only link and embed phases, NeuTerms.txt and NeuApproved.json.
+   Check the merged privacy report against the telemetry-disabled behavior and store disclosures.
+3. Verify the license supplied with the exact download. Retain unmodified upstream files, license,
+   attribution and notices. The builder includes the model's notices, upstream source credits,
+   Apache 2.0 text and dictionary license. FLEURS and VCTK recording credits, CC0 sources and
+   CC BY-SA 4.0 FLoRes transcripts retain their own terms. Keep source links accessible and do
+   not restrict reuse of those materials. Mark any modifications. Recheck section 5 before any
+   commercial use. No public model endpoint is configured or authorized here.
+4. Run the per-platform checks in TINYASR.md. Inspect an iOS build for the embedded framework,
+   its frontend data, license directory and notices, the two app resources and absence of GGUF
+   weights. Test a direct base folder and then the complete pack with real speech, custom voice
+   and restart. Verify no reporting, all presets, both harnesses, permission and interruption paths.
+   Do not upload if any required check is still open.
+5. After validation the release owner runs `bin/fastlane ios release_check` then
+   `Scripts/with-build-lock.sh bin/fastlane ios deploy_testflight notes:"Test offline speech and spoken updates"`
+   in the same exported environment. It regenerates project.yml with seven version entries and
+   uploads to internal groups. Keep the resulting build number and inspect the processed build in
+   TestFlight. Repeat the critical voice flows there. In App Store Connect select that build for
+   the intended version, supply review instructions for authorized model import, verify privacy
+   disclosures and submit for review only after the coordinator confirms the release gates.
+   No CI lane or held plugin migration is required for this recipe.

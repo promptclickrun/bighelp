@@ -9,6 +9,7 @@ actor NeuInstall {
         let revision: String
         let hashes: [String: String]
         let transcripts: [String: String]
+        let presets: [String: Data]
     }
     private static let manifest = Bundle.main.url(forResource: "NeuApproved", withExtension: "json")
     static var available: Bool {
@@ -67,6 +68,18 @@ actor NeuInstall {
             if path.hasPrefix("japanese/"), !japanese { continue }
             let file = from.appending(path: path)
             if path == encoder, !manager.fileExists(atPath: file.path) { continue }
+            // Public encodings and their transcripts come together from the reviewed build.
+            // Users only need the original model download, with no extra voice files.
+            if path.hasSuffix(".mtv") {
+                let id = file.deletingPathExtension().lastPathComponent
+                guard let data = approval.presets[id], (1...1_048_576).contains(data.count),
+                      SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected,
+                      let text = approval.transcripts[id], let preset = NeuPreset.all.first(where: { $0.id == id })
+                else { throw NeuError.invalidVoice }
+                presets[id] = NeuVoice(id: id, name: id.capitalized, language: preset.language,
+                                       transcript: text, representation: data, consentDate: nil)
+                continue
+            }
             let info = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard info.isRegularFile == true, info.isSymbolicLink != true,
                   file.resolvingSymlinksInPath().path.hasPrefix(from.resolvingSymlinksInPath().path + "/"),
@@ -88,13 +101,6 @@ actor NeuInstall {
                 try data.write(to: output, options: [.atomic, .completeFileProtection])
             }
             if path == encoder { hasEncoder = true }
-            if path.hasSuffix(".mtv") {
-                let id = file.deletingPathExtension().lastPathComponent
-                guard let text = approval.transcripts[id], let preset = NeuPreset.all.first(where: { $0.id == id })
-                else { throw NeuError.invalidVoice }
-                presets[id] = NeuVoice(id: id, name: id.capitalized, language: preset.language,
-                                       transcript: text, representation: data, consentDate: nil)
-            }
         }
         guard presets.count == 20 else { throw NeuError.invalidVoice }
         try Task.checkCancellation()

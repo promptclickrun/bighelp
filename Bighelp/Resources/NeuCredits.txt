@@ -1,6 +1,6 @@
 Neuphonic NeuTTS Mini 1
 https://github.com/neuphonic/neutts/tree/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/neutts/voices
-Catalog metadata only. No audio assets included.
+The optional native build includes the current upstream preset encodings and transcripts.
 
 # Stock voices
 

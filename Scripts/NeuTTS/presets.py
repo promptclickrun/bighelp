@@ -14,5 +14,5 @@ assert len(current) == 20 and len({item["language"] for item in current}) == 9
 root = pathlib.Path("Bighelp/Resources")
 (root / "NeuPresets.json").write_text(json.dumps(current, indent=2) + "\n")
 (root / "NeuCredits.txt").write_text("Neuphonic NeuTTS Mini 1\nhttps://github.com/neuphonic/neutts/tree/"
-                                     + revision + "/neutts/voices\nCatalog metadata only. No audio assets included.\n\n"
+                                     + revision + "/neutts/voices\nThe optional native build includes the current upstream preset encodings and transcripts.\n\n"
                                      + (folder / "VOICES.md").read_text() + "\n" + (upstream / "LICENSE").read_text())

@@ -1,4 +1,9 @@
 name: Bighelp
+# Opt in only after preparing and verifying a local Apple framework and reviewed manifest.
+include:
+  - path: build/NeuTTS/runtime.json
+    relativePaths: false
+    enable: ${BIGHELP_NEUTTS}
 options:
   minimumXcodeGenVersion: 2.43.0
   developmentLanguage: en

@@ -25,8 +25,8 @@ struct NeuVoicesView: View {
         Form {
             if NeuInstall.available {
                 Section("Personal model files") {
-                    Link("Check access and license terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
-                    Text("Choose your verified Mini 1 folder with all 20 presets (about 80 MB). Add the encoder for custom voices (49 MB) or the Japanese dictionary (107 MB). Files stay on this device.")
+                    Link("Check access and license terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1/tree/63e0677cc343cc022d7ed74c61530c768868de39")!)
+                    Text("Download the backbone and decoder GGUF files together (about 80 MB). Choose their folder here. All 20 presets are included. Add the encoder for custom voices (49 MB) or the Japanese dictionary (107 MB). Files stay on this device.")
                     if let runtime {
                         Text(runtime.hasEncoder ? "Voice encoder installed" : "Presets only")
                         Text(runtime.languages.contains("ja") ? "Japanese available" : "Japanese dictionary missing")
@@ -50,7 +50,7 @@ struct NeuVoicesView: View {
             } else if runtime == nil {
                 Section {
                     Text("This build has no verified, licensed NeuTTS model. You can browse voices. Recording, playback and selection are unavailable.")
-                    Link("Model access and terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
+                    Link("Model access and terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1/tree/63e0677cc343cc022d7ed74c61530c768868de39")!)
                 }
             }
             if current != nil {
@@ -135,7 +135,7 @@ struct NeuVoicesView: View {
                     try Task.checkCancellation()
                     runtime = loaded
                 } catch {
-                    if !Task.isCancelled { self.error = "Couldn’t verify this folder. Check the model version and all 20 preset files." }
+                    if !Task.isCancelled { self.error = "Couldn’t verify this folder. Check the model version and both GGUF files." }
                 }
             }
         }

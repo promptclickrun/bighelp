@@ -4,6 +4,7 @@ No network or account access. Run from the repo root. Never add the resulting pr
 manifest to the public build. An independent, reviewed hash is mandatory.
 """
 import argparse
+import base64
 import hashlib
 import json
 import pathlib
@@ -70,12 +71,15 @@ if not base.issubset(hashes):
     raise SystemExit("Missing base model hashes")
 voices = json.loads(upstream("voices.json"))
 words = {}
+presets = {}
 for key, item in voices.items():
     if "replaced_by" in item:
         continue
     words[key] = item["transcript"]
     path = key + ".mtv"
-    hashes[path] = hashlib.sha256(upstream(path)).hexdigest()
+    encoded = upstream(path)
+    hashes[path] = hashlib.sha256(encoded).hexdigest()
+    presets[key] = base64.b64encode(encoded).decode("ascii")
 if len(words) != 20:
     raise SystemExit("Unexpected voice catalog")
 dictionary = [name for name in hashes if name.startswith("japanese/")]
@@ -87,8 +91,14 @@ encoder = "neutts-voice-encoder-q8_0.gguf"
 if args.encoder and encoder not in hashes:
     raise SystemExit("Missing encoder")
 
+def pinned(name):
+    return subprocess.check_output(["git", "-C", repo, "show", revision + ":" + name]).decode()
+
+credits = pinned("THIRD_PARTY_NOTICES.md")
+apache = pathlib.Path("Vendor/TinyASR/LICENSE").read_text()
+dictionary_license = pinned("runtime/licenses/openjtalk_dic.txt")
 notices = ["NeuTTS Mini 1 · Neuphonic · " + model_revision, license_text, third_party,
-           upstream("VOICES.md").decode()]
+           credits, upstream("VOICES.md").decode(), apache, dictionary_license]
 if args.private_pack:
     target = args.private_pack.resolve()
     with tempfile.TemporaryDirectory(dir=target.parent) as directory:
@@ -111,11 +121,14 @@ if args.private_pack:
                     raise SystemExit("Digest mismatch for " + name)
             if name in dictionary and dest.name.upper().startswith(("COPY", "LICENSE", "NOTICE")):
                 notices.append(dest.read_text())
+        (stage / "SOURCE_NOTICES.md").write_text(credits)
+        (stage / "Apache-2.0.txt").write_text(apache)
+        (stage / "openjtalk_dic.txt").write_text(dictionary_license)
         (stage / "LICENSE").write_text(license_text)
         (stage / "THIRD_PARTY_NOTICES.md").write_text(third_party)
         (stage / "VOICES.md").write_bytes(upstream("VOICES.md"))
         stage.rename(target)
-manifest = json.dumps({"revision": model_revision, "hashes": hashes, "transcripts": words}, ensure_ascii=False)
+manifest = json.dumps({"revision": model_revision, "hashes": hashes, "transcripts": words, "presets": presets}, ensure_ascii=False)
 if args.manifest_only:
     args.manifest_only.write_text(manifest)
     raise SystemExit(0)
@@ -123,8 +136,7 @@ output = pathlib.Path("build/NeuTTS")
 output.mkdir(parents=True, exist_ok=True)
 (output / "NeuApproved.json").write_text(manifest)
 (output / "NeuTerms.txt").write_text("\n\n".join(notices))
-spec = {"include": ["project.yml"], "name": "BighelpNeuLocal",
-        "targets": {"Bighelp": {"dependencies": [{"framework": str(framework), "embed": True,
+spec = {"targets": {"Bighelp": {"dependencies": [{"framework": str(framework), "embed": True,
                                                   "destinationFilters": ["iOS"]}],
                                 "sources": [{"path": "build/NeuTTS/NeuApproved.json"}, {"path": "build/NeuTTS/NeuTerms.txt"}]}}}
-pathlib.Path(".neu-local.json").write_text(json.dumps(spec))
+(output / "runtime.json").write_text(json.dumps(spec))

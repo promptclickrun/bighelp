@@ -31,7 +31,7 @@ function nativeMain({ agentId, sessionKey }, { config }) {
 function privateMain(entry) {
   return !entry.publicShare && !entry.publicRead && !entry.isBackground && !entry.isDock && !entry.pluginOwnerId &&
     !entry.hookExternalContentSource && !entry.forkSource && !entry.parentSessionKey &&
-    (!entry.delivery || entry.delivery.kind === "none") && !entry.groupId && !entry.groupChannel &&
+    (!entry.delivery || ["none", "internal"].includes(entry.delivery.kind)) && !entry.groupId && !entry.groupChannel &&
     [entry.channel, entry.lastChannel, entry.origin?.provider, entry.origin?.surface, entry.deliveryContext?.channel]
       .every(channel => !channel || channel === "webchat");
 }

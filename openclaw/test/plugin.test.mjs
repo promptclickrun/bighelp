@@ -218,7 +218,10 @@ test("native main chats bind the current private operator session for each bot",
       const response = await p.request(notice, body, {}, "PUT");
       assert.equal(response.body.detail.code, "notification_enrollment_inactive");
       assert.equal((await p.request(notice, { ...body, sessionId: randomUUID() }, {}, "PUT")).body.error.code, "session_not_found");
+      // Stock 2026.12.24 changes delivery from none to internal on chat.send.
+      entry.delivery = { kind: "internal" };
       assert.match(JSON.stringify(await p.tool("bighelp_people", {}, turn)), /Sam/);
+      await p.post("people/speaking", note);
       assert.match(JSON.stringify(await p.hooks.before_prompt_build({ prompt: "Hello", messages: [] }, turn)), /Sam/);
       for (const patch of [{ senderIsOwner: false }, { messageChannel: "telegram" },
           { requester: { channel: "telegram" } }, { sessionId: randomUUID() }]) {
@@ -235,7 +238,7 @@ test("native main chats bind the current private operator session for each bot",
       }
       p.sharing = undefined;
       await p.post("people/speaking", note);
-      for (const patch of [{ delivery: { kind: "channel" } }, { lastChannel: "signal" },
+      for (const patch of [{ delivery: { kind: "external" } }, { delivery: { kind: "channel" } }, { lastChannel: "signal" },
           { origin: { provider: "telegram" } }, { participantCount: 2 }, { publicRead: true },
           { archivedAt: Date.now() }, { chatType: "group" }, { sessionId: randomUUID() }]) {
         p.chats[key] = { ...entry, ...patch };

@@ -173,6 +173,8 @@ struct OpenClawPluginsTests {
         let token = String(repeating: "a", count: 64)
         var unexpectedCapability = false
         var enableBusy = false
+        var changeDuringInstall = false
+        var rejectInstall = false
 
         static func merge(_ change: Object, into source: inout Object) {
             for (key, value) in change {
@@ -198,6 +200,15 @@ struct OpenClawPluginsTests {
                 case "plugins.install":
                     writes.append((method, params))
                     #expect(params["enable"] == .boolean(false))
+                    if rejectInstall {
+                        throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                            "Plugin requires capability consent", openClaw: true))
+                    }
+                    if changeDuringInstall {
+                        revision += 1
+                        throw DirectHermesError.rpcRejected(code: -32000, message: HermesRefusalMessage(
+                            "Busy", openClaw: true, unacceptedMutationRetryMilliseconds: 1))
+                    }
                     installed = true; revision += 1
                     return .object(["ok": .boolean(true), "plugin": .object(["id": .string("bighelp")])])
                 case "plugins.inspect":
@@ -247,11 +258,39 @@ struct OpenClawPluginsTests {
         #expect(review.canChange && review.needsChange && !review.installed)
         try await service.installAndEnableBighelp(review: review)
         #expect(fixture.writes.map(\.0) == ["plugins.install", "plugins.setEnabled", "config.patch"])
-        #expect(fixture.writes.first?.1 == ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)])
+        // Stock 2026.12.24 declared-surface SHA-256 for the reviewed Git package.
+        let digest = "1b9a529792488ae8784d85991a3169d1f4f4383e4fef7b9b9681375a4ee1431b"
+        #expect(fixture.writes.first?.1 == [
+            "source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false),
+            "acknowledgeCapabilities": .object(["reviewToken": .string(digest)])])
         #expect(fixture.source["tools"]?.object?["alsoAllow"] == .array([.string("web_fetch"), .string("bighelp")]))
         #expect(fixture.source["plugins"]?.object?["allow"] == .array([.string("openai"), .string("bighelp")]))
         let after = try await service.bighelpSetupReview()
         #expect(after.installed && after.enabled && !after.needsChange)
+    }
+
+    @Test func refusedInstallNeverRetriesWithBroaderConsent() async throws {
+        let fixture = SetupFixture()
+        fixture.rejectInstall = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        #expect(fixture.writes.isEmpty)
+        await #expect(throws: WorkspaceClientError.outcomeUnknown) {
+            try await service.installAndEnableBighelp(review: review)
+        }
+        #expect(fixture.writes.map(\.0) == ["plugins.install"])
+        #expect(!fixture.installed && !fixture.enabled)
+    }
+
+    @Test func changedInventoryWhileBusyRequiresAnotherReview() async throws {
+        let fixture = SetupFixture()
+        fixture.changeDuringInstall = true
+        let service = try fixture.service()
+        let review = try await service.bighelpSetupReview()
+        await #expect(throws: WorkspaceClientError.conflict) {
+            try await service.installAndEnableBighelp(review: review)
+        }
+        #expect(fixture.writes.map(\.0) == ["plugins.install"])
     }
 
     @Test func onlyAnExplicitlyUnacceptedActivationIsRetried() async throws {

@@ -172,7 +172,7 @@ private struct OpenClawGatewayRows: View {
     @State private var status = OpenClawGatewayStatus()
     @State private var showsRestart = false
     @State private var setupReview: OpenClawBighelpSetup.Review?
-    @State private var showsSetup = false
+    @State private var pendingSetup: OpenClawBighelpSetup.Review?
     @State private var settingUp = false
     @State private var setupNote: String?
     @State private var pluginReady = false
@@ -279,14 +279,47 @@ private struct OpenClawGatewayRows: View {
                 Text("This Gateway’s policy blocks Bighelp. Its existing restrictions are unchanged.")
                     .foregroundStyle(.secondary)
             } else if review.canChange && review.needsChange {
-                Button(review.installed ? "Enable Bighelp plugin" : "Install & enable Bighelp plugin") { showsSetup = true }
-                    .accessibilityIdentifier("hosts.openclaw.plugin.install")
-                    .confirmationDialog("Set up Bighelp on this computer?", isPresented: $showsSetup, titleVisibility: .visible) {
-                        Button(review.installed ? "Enable Bighelp" : "Install & enable Bighelp") { Task { await setup(review) } }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("Install the Bighelp code and its companion from our GitHub repositories, allow Bighelp to read conversation context and enable its tools for your bots. This adds only Bighelp to existing permission lists; other plugins and explicit denies are kept. The Gateway may restart.")
+                Button(review.installed ? "Enable Bighelp plugin" : "Install & enable Bighelp plugin") {
+                    pendingSetup = review
+                }
+                .accessibilityIdentifier("hosts.openclaw.plugin.install")
+                .sheet(item: $pendingSetup) { reviewed in
+                    NavigationStack {
+                        List {
+                            Section {
+                                Text("Allow Bighelp to read conversation context, make authenticated Gateway requests and enable tools for your bots. The Gateway may restart.")
+                                Text("Tools include cards, notifications and requests for device data such as contacts, location and health. Existing restrictions and device permissions still apply.")
+                                if !reviewed.installed {
+                                    Text("Bighelp will install the plugin and its companion from the Bighelp GitHub repositories.")
+                                    Text(verbatim: OpenClawBighelpSetup.source)
+                                        .font(.footnote.monospaced())
+                                }
+                            } header: { Text("Bighelp on this computer") }
+                            Section("Access and skills") {
+                                ForEach(OpenClawBighelpSetup.access, id: \.self) { Text(verbatim: $0) }
+                                Text(verbatim: OpenClawBighelpSetup.skill)
+                            }
+                            Section("Tools (\(OpenClawBighelpSetup.reviewedTools.count))") {
+                                ForEach(OpenClawBighelpSetup.reviewedTools.sorted(), id: \.self) {
+                                    Text(verbatim: $0).font(.footnote.monospaced())
+                                }
+                            }
+                        }
+                        .navigationTitle("Review plugin access")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { pendingSetup = nil }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(reviewed.installed ? "Allow & enable" : "Allow & install") {
+                                    pendingSetup = nil
+                                    Task { await setup(reviewed) }
+                                }
+                                .accessibilityIdentifier("hosts.openclaw.plugin.accept")
+                            }
+                        }
                     }
+                }
             } else if review.canChange {
                 if review.plan.retainedRestrictions && status.toolsNote != nil {
                     Text("Existing tool restrictions are blocking Bighelp tools.").foregroundStyle(.secondary)

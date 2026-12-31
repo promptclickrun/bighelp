@@ -32,15 +32,4 @@ enum NeuReference {
         }
         return (audio, try engine.finish())
     }
-
-    static func encode(_ runtime: any NeuRuntime, audio: [Float], transcript: String,
-                       language: String, name: String, consent: Bool) async throws -> NeuVoice {
-        guard consent, !transcript.isEmpty, !name.isEmpty, !transcript.contains("\0"),
-              transcript.utf8.count <= 4096 else { throw NeuError.invalidVoice }
-        try Task.checkCancellation()
-        let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let data = try runtime.encode(audio, transcript: words, language: language)
-        return try NeuVoice.custom(name: name, language: language, transcript: words,
-                                   representation: data, consent: consent)
-    }
 }

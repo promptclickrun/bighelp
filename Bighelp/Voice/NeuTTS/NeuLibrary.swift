@@ -114,8 +114,6 @@ protocol NeuRuntime: Sendable {
 
 enum NeuAccess {
     static let modelID = "neutts-mini-1"
-    // No approved distribution or authenticated model manifest in this build.
-    static let runtime: (any NeuRuntime)? = nil
 }
 
 extension NeuAccess {
@@ -137,5 +135,19 @@ extension NeuAccess {
         if UUID(uuidString: id) != nil { return try await NeuLibrary.shared.load(id) }
         guard NeuPreset.all.contains(where: { $0.id == id }) else { throw NeuError.invalidVoice }
         return try runtime.preset(id)
+    }
+}
+
+enum NeuEnrollment {
+    static func encode(_ runtime: any NeuRuntime, audio: [Float], transcript: String,
+                       language: String, name: String, consent: Bool) async throws -> NeuVoice {
+        guard consent, runtime.hasEncoder, runtime.languages.contains(language),
+              (48000...320000).contains(audio.count), !transcript.isEmpty, !name.isEmpty, !transcript.contains("\0"),
+              transcript.utf8.count <= 4096 else { throw NeuError.invalidVoice }
+        try Task.checkCancellation()
+        let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let data = try runtime.encode(audio, transcript: words, language: language)
+        return try NeuVoice.custom(name: name, language: language, transcript: words,
+                                   representation: data, consent: consent)
     }
 }

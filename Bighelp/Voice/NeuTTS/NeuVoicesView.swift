@@ -5,7 +5,10 @@ import UniformTypeIdentifiers
 struct NeuVoicesView: View {
     let computer: String
     let agentID: String
-    var runtime: (any NeuRuntime)? = NeuAccess.runtime
+    @State private var runtime: (any NeuRuntime)?
+    @State private var picking = false
+    @State private var licensed = false
+    @State private var installing = false
     @State private var language = "en"
     @State private var voices = [NeuVoice]()
     @State private var current: String?
@@ -20,10 +23,41 @@ struct NeuVoicesView: View {
 
     var body: some View {
         Form {
-            if runtime == nil {
+            if NeuInstall.available {
+                Section("Personal model files") {
+                    Link("Check access and license terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
+                    Text("Use your own approved download from Neuphonic. Include the official preset files. The encoder is optional. Files are checked and stored only here.")
+                    Toggle("I accepted the model terms and have permission to use these files.", isOn: $licensed)
+                    if installing {
+                        Button("Cancel import") { stop() }
+                    } else {
+                        Button("Import model folder") { picking = true }.disabled(!licensed)
+                        if runtime != nil {
+                            Button("Remove model files", role: .destructive) {
+                                stop()
+                                Task {
+                                    do { try await NeuInstall.shared.remove(); runtime = nil }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if runtime == nil {
                 Section {
                     Text("This build has no verified, licensed NeuTTS model. You can browse voices. Recording, playback and selection are unavailable.")
                     Link("Model access and terms", destination: URL(string: "https://huggingface.co/neuphonic/neutts-mini-1")!)
+                }
+            }
+            if current != nil {
+                Section {
+                    Button("Use the computer’s voice") {
+                        stop()
+                        OnDeviceVoiceChoices.shared.set(nil, computer: computer, agentID: agentID)
+                        current = nil
+                    }
+                } footer: {
+                    Text("Your computer’s speech provider may charge for playback.")
                 }
             }
             Section("Synthetic voices") {
@@ -58,6 +92,7 @@ struct NeuVoicesView: View {
                     NavigationLink("Create a synthetic voice") {
                         NeuReferenceView(runtime: runtime, language: language, select: select)
                     }
+                    .accessibilityIdentifier("voice.neu.create")
                 } else {
                     Text("Custom voices need the separate encoder and a local transcription pack. Presets don’t need the encoder.")
                 }
@@ -66,13 +101,32 @@ struct NeuVoicesView: View {
                 Text("This voice was deleted. Choose another voice to resume speech.")
             }
             if let error { Text(error) }
-            if work != nil { Button("Stop preview") { stop() } }
+            if work != nil && !installing { Button("Stop preview") { stop() } }
             Section("Credits") {
                 Link("Recordings and licenses", destination: URL(string: "https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/neutts/voices/VOICES.md")!)
             }
         }
         .navigationTitle("NeuTTS Mini 1")
-        .task { await refresh() }
+        .task {
+            await refresh()
+            if runtime == nil, NeuInstall.available { runtime = try? await NeuInstall.shared.resolve() }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            guard case .success(let url) = result, licensed, phase == .active else { return }
+            stop()
+            error = nil
+            installing = true
+            work = Task {
+                defer { if !Task.isCancelled { installing = false; work = nil } }
+                do {
+                    let loaded = try await NeuInstall.shared.resolve(importing: url)
+                    try Task.checkCancellation()
+                    runtime = loaded
+                } catch {
+                    if !Task.isCancelled { self.error = "Couldn’t verify this folder. Check the model version and all 20 preset files." }
+                }
+            }
+        }
         .onDisappear { stop() }
         .onChange(of: phase) { _, phase in if phase != .active { stop() } }
         .onChange(of: language) { _, _ in stop() }
@@ -109,8 +163,9 @@ struct NeuVoicesView: View {
             } label: { Image(systemName: "play.circle") }
             .accessibilityLabel("Preview " + title)
         }
+        .accessibilityIdentifier("voice.neu." + id)
         .buttonStyle(.borderless)
-        .disabled(runtime?.languages.contains(code) != true)
+        .disabled(installing || runtime?.languages.contains(code) != true)
     }
 
     private func select(_ id: String) {
@@ -130,6 +185,7 @@ struct NeuVoicesView: View {
     private func stop() {
         work?.cancel()
         work = nil
+        installing = false
         preview.stop()
     }
 }
@@ -155,6 +211,7 @@ private struct NeuReferenceView: View {
         Form {
             Section("Speaker permission") {
                 Toggle("This is my voice or I have the speaker’s explicit permission to create this synthetic voice.", isOn: $consent)
+                    .accessibilityIdentifier("voice.neu.consent")
                 Text("Only for local playback. Don’t impersonate anyone or use this to mislead others.")
             }
             if consent {
@@ -187,6 +244,9 @@ private struct NeuReferenceView: View {
         .navigationTitle("Synthetic voice")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
             if consent, phase == .active, case .success(let url) = result { capture.importRecording(from: url) }
+        }
+        .onChange(of: capture.permissionCenter.status(for: .microphone).authorization) { _, permission in
+            if capture.isRecording, permission != .authorized { reset() }
         }
         .onChange(of: consent) { _, allowed in if !allowed { reset() } }
         .onChange(of: transcript) { _, _ in candidate = nil }
@@ -230,7 +290,7 @@ private struct NeuReferenceView: View {
     private func preview() {
         candidate = nil
         run {
-            let voice = try await NeuReference.encode(runtime, audio: samples, transcript: transcript,
+            let voice = try await NeuEnrollment.encode(runtime, audio: samples, transcript: transcript,
                                                       language: language, name: name, consent: consent)
             try Task.checkCancellation()
             try await player.play(NeuAccess.sample(language), voice: voice, runtime: runtime, use: .playback)

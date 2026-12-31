@@ -31,7 +31,7 @@ final class OnDeviceRoutedSpeechOutput: VoiceSpeechOutput {
         let ticket = generation
         if let choice = choice() {
             if choice.modelID == NeuAccess.modelID {
-                guard let runtime = NeuAccess.runtime else { throw NeuError.unavailable }
+                let runtime = try await NeuInstall.shared.resolve()
                 let reference = try await NeuAccess.voice(choice.voice, runtime: runtime)
                 guard ticket == generation, self.choice() == choice else { throw CancellationError() }
                 let player = synthetic ?? NeuPlayer()

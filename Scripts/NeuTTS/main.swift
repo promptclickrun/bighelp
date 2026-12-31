@@ -1,10 +1,13 @@
 import Foundation
 
 struct Fixture: NeuRuntime {
-    let hasEncoder = false
+    var hasEncoder = false
     let languages: Set<String> = ["en"]
     func preset(_ id: String) throws -> NeuVoice { throw NeuError.unavailable }
-    func encode(_ samples: [Float], transcript: String, language: String) throws -> Data { throw NeuError.unavailable }
+    func encode(_ samples: [Float], transcript: String, language: String) throws -> Data {
+        guard hasEncoder, transcript == "Hello", language == "en" else { throw NeuError.invalidVoice }
+        return Data([1, 2, 3])
+    }
     func synthesize(_ text: String, voice: NeuVoice, emit: @escaping @Sendable ([Float]) -> Bool) throws {
         // More than the queue can hold. This would time out if playback waited for synthesis.
         for n in 0..<12 {
@@ -22,7 +25,13 @@ func create(_ consent: Bool) throws -> NeuVoice {
     try NeuVoice.custom(name: "Test", language: "en", transcript: "Hello", representation: Data([1]), consent: consent)
 }
 precondition((try? create(false)) == nil)
-let sample = try create(true)
+let audio = Array(repeating: Float(0.01), count: 80000)
+let noEncoder = try? await NeuEnrollment.encode(Fixture(), audio: audio, transcript: "Hello",
+                                               language: "en", name: "Test", consent: true)
+precondition(noEncoder == nil)
+let sample = try await NeuEnrollment.encode(Fixture(hasEncoder: true), audio: audio, transcript: "Hello",
+                                            language: "en", name: "Test", consent: true)
+precondition(sample.representation == Data([1, 2, 3]))
 precondition(!FileManager.default.fileExists(atPath: root.path))
 try await library.save(sample)
 try await library.rename(sample.id, to: "Test B")

@@ -1606,6 +1606,7 @@
 		B1B7AB57F763D0CC6BD4B86E /* BighelpLinkWorkspaceClients.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D17025515EFDA60E54C39F6 /* BighelpLinkWorkspaceClients.swift */; };
 		B1B97CAEF0C2F99FFCA9EA9F /* BighelpLinkBase64URL.swift in Sources */ = {isa = PBXBuildFile; fileRef = 858E2FAA652515FEC2CE5130 /* BighelpLinkBase64URL.swift */; };
 		B1BC43703C086C62796D6EF2 /* FeedPostFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14791450B5A4D6CE103EC937 /* FeedPostFiles.swift */; };
+		B2464881F0E6E51DD49C5E1E /* NeuInstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D53147072EF9B8CFC2C2816 /* NeuInstall.swift */; };
 		B2854B2E64A30214C217C46D /* SessionCatalogStore+Load.swift in Sources */ = {isa = PBXBuildFile; fileRef = A42541EDF5728C23F3CB3493 /* SessionCatalogStore+Load.swift */; };
 		B29566B74DF4A8B08E2649B6 /* SimpleBotFilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10808A9987A2E9F3F2358F19 /* SimpleBotFilesTests.swift */; };
 		B29EB569692D44B6BB1E2555 /* DeviceToolPermissionsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46D19587978755B4DC4B7D9E /* DeviceToolPermissionsUITests.swift */; };
@@ -3277,6 +3278,7 @@
 		5CB930083C507FFAD2A1FF04 /* DirectHermesScheduledTasksClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectHermesScheduledTasksClient.swift; sourceTree = "<group>"; };
 		5CF2F4BBA17591B56074734A /* HermesUsage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HermesUsage.swift; sourceTree = "<group>"; };
 		5D49BDC3EAAE5B94D33EF04B /* AgentDefaultModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDefaultModelsView.swift; sourceTree = "<group>"; };
+		5D53147072EF9B8CFC2C2816 /* NeuInstall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuInstall.swift; sourceTree = "<group>"; };
 		5D6B4B1E5F9374B89D737B30 /* TelemetrySettingsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelemetrySettingsUITests.swift; sourceTree = "<group>"; };
 		5D9C7AC41A4CA4FA52110611 /* soul-lumen.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "soul-lumen.md"; sourceTree = "<group>"; };
 		5DA0E5588165FD299DCFC2F7 /* OpenClawRecordedPromptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenClawRecordedPromptTests.swift; sourceTree = "<group>"; };
@@ -5672,6 +5674,7 @@
 		82EE6E88A4AEA772EBCC29F9 /* NeuTTS */ = {
 			isa = PBXGroup;
 			children = (
+				5D53147072EF9B8CFC2C2816 /* NeuInstall.swift */,
 				FB68D1F19A7E352D2DFD72DE /* NeuLibrary.swift */,
 				2032653F96BC8352D97DC790 /* NeuNative.swift */,
 				3274E26BE3B0FDB89CFB373B /* NeuPCM.swift */,
@@ -9571,6 +9574,7 @@
 				E8D2D62701BB5E391765D5D6 /* NativeWorkspaceSessionBridge.swift in Sources */,
 				180A967E219A8869347A3823 /* NativeWorkspaceUnavailableClient.swift in Sources */,
 				D909E9A3BC9540DA150CDDE6 /* NeedsYouDeckView.swift in Sources */,
+				B2464881F0E6E51DD49C5E1E /* NeuInstall.swift in Sources */,
 				6045A7632A120C6E3CDE5CED /* NeuLibrary.swift in Sources */,
 				6665BF5DC4ACFE36746F0FCD /* NeuNative.swift in Sources */,
 				9C3FE11890C97F1A41AFD960 /* NeuPCM.swift in Sources */,

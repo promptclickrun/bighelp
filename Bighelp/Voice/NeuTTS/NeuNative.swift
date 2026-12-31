@@ -17,6 +17,8 @@ struct NeuNative: NeuRuntime {
     }
 
     private func withModel<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        guard neutts_telemetry_enabled() == 0,
+              let endpoint = neutts_telemetry_url(), endpoint.pointee == 0 else { throw NeuError.unavailable }
         var options = neutts_options_default()
         options.telemetry = 0
         var model: OpaquePointer?

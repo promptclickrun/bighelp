@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The Gateway's inventory contains both installed packages and official
@@ -198,6 +199,31 @@ enum OpenClawBighelpSetup {
         "bighelp_templates_search", "bighelp_templates_get", "bighelp_templates_fill"
     ]
 
+    // Stock OpenClaw's computeDeclaredSurfaceHash uses this group order and
+    // sorted ASCII values. Hash only the capabilities shown by the app. Never
+    // echo a token from an install refusal, which need not include a declaration.
+    static let access = ["conversationAccess: read", "gatewayMethodDispatch: authenticated-request"]
+    static let skill = "openclaw/skills"
+
+    static func installParameters() throws -> Object {
+        let groups: [(String, [String])] = [
+            ("channels", []), ("providers", []), ("tools", reviewedTools.sorted()),
+            ("contracts", (access + reviewedTools.map { "tools: " + $0 }).sorted()),
+            ("hooks", []), ("mcpServers", []), ("cliCommands", []), ("cliBackends", []),
+            ("skills", [skill]), ("dangerousConfigFlags", [])
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let fields = try groups.map { key, values in
+            let array = String(decoding: try encoder.encode(values), as: UTF8.self)
+            return "\"\(key)\":" + array
+        }
+        let canonical = "{" + fields.joined(separator: ",") + "}"
+        let digest = SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
+        return ["source": .string("git"), "spec": .string(source), "enable": .boolean(false),
+                "acknowledgeCapabilities": .object(["reviewToken": .string(digest)])]
+    }
+
     static func reviewedSurface(_ response: Object) throws -> String? {
         guard response["ok"] == .boolean(true), response["plugin"]?.object?["id"] == .string(id),
               response["plugin"]?.object?["installed"] == .boolean(true),
@@ -216,11 +242,11 @@ enum OpenClawBighelpSetup {
         }
         let tools = try names("tools")
         let contracts = try names("contracts")
-        let allowedContracts = Set(["gatewayMethodDispatch: authenticated-request", "conversationAccess: read"])
+        let allowedContracts = Set(access)
             .union(reviewedTools.map { "tools: " + $0 })
         guard !tools.isEmpty, tools.isSubset(of: reviewedTools), contracts.isSubset(of: allowedContracts),
               contracts.contains("conversationAccess: read"), contracts.contains("gatewayMethodDispatch: authenticated-request"),
-              try names("skills").isSubset(of: ["skills", "openclaw/skills"]) else {
+              try names("skills").isSubset(of: ["skills", skill]) else {
             throw WorkspaceClientError.unavailable(.unsupportedOperation)
         }
         for key in keys.subtracting(["tools", "contracts", "skills"]) {
@@ -238,7 +264,8 @@ enum OpenClawBighelpSetup {
         var blocked: Bool
     }
 
-    struct Review: Equatable {
+    struct Review: Equatable, Identifiable {
+        var id: String { socket }
         let socket: String
         let generation: Int?
         let hash: String
@@ -357,17 +384,17 @@ extension OpenClawAdministration {
     /// The native lifecycle lease can briefly outlive the install receipt.
     /// Retry only the Gateway's explicit mutationAccepted:false refusal. A
     /// timeout/disconnect/other refusal never causes a second mutation.
-    private func bighelpLifecycle(_ method: String, installing: Bool) async throws -> Object {
+    private func bighelpLifecycle(_ method: String, installing: Bool, review: OpenClawBighelpSetup.Review) async throws -> Object {
         let id = OpenClawBighelpSetup.id
         for _ in 0..<60 {
             let state = try await bighelpSetupReview()
-            guard state.canChange, !state.plan.blocked, !state.enabled, state.installed != installing
+            guard state == review, state.canChange, !state.plan.blocked, !state.enabled, state.installed != installing
             else { throw WorkspaceClientError.conflict }
             var parameters: Object
             if installing {
                 // Staging disabled prevents the install operation from
                 // clearing an existing (or newly added) deny entry.
-                parameters = ["source": .string("git"), "spec": .string(OpenClawBighelpSetup.source), "enable": .boolean(false)]
+                parameters = try OpenClawBighelpSetup.installParameters()
             } else {
                 let inspection = try await request("plugins.inspect", ["pluginId": .string(id)])
                 let token = try OpenClawBighelpSetup.reviewedSurface(inspection)
@@ -402,7 +429,7 @@ extension OpenClawAdministration {
         let id = OpenClawBighelpSetup.id
         var requiresRestart = false
         if !review.installed {
-            let receipt = try await bighelpLifecycle("plugins.install", installing: true)
+            let receipt = try await bighelpLifecycle("plugins.install", installing: true, review: review)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
             requiresRestart = receipt["restartRequired"] == .boolean(true)
@@ -410,7 +437,7 @@ extension OpenClawAdministration {
         var state = try await bighelpSetupReview()
         guard state.installed, !state.plan.blocked, state.canChange else { throw WorkspaceClientError.outcomeUnknown }
         if !state.enabled {
-            let receipt = try await bighelpLifecycle("plugins.setEnabled", installing: false)
+            let receipt = try await bighelpLifecycle("plugins.setEnabled", installing: false, review: state)
             guard receipt["ok"] == .boolean(true), receipt["plugin"]?.object?["id"] == .string(id)
             else { throw WorkspaceClientError.outcomeUnknown }
             requiresRestart = requiresRestart || receipt["restartRequired"] == .boolean(true)

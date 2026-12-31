@@ -4,6 +4,8 @@ Connect Bighelp directly to OpenClaw for ordinary Gateway features. Install this
 
 ## Install
 
+On a fresh install, **Review plugin access** lists the package source, conversation access, authenticated Gateway requests, skill directory and individual tools. **Cancel** leaves the Gateway unchanged. **Allow & install** sends the stock Gateway a capability acknowledgement bound to those declarations, stages the plugin disabled, checks its installed declaration and then enables it. A different declaration requires a new review. Bighelp never accepts a Gateway policy override. Check the installed inventory before retrying an interrupted setup.
+
 In Bighelp, open Settings → Your computers → the connected OpenClaw computer and choose **Install & enable Bighelp plugin**. An administrator pairing is required. Bighelp uses the Gateway's plugin installer to install the package from this repository, then adds just Bighelp to existing tool and plugin permissions. Explicit deny rules and other plugin settings stay in place. The Gateway installs the companion into its own private Python environment and keeps it between restarts; no separate Hermes setup is needed. Python 3.11–3.14 with venv support, Git, POSIX file permissions, and access to GitHub and PyPI are required on the Gateway computer. A policy-managed computer can refuse installation. Bighelp reports readiness only when the authenticated context offers the tools; use Check Bighelp plugin if the installation is still being provisioned.
 
 ### Manual setup
@@ -75,6 +77,8 @@ With Tool Search on, a bot sees the seven most used tools with their parameters 
 5. If a bot says a tool was not found, read `native/context`: `tools_not_allowed` means the tool list above is missing for that agent.
 
 ### Checking an upgrade
+
+Allow an in-progress Gateway update to finish before restarting. On a disposable OpenClaw 2026.12.24 Gateway, an interrupted update check left the Git checkout in the installer backup directory. If startup reports `missing-package-dir`, check `openclaw plugins inspect bighelp` and follow the Gateway’s `openclaw update repair` guidance after reviewing the affected installations. Avoid moving backup directories or changing plugin policy to force activation. Recheck the installed version, enabled status and authenticated context afterward.
 
 On a disposable Gateway, check the authenticated context and board list before and after an upgrade, and open a normal chat. For adapter development run the Node and Python suites with the companion checkout you want to validate:
 

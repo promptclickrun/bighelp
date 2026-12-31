@@ -2,7 +2,7 @@
 import Foundation
 internal import NeuTTS
 
-/// Files are supplied by the app's licensed artifact verifier only. The app currently issues none.
+/// Files are supplied by the app's licensed artifact verifier only.
 /// Open and close all native handles on the calling worker.
 struct NeuNative: NeuRuntime {
     let folder: URL
@@ -16,9 +16,13 @@ struct NeuNative: NeuRuntime {
         return voice
     }
 
+    static var reportingDisabled: Bool {
+        guard neutts_telemetry_enabled() == 0, let endpoint = neutts_telemetry_url() else { return false }
+        return endpoint.pointee == 0
+    }
+
     private func withModel<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
-        guard neutts_telemetry_enabled() == 0,
-              let endpoint = neutts_telemetry_url(), endpoint.pointee == 0 else { throw NeuError.unavailable }
+        guard Self.reportingDisabled else { throw NeuError.unavailable }
         var options = neutts_options_default()
         options.telemetry = 0
         var model: OpaquePointer?

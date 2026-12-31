@@ -12,6 +12,8 @@ import tempfile
 import re
 import subprocess
 
+from verify_runtime import verify
+
 revision = "dfd1c3c88297c190f69ca6b7f7b3431373a211fa"
 parser = argparse.ArgumentParser()
 parser.add_argument("upstream", type=pathlib.Path)
@@ -46,6 +48,9 @@ if len(raw) > 262144 or hashlib.sha256(raw).hexdigest() != args.reviewed_sha256:
 repo = args.upstream.resolve()
 if subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip() != revision:
     raise SystemExit("Unreviewed upstream revision")
+
+if not args.manifest_only:
+    framework = verify(repo / "runtime")
 
 def upstream(path):
     return subprocess.check_output(["git", "-C", repo, "show", revision + ":neutts/voices/" + path])
@@ -118,9 +123,6 @@ output = pathlib.Path("build/NeuTTS")
 output.mkdir(parents=True, exist_ok=True)
 (output / "NeuApproved.json").write_text(manifest)
 (output / "NeuTerms.txt").write_text("\n\n".join(notices))
-framework = repo / "runtime/dist/apple/NeuTTS.xcframework"
-if not (framework / "Info.plist").is_file():
-    raise SystemExit("Build upstream iOS framework first, with telemetry disabled")
 spec = {"include": ["project.yml"], "name": "BighelpNeuLocal",
         "targets": {"Bighelp": {"dependencies": [{"framework": str(framework), "embed": True,
                                                   "destinationFilters": ["iOS"]}],

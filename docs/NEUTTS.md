@@ -40,9 +40,16 @@ the CPU files and any requested optional files beside SHA256SUMS. Check the mani
 independently. Choose a new private folder outside the repository for PRIVATE_PACK. The app never
 trusts a manifest supplied by the file picker. Do not commit generated files or credentials.
 
+These are future build instructions. Use a dedicated checkout on an idle Apple silicon machine.
+The upstream build uses every core and applies an ad hoc signature to its frameworks. Leave it
+unrun while the machine is busy or signing is on hold. Keep the local build directories.
+The environment variables below set CMake definitions at compile time. Launch environment
+overrides cannot qualify an already-built library.
+
 ```sh
-(cd "$NEUTTS/runtime" && NEUTTS_TELEMETRY_DEFAULT=-1 NEUTTS_TELEMETRY_URL='' \
-    scripts/build_apple.sh --slices "ios ios-sim")
+Scripts/with-build-lock.sh env NEUTTS_OFFICIAL_BUILD=OFF NEUTTS_TELEMETRY_DEFAULT=-1 \
+    NEUTTS_TELEMETRY_URL='' "$NEUTTS/runtime/scripts/build_apple.sh" --slices "ios ios-sim"
+python3 Scripts/NeuTTS/verify_runtime.py "$NEUTTS/runtime"
 python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
     --private-pack "$PRIVATE_PACK" --encoder --japanese
 xcodegen generate --spec .neu-local.json
@@ -115,3 +122,31 @@ Only `import-only` ran in this workspace. Both the full and base layouts used th
 from the public source checkout. A nine-file synthetic dictionary including COPYING exercised
 the import allowlist. Both layouts passed cold reopen, removal and socket checks. No gated bytes
 transferred here, so no inference timing, real streaming cancellation or clone results are available.
+
+## Reporting checks and native evidence
+
+Before creating the private Xcode project, prepare.py verifies that both arm64 iOS build caches
+have an empty reporting URL, a disabled default (-1) and official-build mode off. It compares the
+packaged binaries with their corresponding local builds and checks for the upstream endpoint.
+The app also checks the linked runtime before enabling installation and again before opening
+a model. It requires reporting off **and** a non-null, empty endpoint. The per-model telemetry
+option remains zero. Retain all three checks.
+
+Five fixture cases cover the local build, retained URL, reporting default, binary substitution
+and embedded endpoint. Run `python3 -m unittest discover -s Scripts/NeuTTS -p test_verify_runtime.py`.
+The telemetry-free Linux build passed the CMake check and Swift missing-model smoke test.
+No Apple XCFramework has passed this validation yet.
+
+The coordinating Mac session tested Bighelp at 7cf8f52a. NeuLibrary saved and reopened the same
+synthetic representation and transcript with a 0700 directory, 0600 file and backup exclusion.
+NeuNative refused the official 2.1.0 arm64 wheel library because its reporting URL remained
+nonempty even with telemetry disabled. This was the expected refusal. Bighelp did not synthesize
+audio in that test.
+
+For comparison only, the separate Botkins native adapter at ccff3f91 and 47ffb5ee used a
+hash-verified arm64 wheel and pinned C header in a network-denied Mac session. A preset in each
+of nine languages produced nonzero 24 kHz mono PCM16. First PCM took 134–257 ms and total time
+207–351 ms. Cancellation took 2 ms after the first 480 samples. Encoding a synthetic 5.39 s
+Samantha recording took 1513 ms and produced 135668 bytes. A new process reopened it and
+generated 39840 samples, with first PCM at 184 ms. These measurements apply only to that
+adapter. Neither session tested audible playback, a packaged app or the UI.

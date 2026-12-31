@@ -13,7 +13,7 @@ actor NeuInstall {
     private static let manifest = Bundle.main.url(forResource: "NeuApproved", withExtension: "json")
     static var available: Bool {
         #if canImport(NeuTTS) && os(iOS) && !targetEnvironment(macCatalyst)
-        manifest != nil && Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") != nil
+        NeuNative.reportingDisabled && manifest != nil && Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") != nil
         #else
         false
         #endif

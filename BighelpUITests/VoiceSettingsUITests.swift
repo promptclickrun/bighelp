@@ -18,6 +18,14 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         for _ in 0..<8 where !pack.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(pack.isHittable)
         XCTAssertLessThanOrEqual(pack.frame.maxX, app.windows.firstMatch.frame.maxX)
+        XCTAssertNotEqual(pack.label, "Cancel download")
+        if ProcessInfo.processInfo.environment["BIGHELP_TEST_TINY_DOWNLOAD"] == "1" {
+            pack.tap()
+            let saveDictation = app.buttons["voice.settings.tiny-save"]
+            XCTAssertTrue(saveDictation.waitForExistence(timeout: 300))
+            if saveDictation.isEnabled { saveDictation.tap() }
+            XCTAssertFalse(saveDictation.isEnabled)
+        }
         let updates = app.switches["voice.settings.speak-interim"]
         for _ in 0..<8 where !updates.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(updates.isHittable)
@@ -27,6 +35,58 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         save("voice-interim-opt-in", app)
         updates.switches.firstMatch.tap()
         XCTAssertFalse(isOn(updates))
+        app.terminate()
+    }
+
+    /// Run on an isolated iOS build with the approved framework and model resources.
+    @MainActor
+    func testLocalVoiceImportOpensFilesWithoutRecording() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["BIGHELP_TEST_LOCAL_VOICE"] == "1")
+        let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
+        XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
+        openVoiceSettings(app)
+        let provider = app.buttons["voice.settings.provider"]
+        for _ in 0..<12 where !provider.isHittable { app.swipeUp(velocity: .slow) }
+        provider.tap()
+        let local = app.buttons["voice.provider.device-neutts-mini-1"]
+        XCTAssertTrue(local.waitForExistence(timeout: 10))
+        local.tap()
+        let download = app.buttons["voice.settings.on-device-download"]
+        let voices = app.buttons["voice.settings.on-device-voice"]
+        for _ in 0..<6 where !download.isHittable && !voices.isHittable { app.swipeUp(velocity: .slow) }
+        if download.isHittable {
+            XCTAssertFalse(app.buttons["voice.settings.save"].isEnabled)
+            download.tap()
+            let agree = app.buttons["Agree and download"]
+            if agree.waitForExistence(timeout: 3) { agree.tap() }
+        }
+        XCTAssertTrue(voices.waitForExistence(timeout: 300))
+        voices.tap()
+        XCTAssertFalse(app.buttons["Import model folder"].exists)
+        let first = app.buttons["voice.neu.arthur"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        (first.isSelected ? app.buttons["voice.neu.nora"] : first).tap()
+        let save = app.buttons["voice.settings.save"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        save.tap()
+        XCTAssertTrue(save.wait(for: \.label, toEqual: "Saved", timeout: 20))
+        let create = app.buttons["voice.neu.create"]
+        for _ in 0..<8 where !create.isHittable { app.swipeUp(velocity: .slow) }
+        create.tap()
+        let consent = app.switches["voice.neu.consent"]
+        XCTAssertTrue(consent.waitForExistence(timeout: 300))
+        consent.switches.firstMatch.tap()
+        let picker = app.buttons["voice.configuration.recording-import"]
+        let record = app.buttons["voice.configuration.recording-start"]
+        for _ in 0..<5 where !record.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertFalse(record.frame.intersects(picker.frame))
+        picker.tap()
+        let cancel = app.navigationBars.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists)
+        cancel.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["voice.configuration.recording-active"].exists)
         app.terminate()
     }
 

@@ -19,7 +19,7 @@ enum NeuError: LocalizedError {
         switch self {
         case .unavailable: "NeuTTS needs a licensed model and runtime on this device."
         case .invalidVoice: "Choose a voice, check the transcript and confirm permission."
-        case .recording: "Use a clear 5–8 second recording and install its TinyASR language pack."
+        case .recording: "Use 5–8 seconds of clear speech in M4A, WAV, MP3, AAC or FLAC format."
         case .playback: "The synthetic voice could not play. Try again."
         }
     }
@@ -114,6 +114,7 @@ protocol NeuRuntime: Sendable {
 
 enum NeuAccess {
     static let modelID = "neutts-mini-1"
+    static let providerID = "device-" + modelID
 }
 
 extension NeuAccess {

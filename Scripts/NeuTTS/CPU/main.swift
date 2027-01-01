@@ -65,6 +65,24 @@ if CommandLine.arguments[2] == "transfer" {
     }
     let upgraded = try await store.download(encoder: true, japanese: true, report: { _ in }, fetch: transport)
     precondition(upgraded.hasEncoder && upgraded.languages.count == 9)
+    let models = URL.applicationSupportDirectory.appending(path: "NeuLocal/models")
+    for path in ["japanese/char.bin", "neutts-decoder-q8_0.gguf", "neutts-voice-encoder-q8_0.gguf"] {
+        let file = models.appending(path: path)
+        if path.hasPrefix("japanese/") {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data([0xff, 0xff, 0xff, 0xff]))
+            try handle.close()
+        } else { try FileManager.default.removeItem(at: file) }
+        let repaired = try await store.download(encoder: true, japanese: true, report: { _ in }) {
+            url, size, target, report in
+            precondition(url.lastPathComponent == path.replacingOccurrences(of: "/", with: "-"))
+            try await transport(url, size, target, report)
+        }
+        precondition(repaired.hasEncoder && repaired.languages.count == 9)
+    }
+    let offline = try await NeuInstall().prepare(encoder: true, japanese: true, report: { _ in })
+    precondition(offline.hasEncoder && offline.languages.contains("ja"))
+    print("Repaired corrupt dictionary, missing decoder and missing encoder independently and reopened offline")
     try await store.remove()
     print("Base, add-ons, tampering, truncation, oversize, interruption, cancellation, offline reopen and retry passed")
     exit(0)

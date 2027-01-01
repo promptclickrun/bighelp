@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import Testing
 import UIKit
@@ -928,6 +929,36 @@ struct LocalVoiceTurnTests {
                 #expect(TinyPack.model(code, preferred: pack.file)?.file == pack.file)
             }
         }
+    }
+
+    @Test func localVoiceFileImportDoesNotAcquireTheMicrophone() async throws {
+        let capture = VoiceConfigurationRecordingController(permissionCenter: PermissionCenter())
+        let original = AVAudioApplication.shared.recordPermission
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+        defer { capture.cancel(); try? FileManager.default.removeItem(at: file) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 80000))
+        buffer.frameLength = buffer.frameCapacity
+        let channel = try #require(buffer.floatChannelData?[0])
+        for i in 0..<80000 { channel[i] = Float(sin(Double(i) * 0.12) * 0.2) }
+        do {
+            let output = try AVAudioFile(forWriting: file, settings: format.settings)
+            try output.write(from: buffer)
+        }
+        capture.importRecording(from: file)
+        capture.cancel()
+        #expect(capture.state == .idle)
+        capture.importRecording(from: file)
+        for _ in 0..<250 where capture.state == .importing { try await Task.sleep(for: .milliseconds(20)) }
+        guard case .finalized(.importedFile, _, _) = capture.state else {
+            Issue.record("Audio import failed: \(capture.errorMessage ?? "no result")")
+            return
+        }
+        let audio = try await NeuReference.decode(capture.finalizedRecording())
+        #expect(audio.count == 80000)
+        #expect(audio.contains { abs($0) > 0.1 })
+        #expect(!capture.isRecording)
+        #expect(AVAudioApplication.shared.recordPermission == original)
     }
 
     @Test func corruptPackCannotLoad() {

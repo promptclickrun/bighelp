@@ -3,9 +3,32 @@ import Darwin
 
 @MainActor
 protocol DirectHermesRPC: AnyObject {
+    /// The current socket's gateway.ready advertises canonical session methods.
+    var hasSessionAuthority: Bool { get }
     var onEvent: ((DirectHermesEvent) -> Void)? { get set }
     func request(_ method: String, params: [String: BighelpJSONValue]) async throws -> BighelpJSONValue
     func disconnect() async
+}
+
+extension DirectHermesRPC {
+    var hasSessionAuthority: Bool { false }
+
+    /// Take a snapshot of an already bound runtime inside the replay bracket.
+    /// The standalone relay translates activation to resume and drops
+    /// omit_messages. On canonical sockets we can preserve the history choice.
+    func sessionSnapshot(params: [String: BighelpJSONValue],
+                         checkOwner: @MainActor () throws -> Void) async throws -> BighelpJSONValue {
+        if !hasSessionAuthority {
+            do {
+                return try await request("session.activate", params: params)
+            } catch DirectHermesError.rpcRejected(code: -32601, _) {
+                // A gateway without the ready flag may still speak the canonical wire.
+                try Task.checkCancellation()
+                try checkOwner()
+            }
+        }
+        return try await request("session.resume", params: params)
+    }
 }
 
 struct DirectHermesEvent: Sendable {

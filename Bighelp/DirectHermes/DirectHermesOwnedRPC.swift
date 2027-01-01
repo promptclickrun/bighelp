@@ -15,6 +15,7 @@ final class DirectHermesOwnedRPC: DirectHermesRPC, DirectHermesAuthenticatedHTTP
     DirectHermesAdmissionPreparing {
     var onEvent: ((DirectHermesEvent) -> Void)?
 
+    var hasSessionAuthority: Bool { base.hasSessionAuthority }
     var usesOpenClaw: Bool { (base as? DirectHermesClient)?.savedConnection.isOpenClaw ?? owner.isOpenClaw }
 
     private let base: any DirectHermesRPC

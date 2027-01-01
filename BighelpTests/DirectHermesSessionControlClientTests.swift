@@ -14,7 +14,8 @@ struct DirectHermesSessionControlClientTests {
         #expect(picker.currentProvider == "native-provider")
         #expect(fixture.calls.filter { $0.operation == .sessionActivate }.count == 1)
         let activation = try #require(fixture.calls.first { $0.operation == .sessionActivate })
-        #expect(activation.payload == ["session_id": .string("runtime-chat"), "omit_messages": .boolean(true)])
+        #expect(activation.payload == ["session_id": .string("runtime-chat"), "profile": .string("studio"),
+                                       "omit_messages": .boolean(true)])
         let options = try #require(fixture.calls.first { $0.operation == .modelOptions })
         #expect(options.payload == ["profile": .string("studio"), "session_id": .string("runtime-chat")])
     }

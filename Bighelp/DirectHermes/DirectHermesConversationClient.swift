@@ -509,7 +509,7 @@ final class DirectHermesConversationClient: StreamingConversationClient, Stoppab
             throw DirectHermesError.invalidResponse
         }
         // Read back the exact runtime, rather than treating an RPC ack as UI authority.
-        let snapshot = try await rpc.request("session.activate", params: sessionParams)
+        let snapshot = try await sessionSnapshot(owner: owner, omitMessages: false)
         guard owner == generation, connected else { throw DirectHermesError.notConnected }
         let activation = try validatedActivationSnapshot(snapshot)
         modelName = activation["info"]?.object?["model"]?.string ?? value

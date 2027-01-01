@@ -523,7 +523,7 @@ final class DirectHermesSessionControlClient: SessionRuntimeControlConfirming, S
         // of a provider that can't start; so it counts, with the provider unknown and
         // reasoning on Auto. Legacy built chats report all three.
         let response = try await perform(.sessionActivate, payload: [
-            "session_id": .string(runtimeID), "omit_messages": .boolean(true)
+            "session_id": .string(runtimeID), "profile": .string(coordinate.profileID), "omit_messages": .boolean(true)
         ], sessionID: sessionID, coordinate: coordinate, capability: .sessionsRead)
         guard response["session_id"]?.string == runtimeID,
               let messages = response["messages"]?.array,

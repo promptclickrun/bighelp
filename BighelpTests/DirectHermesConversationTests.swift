@@ -480,11 +480,30 @@ struct DirectHermesConversationTests {
         client.suspend()
     }
 
-    @Test func canonicalReentryKeepsSameSocketReceivingLaterDeltas() async throws {
+    @Test(arguments: [4001, 4030, 4090, -32602])
+    func activationRefusalNeverReattachesOrSends(code: Int) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let rpc = DirectTestRPC()
         rpc.handler = { method, _ in
+            if method == "session.events.since" {
+                return .object(["epoch": .string("epoch"), "latest_seq": .integer(0)])
+            }
+            throw DirectHermesError.rpcRejected(code: code)
+        }
+        let client = try DirectHermesConversationClient(rpc: rpc, hostIdentity: "host", profile: "studio",
+            runtimeID: "runtime", storedID: "saved", title: "Chat", epoch: "epoch", drafts: .init(root: root))
+        await #expect(throws: DirectHermesError.rpcRejected(code: code)) { try await client.recover(epoch: "epoch") }
+        #expect(rpc.requests.map(\.method) == ["session.events.since", "session.activate"])
+        #expect(!client.isReadyForSubmission)
+    }
+
+    @Test(arguments: [false, true])
+    func canonicalReentryKeepsSameSocketReceivingLaterDeltas(unknownActivation: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rpc = DirectTestRPC()
+        rpc.handler = { method, params in
             switch method {
             case "session.events.since":
                 return .object([
@@ -492,7 +511,11 @@ struct DirectHermesConversationTests {
                     "truncated": .boolean(false), "events": .array([]),
                     "open_requests": .array([]),
                 ])
-            case "session.activate":
+            case "session.activate" where unknownActivation:
+                throw DirectHermesError.rpcRejected(code: -32601)
+            case "session.activate", "session.resume":
+                #expect(method == (unknownActivation ? "session.resume" : "session.activate"))
+                #expect(params == ["session_id": .string("runtime"), "profile": .string("default")])
                 return .object([
                     "session_id": .string("runtime"), "stored_session_id": .string("saved"),
                     "running": .boolean(true), "messages": .array([]),
@@ -532,6 +555,60 @@ struct DirectHermesConversationTests {
         #expect(client.isReadyForSubmission)
         #expect(rpc.disconnectCount == 0)
         #expect(!rpc.requests.contains { $0.method == "prompt.submit" })
+    }
+
+    /// A start arrives on the socket after Hermes took the idle snapshot, before
+    /// the answer reaches us. The replay tail also contains that same start.
+    @Test func canonicalResumeKeepsANewerTurnUntilAFreshIdleSnapshot() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rpc = DirectTestRPC()
+        rpc.hasSessionAuthority = true
+        let question: BighelpJSONValue = .object(["id": .string("question"), "method": .string("clarify"),
+            "params": .object(["session_id": .string("runtime"), "question": .string("Continue?")])])
+        var restored: [BighelpJSONValue] = []
+        let client = try DirectHermesConversationClient(rpc: rpc, hostIdentity: "host", profile: "studio",
+            runtimeID: "runtime", storedID: "saved", title: "Chat", epoch: "epoch", drafts: .init(root: root),
+            openRequestRecovery: { requests, _, _ in restored.append(requests) })
+        defer { client.suspend() }
+        let start: BighelpJSONValue = .object(["type": .string("message.start"), "session_id": .string("runtime"),
+                                              "seq": .integer(2), "payload": .object([:])])
+        var reads = 0
+        rpc.handler = { [weak client] method, _ in
+            switch method {
+            case "prompt.submit": return .object(["status": .string("streaming")])
+            case "session.events.since":
+                reads += 1
+                return .object(["epoch": .string("epoch"), "latest_seq": .integer(reads == 1 ? 1 : 2),
+                                "truncated": .boolean(false), "events": .array(reads == 2 ? [start] : []),
+                                "open_requests": .array(reads == 2 ? [question] : [])])
+            case "session.resume":
+                if reads == 1 {
+                    client?.receive(.init(type: "message.start", sessionID: "runtime", payload: [:], sequence: 2))
+                }
+                return .object(["session_id": .string("runtime"), "stored_session_id": .string("saved"),
+                                "running": .boolean(false), "messages": .array([])])
+            default: throw DirectHermesError.invalidResponse
+            }
+        }
+        client.receive(.init(type: "session.info", sessionID: "runtime", payload: ["running": .boolean(false)], sequence: 1))
+        let id = UUID()
+        try await client.submit(message: "Synthetic turn", attachments: [], conversationID: client.conversationID,
+                                submissionID: id)
+        try await client.recover(epoch: "epoch")
+        #expect(client.projection.running)
+        #expect(client.pendingID == id)
+        #expect(client.submissionTurns == [client.projection.turnID])
+        #expect(restored == [.array([question])])
+
+        // A reconnect with no newer transition can trust the next idle snapshot.
+        client.suspend()
+        client.rebind(rpc)
+        try await client.recover(epoch: "epoch")
+        #expect(!client.projection.running)
+        #expect(client.isReadyForSubmission)
+        #expect(restored == [.array([question]), .array([])])
+        #expect(rpc.requests.filter { $0.method == "prompt.submit" }.count == 1)
     }
 
     @Test func failedCanonicalReentryReplaysAContiguousHeldDeltaBeforeReopeningSend() async throws {
@@ -1847,36 +1924,47 @@ struct DirectHermesConversationTests {
         #expect(model.draft == "Keep draft")
     }
 
-    @Test func workspaceRecoveryRetainsCatalogHistoryAndOmitsLossyRPCHistory() async throws {
+    @Test(arguments: ["legacy", "canonical", "unknownMethod"])
+    func workspaceRecoveryRetainsCatalogHistoryAndOmitsLossyRPCHistory(gateway: String) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let owner = try workspaceOwner()
         let coordinate = try WorkspaceSessionCoordinate(
-            owner: owner, profileID: "default", sessionID: "catalog-session",
+            owner: owner, profileID: "studio", sessionID: "catalog-session",
             storedSessionID: "saved-a", runtimeSessionID: "runtime-a"
         )
         let rpc = DirectTestRPC()
-        rpc.handler = { method, _ in
+        rpc.hasSessionAuthority = gateway == "canonical"
+        let lease = try DirectHermesOwnedRPC(base: rpc, owner: owner, currentOwner: { owner })
+        rpc.handler = { method, params in
             if method == "session.events.since" {
+                #expect(params["session_id"] == .string("runtime-a"))
+                #expect(params["profile"] == .string("studio"))
+                #expect(params["replay_epoch"] == .string("new-epoch"))
                 return .object(["epoch": .string("new-epoch"), "latest_seq": .integer(0),
                                 "truncated": .boolean(true), "events": .array([]), "open_requests": .array([])])
             }
             if method == "subagent.list" { return .object(["subagents": .array([])]) }
-            #expect(method == "session.activate")
+            #expect(params == ["session_id": .string("runtime-a"), "profile": .string("studio"),
+                               "omit_messages": .boolean(true)])
+            if gateway == "unknownMethod", method == "session.activate" {
+                throw DirectHermesError.rpcRejected(code: -32601, message: .init("unknown method: session.activate"))
+            }
+            #expect(method == (gateway == "legacy" ? "session.activate" : "session.resume"))
             return .object([
-                "session_id": .string("runtime-a"), "stored_session_id": .string("saved-a"), "session_key": .string("saved-a"),
-                "running": .boolean(false),
+                "session_id": .string("runtime-a"), "stored_session_id": .string("saved-a"),
+                "info": .object(["profile_name": .string("studio")]), "running": .boolean(false),
                 "messages": .array([.object(["role": .string("assistant"), "text": .string("Lossy RPC row")])])
             ])
         }
         let client = try DirectHermesConversationClient(
-            rpc: rpc, hostIdentity: owner.cacheScopeID, profile: "default", runtimeID: "runtime-a",
+            rpc: lease, hostIdentity: owner.cacheScopeID, profile: "studio", runtimeID: "runtime-a",
             storedID: "saved-a", title: "Native", epoch: "old-epoch",
             drafts: DirectHermesDraftStore(root: root), workspaceSession: coordinate
         )
         let row = TimelineItem(
             id: "rest-row-42", role: .assistant,
-            sender: .agent(id: "default", snapshot: .init(name: "Hermes")),
+            sender: .agent(id: "studio", snapshot: .init(name: "Hermes")),
             content: .message("REST display content"), metadata: .init(sourceOrder: 1)
         )
         let evidence = ChatActivityEvent(
@@ -1889,7 +1977,11 @@ struct DirectHermesConversationTests {
                               initialActivityEvents: [evidence])
         client.model = model
         try await client.recover(epoch: "new-epoch")
-        #expect(rpc.requests.first(where: { $0.method == "session.activate" })?.params["omit_messages"] == .boolean(true))
+        let snapshots = gateway == "unknownMethod" ? ["session.activate", "session.resume"]
+            : [gateway == "legacy" ? "session.activate" : "session.resume"]
+        let methods = rpc.requests.map(\.method).filter { $0.hasPrefix("session.") && $0 != "session.control.read" }
+        #expect(methods == ["session.events.since"] + snapshots + ["session.events.since"])
+        #expect(client.isReadyForSubmission)
         #expect(model.items == [row])
         #expect(model.activityLedger.allEvents == [evidence])
         #expect(model.draft == "Retained draft")
@@ -3677,6 +3769,7 @@ struct NativeMidSessionTests {
 }
 
 @MainActor final class DirectTestRPC: DirectHermesRPC {
+    var hasSessionAuthority = false
     var onEvent: ((DirectHermesEvent) -> Void)?
     var result: BighelpJSONValue?
     var handler: (@MainActor (String, [String: BighelpJSONValue]) async throws -> BighelpJSONValue)?

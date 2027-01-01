@@ -1,9 +1,16 @@
 import Foundation
 
-/// Authoritative activation and replay recovery; never resumes or resends a prompt.
+/// Recover only this already-owned runtime. Durable reattachment belongs to
+/// the workspace. A snapshot never creates a chat or resends a prompt.
 extension DirectHermesConversationClient {
-    /// Recover only this already-owned runtime. No resume, second writer, or
-    /// submission retry is hidden in foreground recovery.
+    func sessionSnapshot(owner: UUID, omitMessages: Bool) async throws -> BighelpJSONValue {
+        var params = sessionParams
+        if omitMessages { params["omit_messages"] = .boolean(true) }
+        return try await rpc.sessionSnapshot(params: params) {
+            guard connected, generation == owner else { throw DirectHermesError.notConnected }
+        }
+    }
+
     func recover(epoch: String) async throws {
         try await recover(epoch: epoch, suspendOnFailure: true)
     }
@@ -86,11 +93,8 @@ extension DirectHermesConversationClient {
         if !projection.epoch.utf8.elementsEqual(replayEpoch.utf8) {
             resetNativeMessageReactionsForEpochChange()
         }
-        var activation = sessionParams
-        // REST-backed catalog chats already hydrate their transcript separately.
-        // Native chats need activation's messages for their cold-history path.
-        if usesCatalogHistory { activation["omit_messages"] = .boolean(true) }
-        let snapshot = try await rpc.request("session.activate", params: activation)
+        // Only catalog chats hydrate their transcript separately over REST.
+        let snapshot = try await sessionSnapshot(owner: owner, omitMessages: usesCatalogHistory)
         guard connected, owner == generation else { throw DirectHermesError.notConnected }
         let object = try validatedActivationSnapshot(snapshot)
         let activationTodoState = object["todo_state"]

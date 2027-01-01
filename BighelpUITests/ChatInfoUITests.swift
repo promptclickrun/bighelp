@@ -3,6 +3,20 @@ import XCTest
 /// Settings › Chat › Chat title puts the chat's title under the agent's name only when it's on.
 final class ChatInfoUITests: BighelpUITestCase {
     @MainActor
+    func testSpeakInDemoChatRequiresExplicitSystemVoice() {
+        let app = launchHomeChat()
+        let speaker = app.buttons["chat.speak.reply"].firstMatch
+        XCTAssertTrue(speaker.waitForExistence(timeout: 10))
+        speaker.tap()
+        let alert = app.alerts["Nothing was read aloud"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.buttons["Retry"].exists)
+        XCTAssertTrue(alert.buttons["Use system voice once"].exists)
+        alert.buttons["Dismiss"].tap()
+        XCTAssertEqual(speaker.label, "Read the newest reply")
+    }
+
+    @MainActor
     func testSessionTitleShowsOnlyWhenTurnedOn() {
         let off = launchHomeChat()
         XCTAssertFalse(off.descendants(matching: .any)["chat.identity.session-title"].firstMatch.waitForExistence(timeout: 3),

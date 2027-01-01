@@ -229,8 +229,12 @@ private final class PhononSpeaker {
     func speak(_ text: String, voice: String, fallbackVoice: String, rate: Float, use: VoiceAudioUse,
                onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
         if phonon.voice != voice {
-            // A voice the model no longer has speaks in its own default.
-            do { try await phonon.setVoice(voice) } catch { try await phonon.setVoice(fallbackVoice) }
+            do { try await phonon.setVoice(voice) }
+            catch {
+                try Task.checkCancellation()
+                guard !VoiceRoutePolicy.requiresSelectedVoice else { throw error }
+                try await phonon.setVoice(fallbackVoice)
+            }
         }
         let events = PlaybackEvents(deliver: onPlayback)
         let claim: VoiceAudioSessionClaim

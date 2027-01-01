@@ -305,6 +305,28 @@ struct DirectHermesVoiceClientTests {
         }
     }
 
+    @Test(arguments: ["openai", "elevenlabs"])
+    func chatSpeakerReadsWithTheSelectedProfile(provider: String) async throws {
+        let owner = try Self.owner()
+        let transport = DirectHermesVoiceTransportFixture(owner: owner)
+        transport.results[WorkspaceOperation.voiceSpeak.rawValue] = [
+            "ok": .boolean(true), "data_url": .string("data:audio/mpeg;base64,AQID"),
+            "mime_type": .string("audio/mpeg"), "provider": .string(provider),
+        ]
+        let playback = VoiceAudioPlaybackFixture()
+        let host = DirectHermesVoiceSpeechOutput(workspace: transport, owner: owner, profileID: "finance",
+                                                 playback: playback, currentOwner: { owner })
+        let route = OnDeviceRoutedSpeechOutput(host: host, use: .playback) { nil }
+        let reader = ChatReplyReader()
+        reader.toggleSpeaking(.init(id: "one", text: "**Hello.**"), rate: 1) { route }
+        for _ in 0..<100 where reader.isReading { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reader.voiceNote == nil && !reader.isReading)
+        let calls = transport.voiceCalls.filter { $0.operation == .voiceSpeak }
+        #expect(calls.count == 1)
+        #expect(calls.first?.payload == ["profile": .string("finance"), "text": .string("Hello.")])
+        #expect(playback.requests == [.init(audio: Data([1, 2, 3]), mimeType: "audio/mpeg")])
+    }
+
     @Test func directSpeechPostsTextToHermesAndPlaysReturnedAudio() async throws {
         let owner = try Self.owner()
         let transport = DirectHermesVoiceTransportFixture(owner: owner)

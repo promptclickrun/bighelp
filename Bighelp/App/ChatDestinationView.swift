@@ -376,7 +376,7 @@ struct ChatDestinationView: View {
             onForceRefresh: forceRefreshAction,
             newChat: newChat,
             replyReader: replyReader,
-            makeHostReplySpeech: { featureStore.makeHostReplySpeech(for: model.conversationID) },
+            makeReplySpeech: { featureStore.makeReplySpeech(for: model.conversationID) },
             replySpeechRate: settings.voiceSpeed.hermesTTSSpeed
         )
         }

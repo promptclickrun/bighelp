@@ -2,8 +2,10 @@
 
 Settings → Voice → choose a bot → Take turns → NeuTTS Mini 1 appears only on an iPhone
 or iPad with the verified iOS runtime and license resources. Catalyst, macOS and visionOS do
-not offer this picker. Users review the license, confirm permission and choose Download from
-GitHub. The encoder and Japanese dictionary are optional. Manual folder import remains available.
+not offer this picker. Choose or preview a preset, or select Create a synthetic voice, then
+review and agree to the license once per model revision. Setup fetches the base from GitHub,
+adding Japanese data for Japanese voices and the encoder only for voice creation.
+Cancel setup or retry from this screen. Use Storage to remove speech data.
 No model downloads happen when opening settings or starting a conversation.
 
 The [model card](https://huggingface.co/neuphonic/neutts-mini-1) requires individual acceptance.
@@ -25,7 +27,9 @@ The private overlay links iOS only. The standard project has no framework depend
 The catalog generator reads the official voices.json at the pinned revision. It keeps every current
 preset's ID and language, excluding 12 records with replaced_by. NeuCredits.txt carries upstream recording
 credits, source details, terms and attribution. No voice transcript or representation is copied into the standard build.
-The custom section is separate and limited to installed TinyASR languages supported by the runtime.
+Import Audio and Record are separate rows. A final sample starts local TinyASR setup for
+the reference language without changing dictation preferences. Reuse a matching installed pack
+when possible. If offline or out of space, type the reference words or retry without reimporting.
 The local workflow uses existing native capture and import controls, local resampling and TinyASR,
 an editable transcript, explicit consent and preview before selection. A saved voice is shared across bots
 on this device. It has a private UUID, name, language, canonical transcript, consent date and model encoding.
@@ -253,3 +257,21 @@ adapter. Neither session tested audible playback, a packaged app or the UI.
    the intended version, supply review instructions for authorized model import, verify privacy
    disclosures and submit for review only after the coordinator confirms the release gates.
    No CI lane or held plugin migration is required for this recipe.
+
+
+## Build 251 regression checks before distribution
+
+Use an isolated approved iOS test build with a demo bot and no microphone permission.
+Run LocalVoiceTurnTests and VoiceSettingsUITests with BIGHELP_TEST_LOCAL_VOICE=1 in the test runner.
+The latter opts into the published model download. Use only authorized synthetic fixtures.
+
+1. Start empty. In Take turns select TinyASR, cancel mid-transfer and retry. Switch languages and reopen offline.
+2. Open NeuTTS with no transcription packs. Create a voice, review terms and speaker consent.
+   Tap Import Audio, cancel Files, then import a 5–8 second synthetic M4A or WAV. Check no mic
+   prompt, recording indicator or remote transcription. Verify automatic language setup, progress,
+   cancellation, manual entry offline, preview, retry and explicit save. Restart and play offline.
+3. Repeat with the 251 base and encoder installed, with no Japanese data and no English pack.
+   Check Japanese preview downloads just the dictionary. Remove a single component in the test
+   container and check retry repairs it. Verify no model folder picker in any state.
+4. Check Record independently with denied and granted permission, backgrounding and navigation.
+   Repeat on folded Duo with large text. Confirm only the tapped action runs and controls fit.

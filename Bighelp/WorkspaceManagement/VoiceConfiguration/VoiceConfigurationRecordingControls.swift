@@ -28,6 +28,8 @@ struct VoiceConfigurationRecordingControls: View {
                 )
             }
         }
+        // In a Form, automatic buttons otherwise share the entire row tap.
+        .buttonStyle(.borderless)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice.configuration.native-recording")
     }

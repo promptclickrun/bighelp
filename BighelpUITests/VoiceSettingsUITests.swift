@@ -4,7 +4,7 @@ import XCTest
 /// on-device Phonon voice (#649) and the Advanced section. `BIGHELP_VOICE_EVIDENCE` saves screenshots there.
 final class VoiceSettingsUITests: BighelpUITestCase {
     @MainActor
-    func testOfflinePackAndInterimOptInAreReachableWithoutDownloading() {
+    func testOfflinePackAndInterimOptInAreReachable() {
         let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
         XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
         openVoiceSettings(app)
@@ -18,6 +18,7 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         for _ in 0..<8 where !pack.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(pack.isHittable)
         XCTAssertLessThanOrEqual(pack.frame.maxX, app.windows.firstMatch.frame.maxX)
+        if pack.label == "Cancel download" { pack.tap() }
         let updates = app.switches["voice.settings.speak-interim"]
         for _ in 0..<8 where !updates.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(updates.isHittable)
@@ -27,6 +28,40 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         save("voice-interim-opt-in", app)
         updates.switches.firstMatch.tap()
         XCTAssertFalse(isOn(updates))
+        app.terminate()
+    }
+
+    /// Run on an isolated iOS build with the approved framework and model resources.
+    @MainActor
+    func testLocalVoiceImportOpensFilesWithoutRecording() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["BIGHELP_TEST_LOCAL_VOICE"] == "1")
+        let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
+        XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
+        openVoiceSettings(app)
+        let local = app.buttons["voice.settings.neutts"]
+        for _ in 0..<12 where !local.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(local.isHittable)
+        local.tap()
+        XCTAssertFalse(app.buttons["Import model folder"].exists)
+        let create = app.buttons["voice.neu.create"]
+        for _ in 0..<8 where !create.isHittable { app.swipeUp(velocity: .slow) }
+        create.tap()
+        let agree = app.buttons["Agree and continue"]
+        if agree.waitForExistence(timeout: 3) { agree.tap() }
+        let consent = app.switches["voice.neu.consent"]
+        XCTAssertTrue(consent.waitForExistence(timeout: 300))
+        consent.switches.firstMatch.tap()
+        let picker = app.buttons["voice.configuration.recording-import"]
+        let record = app.buttons["voice.configuration.recording-start"]
+        for _ in 0..<5 where !record.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertFalse(record.frame.intersects(picker.frame))
+        picker.tap()
+        let cancel = app.navigationBars.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch.exists)
+        cancel.tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["voice.configuration.recording-active"].exists)
         app.terminate()
     }
 

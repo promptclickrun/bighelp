@@ -2,10 +2,19 @@ import AVFoundation
 
 enum NeuReference {
     /// Decode and resample locally with the microphone's converter. Never call the host transcriber.
-    static func read(_ data: Data, language: String) async throws -> ([Float], String) {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".audio")
+    static func decode(_ recording: DirectHermesVoiceRecording) async throws -> [Float] {
+        let ext: String
+        switch recording.mimeType {
+        case "audio/mp4", "audio/m4a", "audio/x-m4a": ext = "m4a"
+        case "audio/wav", "audio/wave", "audio/x-wav": ext = "wav"
+        case "audio/mpeg", "audio/mp3": ext = "mp3"
+        case "audio/aac": ext = "aac"
+        case "audio/flac": ext = "flac"
+        default: throw NeuError.recording
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
         defer { try? FileManager.default.removeItem(at: url) }
-        try data.write(to: url, options: [.completeFileProtection, .atomic])
+        try recording.bytes.write(to: url, options: [.completeFileProtection, .atomic])
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
         guard format.channelCount <= 2, (8000...192000).contains(format.sampleRate),
@@ -22,13 +31,12 @@ enum NeuReference {
         }
         converter.discard()
         var audio = [Float]()
-        let engine = try await TinyLoader.shared.open(language: TinyPack.referenceCode(language))
         for try await packet in stream {
             try Task.checkCancellation()
             guard audio.count + packet.count <= 320000 else { throw NeuError.recording }
             audio += packet
-            _ = try engine.push(packet)
         }
-        return (audio, try engine.finish())
+        guard audio.count >= 48000 else { throw NeuError.recording }
+        return audio
     }
 }

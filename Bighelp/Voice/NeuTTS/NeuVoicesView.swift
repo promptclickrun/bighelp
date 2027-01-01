@@ -334,7 +334,7 @@ private struct NeuReferenceView: View {
                 Section("Reference · " + language) {
                     if samples.isEmpty {
                         Text("Use up to 20 seconds of clear speech. For best results, aim for 5–8 seconds. Longer recordings use the first 20 seconds.")
-                        Text("Import up to 2 minutes and 25 MiB. Bighelp downloads missing language data and transcribes on this device.")
+                        Text("Import audio files up to \(NeuReference.maximumFileMiB) MiB. Bighelp downloads missing language data and transcribes on this device.")
                             .font(.footnote)
                         if capture.state == .idle {
                             // Separate Form rows. Import must never request microphone access.

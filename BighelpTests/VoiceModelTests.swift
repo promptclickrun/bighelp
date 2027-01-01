@@ -961,7 +961,7 @@ struct LocalVoiceTurnTests {
         #expect(AVAudioApplication.shared.recordPermission == original)
     }
 
-    @Test(arguments: [13, 20, 25])
+    @Test(arguments: [13, 20, 25, 121])
     func localReferenceUsesOnlyTheFirstTwentySeconds(seconds: Int) async throws {
         let permission = AVAudioApplication.shared.recordPermission
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")

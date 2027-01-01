@@ -1,6 +1,8 @@
 import AVFoundation
 
 enum NeuReference {
+    static let maximumFileMiB = 512
+
     /// Decode and resample locally to 16 kHz mono. Never call the host transcriber.
     static func decode(_ recording: DirectHermesVoiceRecording) async throws -> [Float] {
         let ext: String
@@ -18,7 +20,7 @@ enum NeuReference {
         return try await decodeFile(url)
     }
 
-    /// File size, type and source duration are checked by the recording controller.
+    /// The recording controller checks file size and type before opening the stream.
     /// Limit by output frames, not container duration (AAC may include padding).
     static func decodeFile(_ url: URL) async throws -> [Float] {
         try Task.checkCancellation()

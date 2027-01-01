@@ -81,6 +81,50 @@ struct DirectHermesWorkspaceClientTests {
         #expect(error as? WorkspaceClientError == .rejected(code: nil, message: reason))
     }
 
+    @Test(arguments: [true, false])
+    func onlyLegacyHostsReceiveTheEmptyReplayProbe(canonical: Bool) async throws {
+        let owner = WorkspaceOwner(authority: try .fixture(id: "epoch-probe"), authenticationGeneration: UUID(),
+                                   connectionGeneration: UUID())
+        let transport = WorkspaceTransportStub()
+        transport.hasSessionAuthority = canonical
+        let client = DirectHermesWorkspaceClient(rpc: transport, http: transport, owner: owner,
+            capabilities: .init(owner: owner), currentOwner: { owner })
+        let probe: [String: BighelpJSONValue] = ["session_id": .string(""), "last_seen": .integer(0)]
+        if canonical {
+            await #expect(throws: WorkspaceClientError.unavailable(.unsupportedOperation)) {
+                _ = try await client.perform(.sessionEvents, payload: probe, owner: owner)
+            }
+            #expect(transport.rpcRequests.isEmpty)
+        } else {
+            _ = try await client.perform(.sessionEvents, payload: probe, owner: owner)
+            #expect(transport.rpcRequests.map(\.params) == [probe])
+        }
+        let scope: [String: BighelpJSONValue] = ["profile": .string("studio"), "session_id": .string("live")]
+        let replay = scope.merging(["last_seen": .integer(3)]) { _, new in new }
+        _ = try await client.perform(.sessionEvents, payload: replay, owner: owner)
+        _ = try await client.perform(.sessionActivate, payload: scope, owner: owner)
+        #expect(transport.rpcRequests.suffix(2).map(\.method) ==
+                ["session.events.since", canonical ? "session.resume" : "session.activate"])
+        #expect(transport.rpcRequests.suffix(2).map(\.params) == [replay, scope])
+    }
+
+    @Test func ownerChangeDuringUnknownActivationPreventsFallback() async throws {
+        let owner = WorkspaceOwner(authority: try .fixture(id: "snapshot"), authenticationGeneration: UUID(),
+                                   connectionGeneration: UUID())
+        var current: WorkspaceOwner? = owner
+        let transport = WorkspaceTransportStub()
+        transport.onRequest = { current = nil }
+        transport.failure = .rpcRejected(code: -32601)
+        let client = DirectHermesWorkspaceClient(rpc: transport, http: transport, owner: owner,
+            capabilities: .init(owner: owner), currentOwner: { current })
+        await #expect(throws: WorkspaceClientError.ownerChanged) {
+            _ = try await client.perform(.sessionActivate, payload: [
+                "session_id": .string("live"), "profile": .string("studio"),
+            ], owner: owner)
+        }
+        #expect(transport.rpcRequests.map(\.method) == ["session.activate"])
+    }
+
     @Test func fastModeUsesExplicitSessionOrDefaultScope() throws {
         let session: [String: BighelpJSONValue] = [
             "profile": .string("studio"), "session_id": .string("runtime-chat"),
@@ -500,6 +544,7 @@ private final class WorkspaceTransportStub: DirectHermesRPC, DirectHermesAuthent
     }
 
     var onEvent: ((DirectHermesEvent) -> Void)?
+    var hasSessionAuthority = false
     var onRequest: (() -> Void)?
     var result: BighelpJSONValue = .object([:])
     var failure: DirectHermesError?

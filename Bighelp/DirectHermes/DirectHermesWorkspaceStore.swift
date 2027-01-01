@@ -899,7 +899,10 @@ final class DirectHermesWorkspaceStore {
         }
         connection.onEvent = { [weak self] event in
             guard let self, self.generation == owner else { return }
-            if event.type == "gateway.ready" { self.epoch = event.payload["replay_epoch"]?.string ?? self.epoch }
+            if event.type == "gateway.ready" {
+                self.epoch = event.payload["session_authority"]?.boolean == true
+                    ? "" : event.payload["replay_epoch"]?.string ?? self.epoch
+            }
             if event.type == "request.cancel",
                let cancellation = try? DirectHermesWire.cancellation(in: event) {
                 self.securePromptStore.acceptCancellation(cancellation, connection: promptConnection)
@@ -997,15 +1000,17 @@ final class DirectHermesWorkspaceStore {
         }
         // Legacy hosts expose a process epoch on the empty replay ring. The v1
         // gateway has only per-session rings and supplies their epochs on resume/create.
-        do {
-            let replay = try await client.request("session.events.since", params: [
-                "session_id": .string(""), "last_seen": .integer(0),
-            ])
-            guard owner == generation else { return }
-            epoch = replay.object?["epoch"]?.string ?? ""
-        } catch DirectHermesError.rpcRejected(code: 4001, let reason) where reason.text == "not_found" {
-            guard owner == generation else { return }
-            epoch = ""
+        if !client.hasSessionAuthority {
+            do {
+                let replay = try await client.request("session.events.since", params: [
+                    "session_id": .string(""), "last_seen": .integer(0),
+                ])
+                guard owner == generation else { return }
+                epoch = replay.object?["epoch"]?.string ?? ""
+            } catch DirectHermesError.rpcRejected(code: 4001, let reason) where reason.text == "not_found" {
+                guard owner == generation else { return }
+                epoch = ""
+            }
         }
         await loadSessions()
     }

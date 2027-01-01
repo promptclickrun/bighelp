@@ -61,6 +61,7 @@ final class DirectHermesClient: DirectHermesRPC, DirectHermesAuthenticatedHTTP,
     /// Set when `disconnect()` has given a renewal on its way time to finish. Until then the
     /// renewal may still save its new sign-in, even though the connection is closed.
     private var savesClosed = false
+    var hasSessionAuthority: Bool { readyEvent?.payload["session_authority"]?.boolean == true }
     private var readyEvent: DirectHermesEvent?
     private var readyContinuation: CheckedContinuation<Void, any Error>?
     private var readyDeadline: Task<Void, Never>?

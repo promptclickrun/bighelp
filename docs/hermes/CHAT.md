@@ -123,13 +123,17 @@ The returned stored ID is authoritative and may be a compaction successor of the
 
 Two current call sites differ intentionally in request shape: retained-stream recovery uses all fields shown above, including `close_on_disconnect:false`; catalog `resume(profileID:storedID:)` sends `profile`, stored `session_id`, `source`, `defer_history:true`, `omit_messages:true` and currently omits `close_on_disconnect`. Do not treat the latter omission as a guaranteed host lifetime policy.
 
-### Activate an already verified live runtime
+### Read a snapshot of an already verified live runtime
+
+On a socket that advertises `gateway.ready.payload.session_authority: true`, Bighelp asks the canonical gateway for the snapshot with the **runtime** ID and its profile (#1196).
 
 ```json
-{"jsonrpc":"2.0","id":"activate-1","method":"session.activate","params":{"session_id":"runtime-b","profile":"research","omit_messages":true}}
+{"jsonrpc":"2.0","id":"snapshot-1","method":"session.resume","params":{"session_id":"runtime-b","profile":"research","omit_messages":true}}
 ```
 
-Activation attaches/touches an existing runtime. It does not create an agent or admit a prompt. The snapshot includes `session_id`, a durable alias (catalog-backed recovery requires `session_key`), Boolean `running`, optional `info`, `todo_state`, `inflight`, `queued`, `pending_approval`, `pending_clarify`, `pending_connection`, `turn_started_at`, and messages when not omitted. Current runtime-control proof is stricter: it requires `messages_omitted:true`, `messages:[]`, exact runtime/stored/profile echoes, `info.stored_session_id`, model, and built-runtime provider/reasoning values. Lazy runtimes may omit provider/reasoning.
+Without that flag, Bighelp uses `session.activate`. Only JSON-RPC method-not-found (`-32601`) allows one retry as `session.resume` on the same owner, with the same parameters. A refusal, timeout or invalid snapshot never authorizes another method. The standalone Hermes 1.1.1 relay rewrites activation to resume and drops `omit_messages`. Direct canonical requests keep the flag for REST-backed chats. Chats that need the transcript leave it out.
+
+Recovery checks the exact runtime ID, Boolean `running`, every supplied durable alias and any returned `info.profile_name`. Catalog-backed recovery requires `stored_session_id` or `session_key`. Runtime controls check additional model and identity fields before permitting a change.
 
 **Client policy:** reuse an activation only for a previously proved exact runtime/profile/durable pair belonging to the current owner and replay epoch. REST discovery or an old runtime number is not write authority. On a stale-runtime refusal, invalidate the exact runtime binding and reattach using the durable coordinate before admitting more work. Discovery alone must not create/resume chats to determine whether agents are working.
 
@@ -452,12 +456,12 @@ Sources: [secure prompt store, validation and UI clearing](../../Bighelp/DirectH
 
 ## 10. Recovery and reconnect without replaying mutations
 
-The transport's `gateway.ready` is not enough to reopen Send. It must synchronously gate each retained stream before another event in the same decoded batch arrives. Workspace recovery owns durable reattachment; the conversation client's `recover` operates only on an already owned runtime and never hides a resume, second writer or prompt retry.
+The transport's `gateway.ready` is not enough to reopen Send. It must synchronously gate each retained stream before another event in the same decoded batch arrives. Workspace recovery owns durable reattachment. The conversation client's `recover` reads the already owned runtime and never retries a prompt.
 
 `session.events.since` request:
 
 ```json
-{"jsonrpc":"2.0","id":"events-1","method":"session.events.since","params":{"session_id":"runtime-b","last_seen":20}}
+{"jsonrpc":"2.0","id":"events-1","method":"session.events.since","params":{"session_id":"runtime-b","profile":"research","last_seen":20,"replay_epoch":"host-epoch-a"}}
 ```
 
 Representative result:
@@ -484,7 +488,7 @@ capture connection owner; close admission; hide actionable prompt mode
 checkpoint = retained last sequence
 before = events.since(runtime, last_seen = same supplied epoch ? checkpoint : 0)
 validate before.epoch and before.latest_seq
-snapshot = session.activate(runtime, profile, omit_messages=true for REST-backed chat)
+snapshot = read runtime snapshot as in section 3 (omit_messages=true for REST-backed chat)
 validate exact runtime and durable aliases, Boolean running
 after = events.since(runtime, last_seen=before.latest_seq)
 require after.epoch == before.epoch; validate after.latest_seq
@@ -573,6 +577,8 @@ Current capacities: 50,000 history rows, 32 MiB raw encoded history per retained
 Sources: [REST route](../../Bighelp/DirectHermes/DirectHermesWorkspaceClient.swift), [paging, projection, cache adoption](../../Bighelp/Hermes/DirectHermesSessionCatalogClient.swift), [row parser and tool pairing](../../Bighelp/Hermes/DirectHermesHistoryProjection.swift), [history bounds](../../Bighelp/Hermes/DirectHermesSessionModels.swift), [history tests](../../BighelpTests/DirectHermesHistoryProjectionTests.swift), [native history coverage](../../BighelpTests/NativeHistoryCoverageTests.swift).
 
 ### Catalog and Bot Chat notes
+
+Older hosts answer `session.events.since` with `session_id: ""` and `last_seen: 0` to identify a process-wide replay epoch. The profile-less empty ID is a discovery probe. Canonical gateways reject it with `4001 not_found` and provide per-session epochs instead. When the socket advertises `session_authority`, skip this probe during both connection setup and catalog discovery. Keep saved REST rows and explicit session receipts. Never use the socket's process epoch or another chat's replay to infer ownership.
 
 List saved chats through `GET /api/sessions` with explicit profile, bounded limit/offset and archive/source policy. Current catalog pages use limit 100, `archived=include`, `order=created` by default, then hide deliberately archived rows while keeping auto-archived ones. Default excluded sources are `tool`, `kanban`, `bot_room`. `total`/`has_more` drive continuation; older pinned-row expansion means row count alone is not reliable. Preview is metadata, never a fabricated transcript message. REST recent activity is not proof of an active turn.
 

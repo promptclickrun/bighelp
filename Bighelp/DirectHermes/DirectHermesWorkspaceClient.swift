@@ -245,7 +245,14 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
         let result: BighelpJSONValue
         do {
             switch route {
+            case .rpc(_, let params) where operation == .sessionActivate:
+                result = try await rpc.sessionSnapshot(params: params) { try check(expectedOwner) }
             case .rpc(let method, let params):
+                // The catalog's legacy process-epoch probe cannot prove ownership
+                // on a gateway with per-session rings. Skip optional discovery.
+                if operation == .sessionEvents, params["session_id"] == .string(""), rpc.hasSessionAuthority {
+                    throw WorkspaceClientError.unavailable(.unsupportedOperation)
+                }
                 result = try await rpc.request(method, params: params)
             case .http(let request):
                 result = try await http.request(request)
@@ -524,7 +531,7 @@ final class DirectHermesWorkspaceClient: WorkspaceOperationPerforming {
                                      "source"],
                            required: ["profile", "session_id"])
         case .sessionActivate:
-            return try rpc(operation, payload, allowed: ["session_id", "profile", "omit_messages"], required: ["session_id"])
+            return try rpc(operation, payload, allowed: ["session_id", "profile", "omit_messages"], required: ["session_id", "profile"])
         case .sessionEvents:
             return try rpc(operation, payload, allowed: ["session_id", "profile", "last_seen", "replay_epoch"], required: ["session_id", "last_seen"])
         case .sessionBranch:

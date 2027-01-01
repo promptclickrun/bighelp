@@ -37,8 +37,14 @@ def verify(runtime):
         checksum = digest(packaged)
         if checksum != digest(original) or not packaged.stat().st_size:
             raise ValueError(f"{key}: packaged binary does not match the local build")
-        if b"/functions/v1/neutts-telemetry" in packaged.read_bytes():
+        binary = packaged.read_bytes()
+        if b"/functions/v1/neutts-telemetry" in binary:
             raise ValueError(f"{key}: upstream reporting endpoint present")
+        if b"bighelp-neutts-reference-end-v1" not in binary:
+            raise ValueError(f"{key}: missing reference timing correction, rebuild the staged runtime")
+        notice = packaged.parent / "licenses/Bighelp-NeuTTS.txt"
+        if not notice.is_file() or notice.read_bytes() != pathlib.Path(__file__).with_name(notice.name).read_bytes():
+            raise ValueError(f"{key}: missing or incorrect modification notice")
         print(key, "SHA-256", checksum)
     if seen != {"ios", "ios-sim"}:
         raise ValueError("Missing iOS device or simulator slice")

@@ -1,0 +1,4 @@
+Bighelp modifies Neuphonic NeuTTS 2.1.0 (dfd1c3c) in src/engine/neutts_mini.cpp.
+The reference timing correction at voice open is adapted from Botkins #1664
+(889ce932). Bighelp also adds a build marker for packaging verification.
+The upstream license and notices apply. Model data and voices are unchanged.

@@ -50,6 +50,32 @@ do {
     try await interrupted.play("Hello", voice: saved, runtime: Fixture()) { _, done in interrupted.stop(); done() }
     fatalError("Did not interrupt")
 } catch is CancellationError {}
+// Keep all four packets in flight until stop. A fifth packet is waiting for
+// a slot when the player returns the queued buffers during teardown.
+@MainActor
+func interruptFullQueue() async throws {
+    let stream = NeuPCM()
+    var held: [@Sendable () -> Void] = []
+    let (full, notify) = AsyncStream<Void>.makeStream()
+    let playback = Task { @MainActor in
+        defer { notify.finish() }
+        try await stream.play("Hello", voice: saved, runtime: Fixture()) { _, done in
+            held.append(done)
+            if held.count == 4 { notify.yield(()) }
+        }
+    }
+    for await _ in full { break }
+    try await Task.sleep(for: .milliseconds(30))
+    stream.stop()
+    for done in held { done() }
+    do {
+        try await playback.value
+        fatalError("Stopped audio continued")
+    } catch is CancellationError {}
+    precondition(held.count == 4)
+}
+try await interruptFullQueue()
+print("Full PCM queue stopped safely")
 try await library.remove(saved.id)
 let deleted = try? await library.load(saved.id)
 precondition(deleted == nil)

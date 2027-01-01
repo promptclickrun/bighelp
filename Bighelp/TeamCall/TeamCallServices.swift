@@ -7,7 +7,7 @@ protocol TeamCallServices: AnyObject {
     /// False when the microphone is simulated, so no permission is asked.
     var usesDeviceMicrophone: Bool { get }
     func supportsVoice(profileIDs: [String]) -> Bool
-    /// The member's own voice: Hermes synthesizes with that profile's `tts.*`.
+    /// The member's own voice, including any on-device selection.
     func makeVoice(profileID: String) -> (any TeamCallVoice)?
     func makePlayer() -> any TeamCallAudioPlayer
     func makeInput() -> any VoiceInputLevelSource
@@ -24,12 +24,26 @@ extension DirectHermesVoiceSpeechOutput: TeamCallVoice {}
 @MainActor
 final class SystemTeamCallAudioPlayer: TeamCallAudioPlayer {
     private let playback = AVAudioPlayerVoicePlayback(use: .conversation)
+    private var synthetic: NeuPlayer?
 
     func play(_ audio: TeamCallAudio, onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
-        try await playback.play(audio.data, mimeType: audio.mimeType, onPlayback: onPlayback)
+        try Task.checkCancellation()
+        switch audio {
+        case .clip(let data, let mimeType):
+            try await playback.play(data, mimeType: mimeType, onPlayback: onPlayback)
+        case .neuTTS(let text, let voiceID):
+            let runtime = try await NeuInstall.shared.resolve()
+            let voice = try await NeuAccess.voice(voiceID, runtime: runtime)
+            guard runtime.languages.contains(voice.language) else { throw NeuError.unavailable }
+            try Task.checkCancellation()
+            let player = synthetic ?? NeuPlayer()
+            synthetic = player
+            try await player.play(text, voice: voice, runtime: runtime, use: .conversation, event: onPlayback)
+        }
     }
 
     func stop() {
+        synthetic?.stop()
         playback.stop()
     }
 }
@@ -63,15 +77,13 @@ final class DirectHermesTeamCallServices: TeamCallServices {
 
     func makeVoice(profileID: String) -> (any TeamCallVoice)? {
         guard let current else { return nil }
-        // A voice chosen for this agent on this device (Settings › Voice) speaks here too, as in its chats.
-        if let choice = OnDeviceVoiceChoices.shared.choice(computer: authority.cacheScopeID, agentID: profileID),
-           let model = OnDeviceVoiceModel.model(id: choice.modelID), OnDeviceSpeechEngine.shared.canSpeak(model) {
-            return OnDeviceTeamCallVoice(model: model, voice: choice.voice, engine: .shared)
+        let choice = OnDeviceVoiceChoices.shared.choice(computer: authority.cacheScopeID, agentID: profileID)
+        return OnDeviceTeamCallVoice.select(choice) {
+            DirectHermesVoiceSpeechOutput(
+                workspace: current.workspace, owner: current.owner, profileID: profileID,
+                currentOwner: { [weak connections] in connections?.owner }
+            )
         }
-        return DirectHermesVoiceSpeechOutput(
-            workspace: current.workspace, owner: current.owner, profileID: profileID,
-            currentOwner: { [weak connections] in connections?.owner }
-        )
     }
 
     func makePlayer() -> any TeamCallAudioPlayer {
@@ -110,20 +122,30 @@ final class DirectHermesTeamCallServices: TeamCallServices {
     }
 }
 
-/// A member whose voice runs on this device: each piece is made here, as WAV, and played in turn.
+/// A member whose voice runs on this device. An unavailable local voice
+/// fails the segment without sending the words to the computer for synthesis.
 @MainActor
 final class OnDeviceTeamCallVoice: TeamCallVoice {
-    private let model: OnDeviceVoiceModel
-    private let voice: String
-    private let engine: OnDeviceSpeechEngine
+    private let choice: OnDeviceVoiceChoices.Choice
 
-    init(model: OnDeviceVoiceModel, voice: String, engine: OnDeviceSpeechEngine) {
-        self.model = model
-        self.voice = voice
-        self.engine = engine
+    private init(_ choice: OnDeviceVoiceChoices.Choice) {
+        self.choice = choice
+    }
+
+    static func select(_ choice: OnDeviceVoiceChoices.Choice?, host: () -> any TeamCallVoice) -> any TeamCallVoice {
+        guard let choice else { return host() }
+        return OnDeviceTeamCallVoice(choice)
     }
 
     func synthesize(_ text: String) async throws -> TeamCallAudio {
-        TeamCallAudio(data: try await engine.synthesize(text, model: model, voice: voice), mimeType: "audio/wav")
+        try Task.checkCancellation()
+        if choice.modelID == NeuAccess.modelID {
+            let words = ChatCardMessageProjection(source: text, role: .assistant, isStreaming: false).spokenText
+            guard !words.isEmpty else { throw VoiceSessionError.emptyResponse }
+            return .neuTTS(text: words, voiceID: choice.voice)
+        }
+        guard let model = OnDeviceVoiceModel.model(id: choice.modelID) else { throw VoiceSessionError.unsupported }
+        let audio = try await OnDeviceSpeechEngine.shared.synthesize(text, model: model, voice: choice.voice)
+        return .clip(data: audio, mimeType: "audio/wav")
     }
 }

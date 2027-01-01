@@ -20,7 +20,7 @@ final class TeamCallDemoServices: TeamCallServices {
 final class TeamCallDemoVoice: TeamCallVoice {
     func synthesize(_ text: String) async throws -> TeamCallAudio {
         try await Task.sleep(for: .milliseconds(150))
-        return TeamCallAudio(data: Data(text.utf8), mimeType: "audio/x-bighelp-demo")
+        return .clip(data: Data(text.utf8), mimeType: "audio/x-bighelp-demo")
     }
 }
 
@@ -33,7 +33,8 @@ final class TeamCallDemoPlayer: TeamCallAudioPlayer {
     func play(_ audio: TeamCallAudio, onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
         generation &+= 1
         let owned = generation
-        let words = String(decoding: audio.data, as: UTF8.self)
+        guard case .clip(let data, _) = audio else { throw VoiceSessionError.unsupported }
+        let words = String(decoding: data, as: UTF8.self)
         let duration = min(max(Double(words.count) * 0.045, 1.2), 5)
         onPlayback(.started)
         var elapsed = 0.0

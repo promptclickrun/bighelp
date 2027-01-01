@@ -1,12 +1,13 @@
 import Foundation
 
-/// Audio a member's voice made for one piece of a reply.
-struct TeamCallAudio: Equatable, Sendable {
-    let data: Data
-    let mimeType: String
+/// Clips can be prepared ahead of time. A local stream starts only when
+/// its segment reaches the front of the queue and the call is ready to play.
+enum TeamCallAudio: Equatable, Sendable {
+    case clip(data: Data, mimeType: String)
+    case neuTTS(text: String, voiceID: String)
 }
 
-/// One member's voice: makes audio with that member's own Hermes `tts.*`.
+/// One member's selected local voice or inherited host voice.
 @MainActor
 protocol TeamCallVoice: AnyObject {
     func synthesize(_ text: String) async throws -> TeamCallAudio

@@ -108,7 +108,10 @@ voice only: no realtime model. The button shows only when the host can speak for
 - What the person says posts to the room through `BotModeRoomStore.send`, the composer's idempotent path. One
   message is in flight until the room log shows it, so messages land in the order they were said.
 - Members' replies arrive as completed messages in the room log. Each is spoken in log order with that member's own
-  `/api/audio/speak` voice (`DirectHermesVoiceSpeechOutput(profileID:)`), so every agent keeps its own `tts.*`.
+  voice. For agents on the room's computer, an explicit local voice stays on this device. NeuTTS streams
+  when its turn starts. If a local model or voice is missing, that segment fails without sending the text
+  to host speech. Agents without a local choice inherit their profile's speech settings. Peer agents keep
+  their own computer's voice.
 - `TeamCallSpeechPipeline` makes the next pieces' audio while one plays. A reply is cut like Hermes'
   `SentenceChunker`: the first sentence of at least `tts.streaming.min_len` characters (default 20) goes alone.
 - The microphone stays on between replies. While a reply plays, the device recognizer listens for barge-in

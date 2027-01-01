@@ -1,0 +1,58 @@
+--- a/runtime/src/engine/neutts_mini.cpp
++++ b/runtime/src/engine/neutts_mini.cpp
+@@ -1 +1,3 @@
++// Modified by Bighelp and Botkins for NeuTTS 2.1.0. Correct collapsed reference endings
++// in memory before the generator caches the voice. No target text or PCM edits.
+ #include "neutts_mini.h"
+@@ -47,2 +49,44 @@
+ namespace {
++
++// Retain a build marker so packaging rejects older, uncorrected libraries.
++__attribute__((used, retain)) static const char reference_end_version[] = "bighelp-neutts-reference-end-v1";
++
++// An incomplete reference can force an extra transcript word into one or
++// two 20 ms ticks at the very end. The model then speaks it before the
++// requested text. Keep the original frames and restore the final gap in
++// timing_stream's grid, dropping the corresponding reference units too.
++void align_reference_end(minitts::Voice & voice, std::vector<std::string> & units) {
++    using namespace minitts;
++    auto & s = voice.stream;
++    size_t keep = s.size(), remove = 0;
++    int tail_frames = 0;
++    for (size_t i = s.size(); i-- > 0;) {
++        if (s[i] == -1 && ++tail_frames > 2) break;
++        if (s[i] < START0 || s[i] >= END0) continue;
++        const int offset = s[i] - START0;
++        // Require a continuous boundary with the preceding word and a
++        // matching end event, including a possible 80 ms frame crossing.
++        if (!i || s[i - 1] != END0 + offset || i + 2 >= s.size()) break;
++        const int duration = s[i + 1] - DUR0;
++        if (duration < 1 || duration > 2 || offset + duration > tail_frames * STEPS) break;
++        const int end = offset + duration;
++        const size_t j = i + 2 + end / STEPS;
++        if (j >= s.size() || (end >= STEPS && s[i + 2] != -1) || s[j] != END0 + end % STEPS) break;
++        keep = i;
++        ++remove;
++    }
++    if (!remove) return;
++    const auto timed = std::count_if(s.begin(), s.end(), [](int32_t c) { return c >= START0 && c < END0; });
++    const auto words = std::count_if(units.begin(), units.end(), [](const auto & u) { return !is_nonspeech(u); });
++    if (timed != words || remove >= static_cast<size_t>(words)) return;
++    const int frames = static_cast<int>(std::count(s.begin() + keep, s.end(), -1));
++    const int gap = frames * STEPS - (s[keep] - START0);
++    s.resize(keep);
++    s.push_back(DUR0 + gap);
++    s.insert(s.end(), frames, -1);
++    while (remove) {
++        if (!is_nonspeech(units.back())) --remove;
++        units.pop_back();
++    }
++}
+
+@@ -1236,4 +1280,5 @@
+         gen.x_of_y(voice.y.data(), voice.frames, voice.x.data());
++        v->units = minitts::whitespace_units(minitts::quote_map(transcript));
++        align_reference_end(voice, v->units);
+         gen.prepare(voice);
+-        v->units = minitts::whitespace_units(minitts::quote_map(transcript));
+         if (out_warnings) {

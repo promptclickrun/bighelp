@@ -36,6 +36,17 @@ on this device. It has a private UUID, name, language, canonical transcript, con
 The library excludes backups, uses complete file protection and limits entries to 32. A stale selection
 after deletion fails closed and prompts for another voice in the picker.
 
+## Trailing reference words
+
+A mismatched transcript can put an extra word in the final 20 or 40 ms of a cloned voice.
+The staged runtime adapts [Botkins #1664](https://github.com/promptclickrun/botkins/pull/1664)
+at `889ce932`. On voice open it checks for a continuous boundary and matching start and end
+events within the last two reference frames. When timed and spoken word counts agree, it
+removes only those collapsed trailing units and restores the gap before caching the voice.
+This timing heuristic can also match a genuinely short final reference unit. The app keeps
+the original voice, transcript and frames. Requested text and streamed audio are unchanged
+by the alignment code. Existing clones use the correction the next time they open.
+
 ## iOS build after license review
 
 Use Python 3.11 or later, the runtime checkout at `dfd1c3c88297c190f69ca6b7f7b3431373a211fa`
@@ -45,13 +56,18 @@ the CPU files and any requested optional files beside SHA256SUMS. Check the mani
 independently. Choose a new private folder outside the repository for PRIVATE_PACK. The app never
 trusts a manifest supplied by the file picker. Do not commit generated files or credentials.
 
-Use a dedicated checkout on an idle Apple silicon machine.
+Use a dedicated checkout on an idle Apple silicon machine. Set `NEUTTS_SOURCE` to the pinned
+checkout and `NEUTTS` to a new private directory outside both repositories. Stage it once.
+The staged checkout contains the Bighelp voice timing patch and its modification notice.
+Build both slices there, then regenerate the app resources. Reusing a build 254 framework
+would omit the fix. The verifier checks the correction marker and notice in each slice.
 The upstream build uses every core and applies an ad hoc signature to its frameworks. Leave it
 unrun while the machine is busy or signing is on hold. Keep the local build directories.
 The environment variables below set CMake definitions at compile time. Launch environment
 overrides cannot qualify an already-built library.
 
 ```sh
+Scripts/NeuTTS/stage-runtime.sh "$NEUTTS_SOURCE" "$NEUTTS"
 Scripts/with-build-lock.sh env NEUTTS_OFFICIAL_BUILD=OFF NEUTTS_TELEMETRY_DEFAULT=-1 \
     NEUTTS_TELEMETRY_URL='' "$NEUTTS/runtime/scripts/build_apple.sh" --slices "ios ios-sim"
 python3 Scripts/NeuTTS/verify_runtime.py "$NEUTTS/runtime"
@@ -139,7 +155,7 @@ A Linux harness exercised installer logic with a SHA-256 compatibility layer and
 All 20 fixture records opened without an encoder. A damaged replacement was rejected, the old
 installation reloaded, and removal made it unavailable. No signed framework or real model was used.
 
-For the native smoke test, build the pinned upstream runtime on Linux with CMake options
+For the native smoke test, build the staged runtime on Linux with CMake options
 `-DNEUTTS_SHARED=ON -DNEUTTS_TELEMETRY_URL= -DNEUTTS_TELEMETRY_DEFAULT=-1`.
 Run `Scripts/NeuTTS/native-smoke.sh "$NEUTTS/runtime" "$BUILD_DIR"` from the app repository.
 Swift 6.2 linked the production adapter against upstream 2.1.0 and confirmed reporting was off,
@@ -155,6 +171,8 @@ and strace, prepare a fresh test folder and manifest outside the checkout. No fr
 ```sh
 python3 Scripts/NeuTTS/prepare.py "$NEUTTS" "$APPROVED_SUMS" --reviewed-sha256 "$APPROVED_DIGEST" \
     --private-pack "$PRIVATE_PACK" --encoder --japanese --manifest-only "$PRIVATE_MANIFEST"
+# Focused synthetic reference check, with the encoder. Run independently of the larger suite.
+Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" reference-end
 Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" speech
 # Optional network test. Downloads the released files and tests cancellation before offline inference.
 Scripts/NeuTTS/check-cpu.sh "$NEUTTS" "$BUILD_DIR" "$PRIVATE_PACK" "$PRIVATE_MANIFEST" live

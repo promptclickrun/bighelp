@@ -117,6 +117,38 @@ if CommandLine.arguments[2] == "download" {
     exit(0)
 }
 let runtime = try await install.resolve(importing: CommandLine.arguments[2] == "live" ? nil : folder)
+if CommandLine.arguments[2] == "reference-end" {
+    // Only this synthetic fixture intentionally mismatches the transcript. The encoder
+    // places the duplicate word in one 20 ms tick at the end of the reference.
+    let file = URL(fileURLWithPath: CommandLine.arguments[3])
+    let pcm = try Data(contentsOf: file).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+    guard let end = pcm.lastIndex(where: { abs(Int($0)) > 500 }) else { fatalError("Silent fixture") }
+    let samples = pcm[..<end].map { Float($0) / 32768 }
+    let words = CommandLine.arguments[4]
+    let voice = try await NeuEnrollment.encode(runtime, audio: samples, transcript: words + " Fact.",
+                                               language: "en", name: "Synthetic", consent: true)
+    let alternate = try NeuVoice.custom(name: "Alternate", language: "en", transcript: words + " Packed.",
+                                        representation: voice.representation, consent: true)
+    // Isolate the final transcript unit. Independently encoding a second clip can
+    // change earlier word timings too, even for the same recording.
+    @MainActor func preview(_ reference: NeuVoice) async throws -> [Float] {
+        var audio = [Float]()
+        try await NeuPCM().play(NeuAccess.sample("en"), voice: reference, runtime: runtime) { packet, done in
+            audio.append(contentsOf: packet)
+            done()
+        }
+        precondition(audio.count > 12_000 && audio.contains { abs($0) > 0.01 })
+        return audio
+    }
+    let first = try await preview(voice)
+    let second = try await preview(alternate)
+    guard first == second else {
+        print("Collapsed reference word changed preview audio")
+        exit(1)
+    }
+    print("Collapsed reference word did not affect the preview:", first.count, "samples")
+    exit(0)
+}
 for entry in NeuPreset.all {
     let voice = try await NeuAccess.voice(entry.id, runtime: runtime)
     precondition(voice.language == entry.language && !voice.representation.isEmpty)

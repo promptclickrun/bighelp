@@ -3,6 +3,19 @@
 These notes tell people what is new in each bighelp release. They use ASD-STE100 Simplified Technical English:
 short sentences, one instruction in each step, and the active voice.
 
+## 2.6.108
+
+### Fixed
+
+- Open saved chats when you run the dashboard with `hermes gateway run`. Bighelp keeps your chat history when you return to a chat. Earlier versions could show the chat list again each time you tried to open a chat.
+- **Speak** reads replies in the voice you chose for the bot. If that voice is unavailable, Bighelp asks before it uses the system voice.
+- Team calls use the local voice you chose. If that voice is unavailable, Bighelp skips that part of the call. Bighelp does not send the text to another speech service.
+
+### On supported iPhones and iPads
+
+- Download and save a local voice in **Settings** → **Voice**. To make a voice, choose **Import Audio** or **Record**. Bighelp uses the first 20 seconds of longer samples.
+- You can stop NeuTTS playback safely. A timing fix helps prevent an extra word at the end of a reply. It also applies to voices you already saved.
+
 ## 2.6.107
 
 ### New

@@ -63,19 +63,30 @@ actor NeuInstall {
         let folder = manager.temporaryDirectory.appending(path: "Neu-" + UUID().uuidString)
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: folder) }
-        let existing = try? resolve()
-        let paths = sizes.keys.sorted().filter { path in
-            if path == Self.encoderName { return encoder || existing?.hasEncoder == true }
-            if path.hasPrefix("japanese/") { return japanese || existing?.languages.contains("ja") == true }
-            return true
+        // Recover verified components even when one missing file invalidates the runtime.
+        let approval = try Self.approved()
+        let models = root.appending(path: "models")
+        var valid = Set<String>()
+        for (path, size) in sizes {
+            try Task.checkCancellation()
+            let file = models.appending(path: path)
+            guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == size,
+                  file.resolvingSymlinksInPath().path.hasPrefix(models.resolvingSymlinksInPath().path + "/"),
+                  let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+                  SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == approval.hashes[path]
+            else { continue }
+            valid.insert(path)
         }
+        let keepJapanese = japanese || sizes.keys.filter { $0.hasPrefix("japanese/") }.allSatisfy(valid.contains)
         var missing = [String]()
-        for path in paths {
+        for path in sizes.keys.sorted() {
+            if path == Self.encoderName && !encoder && !valid.contains(path) { continue }
+            if path.hasPrefix("japanese/") && !keepJapanese { continue }
             let file = folder.appending(path: path)
             try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let installed = root.appending(path: "models").appending(path: path)
-            if existing != nil, manager.fileExists(atPath: installed.path) {
-                try manager.copyItem(at: installed, to: file)
+            if valid.contains(path) {
+                try manager.copyItem(at: models.appending(path: path), to: file)
             } else { missing.append(path) }
         }
         let total = missing.compactMap { sizes[$0] }.reduce(0, +)
@@ -99,6 +110,15 @@ actor NeuInstall {
         guard !transferring else { throw NeuError.unavailable }
         cached = nil
         if FileManager.default.fileExists(atPath: root.path) { try FileManager.default.removeItem(at: root) }
+    }
+
+    func prepare(encoder: Bool, japanese: Bool, report: @escaping Progress) async throws -> any NeuRuntime {
+        cached = nil
+        if let runtime = try? resolve(), !encoder || runtime.hasEncoder, !japanese || runtime.languages.contains("ja") {
+            return runtime
+        }
+        try Task.checkCancellation()
+        return try await download(encoder: encoder, japanese: japanese, report: report)
     }
 
     func resolve(importing source: URL? = nil) throws -> any NeuRuntime {
@@ -202,7 +222,7 @@ actor NeuInstall {
 
 // Share one anonymous session across the pack. Registration and cancellation
 // can race. Only the serial delegate queue writes each file and finishes its task.
-private final class NeuTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class NeuTransfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private final class Writer {
         let size: Int
         let progress: NeuInstall.Progress
@@ -253,13 +273,16 @@ private final class NeuTransfer: NSObject, URLSessionDataDelegate, @unchecked Se
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(Self.allowed(request.url) ? request : nil)
+        completionHandler(Self.allowed(task.originalRequest?.url) && Self.allowed(request.url) ? request : nil)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        // TinyASR uses a commit-pinned raw URL. Never follow redirects for it.
+        let raw = response.url?.host == "raw.githubusercontent.com" &&
+            response.url?.scheme == "https" && response.url == dataTask.originalRequest?.url
         guard let writer = lock.withLock({ writers[dataTask.taskIdentifier] }),
-              (response as? HTTPURLResponse)?.statusCode == 200, Self.allowed(response.url),
+              (response as? HTTPURLResponse)?.statusCode == 200, raw || Self.allowed(response.url),
               response.expectedContentLength == -1 || response.expectedContentLength == Int64(writer.size)
         else { completionHandler(.cancel); return }
         completionHandler(.allow)

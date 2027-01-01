@@ -1,6 +1,6 @@
 # Take turns with local transcription
 
-Settings → Voice → Take turns → Listens with → TinyASR. Choose a language and download its pack.
+Settings → Voice → Take turns → Listens with → TinyASR. Choosing TinyASR, a language or an alternate pack starts setup. Cancel or retry on that page.
 All 38 recognition packs at the pinned revision are available on demand. The engine lists
 94 distinct codes including scripts and dialects. English, Persian and Bengali have a second picker
 for overlapping packs. English still defaults to the English, Spanish, Italian and Portuguese pack.
@@ -88,6 +88,7 @@ packs or downloads missing files. It checks size, SHA-256, corruption, native co
 export CARGO_TARGET_DIR="$(mktemp -d)"
 cargo build --manifest-path Vendor/TinyASR/Cargo.toml --frozen --features c-api --release -j 1
 swiftc -swift-version 6 -O -I Vendor/TinyASR/include -L "$CARGO_TARGET_DIR/release" \
+  Bighelp/Voice/NeuTTS/NeuInstall.swift Bighelp/Voice/NeuTTS/NeuLibrary.swift \
   Bighelp/Voice/TinyRecognizer.swift Bighelp/Voice/TinyPacks.swift Scripts/TinyASR/Catalog/main.swift \
   -o "$CARGO_TARGET_DIR/catalog"
 "$CARGO_TARGET_DIR/catalog" "$LOCAL_TINYASR_CHECKOUT/models"

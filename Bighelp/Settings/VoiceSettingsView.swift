@@ -222,6 +222,7 @@ private struct VoicePreferenceSections: View {
         )
     }
 
+    @State private var prepareTiny = false
     @AppStorage("bighelp.voice.speakInterim") private var speakInterim = false
 
     private var voice: Binding<String> {
@@ -291,13 +292,19 @@ private struct VoicePreferenceSections: View {
             }
         }
         .accessibilityIdentifier("settings.chat.voice-mode")
-        Picker("Listens with", selection: $settings.voiceTranscription) {
+        Picker("Listens with", selection: Binding(
+            get: { settings.voiceTranscription },
+            set: { value in
+                prepareTiny = value == .tinyASR
+                settings.voiceTranscription = value
+            }
+        )) {
             ForEach(VoiceTranscriptionSource.allCases) { option in
                 Text(option.title).tag(option)
             }
         }
         .accessibilityIdentifier("voice.settings.transcription")
-        if settings.voiceTranscription == .tinyASR { TinyPackRows() }
+        if settings.voiceTranscription == .tinyASR { TinyPackRows(prepare: $prepareTiny) }
         if settings.voiceTranscription == .hermes, let store {
             VoiceSettingsTranscriptionRows(
                 store: store, page: $page, focusedField: $focusedField
@@ -1167,6 +1174,9 @@ struct OpenClawLiveVoiceSection: View {
 }
 
 private struct TinyPackRows: View {
+    @Binding var prepare: Bool
+    @State private var fraction = 0.0
+    @State private var transfer = UUID()
     @AppStorage(TinyPack.languageKey) private var language = "en"
     @AppStorage(TinyPack.packKey) private var preferred = ""
     @State private var task: Task<Void, Never>?
@@ -1210,7 +1220,13 @@ private struct TinyPackRows: View {
         }
         .accessibilityIdentifier("voice.settings.tiny-language")
         .disabled(task != nil)
-        .onChange(of: language, initial: true) { _, _ in refresh() }
+        .onChange(of: language, initial: true) { previous, current in
+            refresh()
+            if prepare || previous != current {
+                prepare = false
+                download()
+            }
+        }
         if choices.count > 1 {
             Picker("Language pack", selection: Binding(get: { selected?.file ?? "" }, set: { preferred = $0 })) {
                 ForEach(choices, id: \.file) { pack in
@@ -1218,10 +1234,12 @@ private struct TinyPackRows: View {
                 }
             }
             .disabled(task != nil)
-            .onChange(of: preferred) { _, _ in refresh() }
+            .onChange(of: preferred) { _, _ in download() }
         }
         if let task {
+            ProgressView("Preparing offline dictation…", value: fraction)
             Button("Cancel download") { task.cancel() }
+                .accessibilityIdentifier("voice.settings.tiny-pack")
         } else if let pack = selected {
             let present = installed.contains { $0.file == pack.file }
             let ready = present && detectorInstalled
@@ -1229,12 +1247,8 @@ private struct TinyPackRows: View {
             if !present && installed.count >= TinyPack.maximumInstalled {
                 Text("Four packs are installed. Remove one to download another.")
             } else {
-                Button(ready ? "Check and repair pack" : "Download pack (\((bytes + 999999) / 1000000) MB)") {
-                    task = Task {
-                        defer { task = nil }
-                        do { try await TinyPackStore.shared.install(language: language, preferred: pack.file); refresh() }
-                        catch { refresh(); failed = !Task.isCancelled }
-                    }
+                Button(failed ? "Retry download" : ready ? "Check and repair pack" : "Download pack (\((bytes + 999999) / 1000000) MB)") {
+                    download()
                 }
                 .accessibilityIdentifier("voice.settings.tiny-pack")
             }
@@ -1252,7 +1266,29 @@ private struct TinyPackRows: View {
         Link("TinyASR · Apache 2.0 and Silero VAD · MIT",
              destination: URL(string: "https://github.com/dkaraush/tinyasr#license")!)
             .font(.footnote)
-            .onDisappear { task?.cancel() }
+    }
+
+    private func download() {
+        guard task == nil, let pack = selected else { return }
+        failed = false
+        let code = language
+        let token = UUID()
+        transfer = token
+        fraction = 0
+        task = Task {
+            defer { task = nil }
+            do {
+                try await TinyPackStore.shared.install(language: code, preferred: pack.file) { value in
+                    Task { @MainActor in
+                        if transfer == token { fraction = max(fraction, value) }
+                    }
+                }
+                refresh()
+            } catch {
+                refresh()
+                failed = !Task.isCancelled
+            }
+        }
     }
 
     private func remove(_ pack: TinyPack?) {

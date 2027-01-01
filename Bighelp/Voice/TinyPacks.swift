@@ -180,24 +180,17 @@ struct TinyPack: Sendable {
         return data
     }
 
-    func install() async throws {
-        if (try? checkedFile()) != nil { return }
+    typealias Progress = @Sendable (Double) -> Void
+
+    func install(report: @escaping Progress) async throws {
         try Task.checkCancellation()
+        if (try? checkedFile()) != nil { report(1); return }
         let url = URL(string: "https://raw.githubusercontent.com/dkaraush/tinyasr/\(Self.revision)/models/\(file).gz")!
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == url,
-              response.expectedContentLength < 0 || response.expectedContentLength == compressed
-        else { throw TinyRecognizer.Failure.model }
-        var input = Data()
-        input.reserveCapacity(compressed)
-        for try await byte in bytes {
-            guard input.count < compressed else { throw TinyRecognizer.Failure.model }
-            if input.count % 65536 == 0 { try Task.checkCancellation() }
-            input.append(byte)
-        }
+        let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await NeuTransfer.fetch(url, compressed, output, report)
         try Task.checkCancellation()
+        let input = try Data(contentsOf: output, options: .mappedIfSafe)
         let data = try unpack(input)
         try Task.checkCancellation()
         try data.write(to: path, options: .atomic)
@@ -208,7 +201,22 @@ actor TinyPackStore {
     static let shared = TinyPackStore()
     private var installing = false
 
-    func install(language: String, preferred: String) async throws {
+    func transcribe(_ samples: [Float], language: String, report: @escaping TinyPack.Progress) async throws -> String {
+        let code = TinyPack.referenceCode(language)
+        let matches = TinyPack.models.filter { $0.codes.contains(code) }
+        guard let requested = TinyPack.model(code, preferred: TinyPack.preferred) else { throw TinyRecognizer.Failure.model }
+        let pack = requested.exists ? requested : matches.first(where: \.exists) ?? requested
+        try await install(language: code, preferred: pack.file, report: report)
+        let engine = try await TinyLoader.shared.open(language: code, preferred: pack.file)
+        for start in stride(from: 0, to: samples.count, by: 1600) {
+            try Task.checkCancellation()
+            _ = try engine.push(Array(samples[start..<min(start + 1600, samples.count)]))
+        }
+        try Task.checkCancellation()
+        return try engine.finish()
+    }
+
+    func install(language: String, preferred: String, report: @escaping TinyPack.Progress = { _ in }) async throws {
         guard !installing, let model = TinyPack.model(language, preferred: preferred) else {
             throw TinyRecognizer.Failure.model
         }
@@ -227,8 +235,9 @@ actor TinyPackStore {
             where old.lastPathComponent != TinyPack.revision {
             try files.removeItem(at: old)
         }
-        try await TinyPack.vad.install()
-        try await model.install()
+        let weight = Double(TinyPack.vad.compressed) / Double(TinyPack.vad.compressed + model.compressed)
+        try await TinyPack.vad.install { report($0 * weight) }
+        try await model.install { report(weight + $0 * (1 - weight)) }
     }
 
     func remove(_ pack: TinyPack? = nil) throws {

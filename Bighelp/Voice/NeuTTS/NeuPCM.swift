@@ -15,8 +15,14 @@ final class NeuPCM: @unchecked Sendable {
 
     private func push(_ samples: [Float], to consume: @escaping Consumer) -> Bool {
         for i in stride(from: 0, to: samples.count, by: 2400) {
-            guard active, slots.wait(timeout: .now() + 3) == .success, active else {
+            guard active, slots.wait(timeout: .now() + 3) == .success else {
                 stop()
+                return false
+            }
+            // Stop can release a queued buffer while we wait. Until the packet
+            // is handed off below, this worker still owns the acquired slot.
+            guard active else {
+                slots.signal()
                 return false
             }
             let packet = Array(samples[i..<min(i + 2400, samples.count)])

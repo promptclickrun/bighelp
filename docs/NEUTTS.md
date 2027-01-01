@@ -265,7 +265,10 @@ The latter opts into the published model download. Use only authorized synthetic
 
 1. Start empty. In Take turns select TinyASR, verify no automatic download, tap Download, cancel mid-transfer and retry. Switch languages and reopen offline.
 2. Open NeuTTS with no transcription packs. Create a voice, review terms and speaker consent.
-   Tap Import Audio, cancel Files, then import a 5–8 second synthetic M4A or WAV. Check no mic
+   Tap Import Audio, cancel Files, then import a 25-second synthetic M4A or WAV with a distinct
+   phrase after second 20. Only the first 20 seconds should play in the reference preview and
+   supply words for the editable transcript. A 13-second clip should be used in full.
+   Five to eight seconds is a quality recommendation. Check no mic
    prompt, recording indicator or remote transcription. Verify automatic language setup, progress,
    cancellation, manual entry offline, preview, retry and explicit save. Restart and play offline.
 3. Repeat with the 251 base and encoder installed, with no Japanese data and no English pack.

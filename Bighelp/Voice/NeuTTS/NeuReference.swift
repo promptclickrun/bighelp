@@ -15,32 +15,39 @@ enum NeuReference {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
         defer { try? FileManager.default.removeItem(at: url) }
         try recording.bytes.write(to: url, options: [.completeFileProtection, .atomic])
+        return try await decodeFile(url)
+    }
+
+    /// File size, type and source duration are checked by the recording controller.
+    /// Limit by output frames, not container duration (AAC may include padding).
+    static func decodeFile(_ url: URL) async throws -> [Float] {
+        try Task.checkCancellation()
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
         guard format.channelCount <= 2, (8000...192000).contains(format.sampleRate),
-              (3...20).contains(Double(file.length) / format.sampleRate),
+              file.length > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
             throw NeuError.recording
         }
-        guard let target = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+        guard let target = AVAudioFormat(standardFormatWithSampleRate: Double(NeuReferenceAudio.sampleRate), channels: 1),
               let converter = AVAudioConverter(from: format, to: target),
               let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 4096),
               let channel = output.floatChannelData?[0] else { throw NeuError.recording }
         let input = FileInput(file, buffer)
         var audio = [Float]()
-        while true {
+        while audio.count < NeuReferenceAudio.maximumSamples {
             try Task.checkCancellation()
             var error: NSError?
             let status = converter.convert(to: output, error: &error) { count, state in input.read(count, state) }
             let count = Int(output.frameLength)
-            guard error == nil, !input.failed, status != .error, audio.count + count <= 320000 else {
+            guard error == nil, !input.failed, status != .error else {
                 throw NeuError.recording
             }
-            audio.append(contentsOf: UnsafeBufferPointer(start: channel, count: count))
+            try NeuReferenceAudio.append(UnsafeBufferPointer(start: channel, count: count), to: &audio)
             if status == .endOfStream { break }
             guard count > 0 else { throw NeuError.recording }
         }
-        guard audio.count >= 48000 else { throw NeuError.recording }
+        guard !audio.isEmpty else { throw NeuError.recording }
         return audio
     }
 

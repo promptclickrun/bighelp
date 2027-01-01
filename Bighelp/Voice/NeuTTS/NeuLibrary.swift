@@ -14,12 +14,13 @@ struct NeuPreset: Decodable, Sendable, Identifiable {
 }
 
 enum NeuError: LocalizedError {
-    case unavailable, invalidVoice, recording, playback
+    case unavailable, invalidVoice, recording, reference, playback
     var errorDescription: String? {
         switch self {
         case .unavailable: "NeuTTS needs a licensed model and runtime on this device."
         case .invalidVoice: "Choose a voice, check the transcript and confirm permission."
-        case .recording: "Use 5–8 seconds of clear speech in M4A, WAV, MP3, AAC or FLAC format."
+        case .recording: "Choose a readable M4A, WAV, MP3, AAC or FLAC file with one or two channels."
+        case .reference: "Check that the words match the start of the recording. Use clear speech from one person without long pauses."
         case .playback: "The synthetic voice could not play. Try again."
         }
     }
@@ -139,15 +140,38 @@ extension NeuAccess {
     }
 }
 
+/// The decoder takes this prefix once, before recognition. Never truncate during encoding:
+/// that would pair a shorter recording with words from a different time range.
+enum NeuReferenceAudio {
+    static let sampleRate = 16_000
+    static let maximumSeconds = 20
+    static let maximumSamples = maximumSeconds * sampleRate
+
+    static func append(_ packet: UnsafeBufferPointer<Float>, to audio: inout [Float]) throws {
+        try Task.checkCancellation()
+        guard audio.count <= maximumSamples else { throw NeuError.reference }
+        for sample in packet.prefix(maximumSamples - audio.count) {
+            guard sample.isFinite else { throw NeuError.recording }
+            audio.append(min(1, max(-1, sample)))
+        }
+    }
+
+    static func accepts(_ audio: [Float]) -> Bool {
+        (1...maximumSamples).contains(audio.count) && audio.allSatisfy { (-1...1).contains($0) }
+    }
+}
+
 enum NeuEnrollment {
     static func encode(_ runtime: any NeuRuntime, audio: [Float], transcript: String,
                        language: String, name: String, consent: Bool) async throws -> NeuVoice {
-        guard consent, runtime.hasEncoder, runtime.languages.contains(language),
-              (48000...320000).contains(audio.count), !transcript.isEmpty, !name.isEmpty, !transcript.contains("\0"),
-              transcript.utf8.count <= 4096 else { throw NeuError.invalidVoice }
         try Task.checkCancellation()
         let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard consent, runtime.hasEncoder, runtime.languages.contains(language),
+              NeuReferenceAudio.accepts(audio), !words.isEmpty, !label.isEmpty, label.count <= 80,
+              !words.contains("\0"), words.utf8.count <= 4096 else { throw NeuError.invalidVoice }
         let data = try runtime.encode(audio, transcript: words, language: language)
+        try Task.checkCancellation()
         return try NeuVoice.custom(name: name, language: language, transcript: words,
                                    representation: data, consent: consent)
     }

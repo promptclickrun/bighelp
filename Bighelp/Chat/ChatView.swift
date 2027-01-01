@@ -100,9 +100,9 @@ struct ChatView: View {
     /// The chat's Speak button reads its newest reply aloud, chosen after it landed, so Auto TTS
     /// never had to be on when that turn ended. Nil leaves the button out.
     var replyReader: ChatReplyReader? = nil
-    /// The agent's own voice from its computer, for one of those readings.
-    var makeHostReplySpeech: (@MainActor () -> (any VoiceSpeechOutput)?)? = nil
-    /// Settings › Voice › Speaking speed, for the phone's own voice when the computer can't say it.
+    /// The same per-agent route used for automatic readings.
+    var makeReplySpeech: (@MainActor () -> (any VoiceSpeechOutput)?)? = nil
+    /// Settings › Voice › Speaking speed for routes that support it.
     var replySpeechRate: Float = 1
     @State private var fallbackReferenceHub = ReferenceHubStore(owner: nil, providers: [])
     @State private var isChatVisible = false
@@ -196,13 +196,13 @@ struct ChatView: View {
         onForceRefresh: (@MainActor () async throws -> Void)? = nil,
         newChat: ChatNewChatSlot? = nil,
         replyReader: ChatReplyReader? = nil,
-        makeHostReplySpeech: (@MainActor () -> (any VoiceSpeechOutput)?)? = nil,
+        makeReplySpeech: (@MainActor () -> (any VoiceSpeechOutput)?)? = nil,
         replySpeechRate: Float = 1
     ) {
         self.model = model
         self.newChatSlot = newChat
         self.replyReader = replyReader
-        self.makeHostReplySpeech = makeHostReplySpeech
+        self.makeReplySpeech = makeReplySpeech
         self.replySpeechRate = replySpeechRate
         self.onForceRefresh = onForceRefresh
         self.foldCompletedTurns = foldCompletedTurns
@@ -764,11 +764,11 @@ struct ChatView: View {
     /// Isolated subview for the header's Speak button so observing `model.items`, `model.isSending`,
     /// and `replyReader.isReading` never redraws `ChatView.body`.
     private var speakReplyAction: AnyView? {
-        guard let replyReader, let makeHostReplySpeech else { return nil }
+        guard let replyReader, let makeReplySpeech else { return nil }
         return AnyView(ChatSpeakReplyButton(
             model: model,
             replyReader: replyReader,
-            makeHostReplySpeech: makeHostReplySpeech,
+            makeReplySpeech: makeReplySpeech,
             rate: replySpeechRate,
             inToolbar: activityBar != .inline
         ))

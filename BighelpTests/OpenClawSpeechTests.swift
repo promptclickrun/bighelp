@@ -18,6 +18,33 @@ struct OpenClawSpeechTests {
               body: ["text": .string(text)])
     }
 
+    @Test func strictReaderChecksSharedProviderBeforeSynthesisAndBeforePlayback() async throws {
+        var fallback = true
+        var reported = "openai"
+        var syntheses = 0
+        let workspace = OpenClawWorkspace { method, params in
+            if method == "agents.list" { return directory }
+            if method == "tts.status" {
+                return .object(["provider": .string("openai"),
+                                "providerStates": .array([.object(["id": .string("openai"), "configured": .boolean(true)])]),
+                                "fallbackProviders": .array(fallback ? [.string("other")] : [])])
+            }
+            #expect(method == "tts.speak" && params["text"] == .string("Hello."))
+            syntheses += 1
+            return .object(["provider": .string(reported), "audioBase64": .string(first)])
+        }
+        try await VoiceRoutePolicy.$requiresSelectedVoice.withValue(true) {
+            let input = request("default", "Hello.")
+            await #expect(throws: WorkspaceClientError.self) { try await workspace.speech(input, supportsStatus: true) }
+            #expect(syntheses == 0)
+            fallback = false
+            _ = try await workspace.speech(input, supportsStatus: true)
+            reported = "other"
+            await #expect(throws: WorkspaceClientError.self) { try await workspace.speech(input, supportsStatus: true) }
+            #expect(syntheses == 2)
+        }
+    }
+
     @Test func talkOverridesAreScopedToComputerAndAgentWithAStaleRevisionGuard() async throws {
         let scope = UUID().uuidString
         let workspace = OpenClawWorkspace(scope: scope) { method, params in

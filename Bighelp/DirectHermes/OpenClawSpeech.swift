@@ -5,7 +5,8 @@ extension OpenClawWorkspace {
     /// tts.speak takes only the caller's text and returns a whole clip inline.
     /// Keep each reply on its initiating request, with no chat lookup, cached
     /// audio, global provider changes, or access to a path on the host.
-    func speech(_ request: DirectHermesHTTPRequest, supportsTalkSpeech: Bool = false, supportsTTS: Bool = true) async throws -> JSON {
+    func speech(_ request: DirectHermesHTTPRequest, supportsTalkSpeech: Bool = false, supportsTTS: Bool = true,
+                supportsStatus: Bool = false) async throws -> JSON {
         guard request.method == .post, request.path == "/api/audio/speak",
               request.query.count == 1, request.query.first?.name == "profile",
               let profile = request.query.first?.value, !profile.isEmpty,
@@ -38,6 +39,22 @@ extension OpenClawWorkspace {
             try Task.checkCancellation()
             // At this voice's pace so far the next piece would not fit: don't have it made.
             if let joined, joined.size + joined.sound.count / spoken * texts[index].utf16.count > room { break }
+            // Stock tts.speak accepts only text and can bill a different provider on failure.
+            // talk.speak already pins its provider and disables fallback on the Gateway.
+            var expected: String?
+            if VoiceRoutePolicy.requiresSelectedVoice && !useTalk {
+                guard supportsStatus else { throw WorkspaceClientError.rejected(code: "speech_route_unverified") }
+                let status = try await call("tts.status", [:]).object
+                guard let selected = status?["provider"]?.string, !selected.isEmpty,
+                      status?["fallbackProviders"]?.array?.isEmpty == true,
+                      status?["providerStates"]?.array?.contains(where: {
+                          $0.object?["id"]?.string == selected && $0.object?["configured"]?.boolean == true
+                      }) == true, provider.isEmpty || provider == selected else {
+                    throw WorkspaceClientError.rejected(code: "speech_route_unverified")
+                }
+                expected = selected
+                try Task.checkCancellation()
+            }
             var payload = useTalk ? overrides : [:]
             payload["text"] = .string(texts[index])
             // A synthesis request can be billable. Do not repeat it on another
@@ -61,6 +78,11 @@ extension OpenClawWorkspace {
                   let bytes = Data(base64Encoded: encoded), let mime = Self.speechMIME(bytes) else {
                 throw WorkspaceClientError.invalidResponse
             }
+            if VoiceRoutePolicy.requiresSelectedVoice {
+                guard expected == nil || expected == name, provider.isEmpty || provider == name else {
+                    throw WorkspaceClientError.rejected(code: "speech_route_unverified")
+                }
+            }
             if let reported = clip["mimeType"] {
                 guard let type = reported.string?.lowercased(),
                       (["audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/wave": "audio/wav"][type] ?? type) == mime
@@ -71,6 +93,10 @@ extension OpenClawWorkspace {
                                 "data_url": .string("data:\(mime);base64," + encoded)])
             }
             guard let parts = SpeechParts(bytes, mime: mime), joined?.continues(with: parts) ?? true else {
+                // Never repeat a potentially billable synthesis for a strict reading.
+                guard !VoiceRoutePolicy.requiresSelectedVoice else {
+                    throw WorkspaceClientError.rejected(code: "speech_incomplete")
+                }
                 // This kind of audio can't be put end to end (FLAC, M4A, Ogg), or
                 // not with the clips before it: tts.speak tries the Gateway's next
                 // provider when the chosen one fails, and that one can write another

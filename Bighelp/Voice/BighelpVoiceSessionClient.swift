@@ -360,63 +360,7 @@ final class AVAudioPlayerVoicePlayback: NSObject, VoiceAudioPlayback, AVAudioPla
     }
 }
 
-/// The chat's Speak button: the agent's own voice from its computer, and this phone's system voice
-/// when the computer can't say it (no connection, no provider, a provider error). Auto TTS keeps
-/// `OnDeviceRoutedSpeechOutput`; this is asked for one reply at a time, after the person has already
-/// read it on screen, so a tap has to produce sound rather than an error nobody is looking at.
-@MainActor
-final class HostReplySpeechOutput: VoiceSpeechOutput {
-    private let host: (any VoiceSpeechOutput)?
-    private let system: any VoiceSpeechOutput
-    private var generation: UInt64 = 0
-
-    init(host: (any VoiceSpeechOutput)?, system: any VoiceSpeechOutput = SystemSpeechOutput()) {
-        self.host = host
-        self.system = system
-    }
-
-    func speak(_ text: String, rate: Float) async throws {
-        try await speak(text, rate: rate) { _ in }
-    }
-
-    func speak(
-        _ text: String,
-        rate: Float,
-        onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        generation &+= 1
-        let ownedGeneration = generation
-
-        if let host {
-            do {
-                try await host.speak(text, rate: rate, onPlayback: onPlayback)
-                return
-            } catch is CancellationError {
-                // A second tap stopped it: the phone's voice must not pick the sentence up.
-                throw CancellationError()
-            } catch let urlError as URLError where urlError.code == .cancelled {
-                throw CancellationError()
-            } catch {
-                guard !Task.isCancelled, generation == ownedGeneration else {
-                    throw CancellationError()
-                }
-            }
-        }
-
-        try Task.checkCancellation()
-        guard generation == ownedGeneration else { throw CancellationError() }
-        try await system.speak(text, rate: rate, onPlayback: onPlayback)
-    }
-
-    func stop() {
-        generation &+= 1
-        host?.stop()
-        system.stop()
-    }
-}
-
-/// This phone's own voice, the one Siri reads with, for a reply the agent's computer can't say.
+/// A one-time system reading explicitly requested by the user.
 /// Nothing to download and nothing sent anywhere: the words stay on the device.
 @MainActor
 final class SystemSpeechOutput: VoiceSpeechOutput {
@@ -478,7 +422,7 @@ final class SystemSpeechOutput: VoiceSpeechOutput {
         let utterance = AVSpeechUtterance(string: text)
         guard let selectedVoice = Self.voice(for: utterance.voice?.language ?? AVSpeechSynthesisVoice.currentLanguageCode()) else {
             onPlayback(.failed)
-            return
+            throw VoiceSessionError.unsupported
         }
         sessionClaim = try sessionCoordinator.acquire(for: .playback)
         utterance.voice = selectedVoice

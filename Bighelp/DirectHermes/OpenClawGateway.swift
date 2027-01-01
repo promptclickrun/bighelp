@@ -390,7 +390,9 @@ final class OpenClawGateway {
         if request.path == "/api/config", let policy = try await approvalPolicy(request) { return policy }
         if request.path == "/api/audio/speak", request.method == .post {
             guard canSend, methods.contains("tts.speak") || methods.contains("talk.speak") else { throw DirectHermesError.rpcRejected(code: -32601) }
-            return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"), supportsTTS: methods.contains("tts.speak"))
+            return try await workspace.speech(request, supportsTalkSpeech: methods.contains("talk.speak"),
+                                              supportsTTS: methods.contains("tts.speak"),
+                                              supportsStatus: methods.contains("tts.status"))
         }
         if request.path == "/api/audio/tts-lease", request.method == .post, methods.contains("tts.status") {
             return try await workspace.speechLease(request)

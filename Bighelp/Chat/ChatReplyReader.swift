@@ -54,13 +54,16 @@ final class ChatReplyReader {
     /// symbol follows it, so a tap that starts a reading becomes a tap that stops it.
     private(set) var isReading = false
 
-    /// Why Auto TTS read nothing, for an alert: this computer has no voice set up (`voiceNotSetUp`, which only
-    /// OpenClaw says). Said once while the chat is open. Any other failure stays quiet, as it always has, and
-    /// the Speak button reads with the phone's own voice then (`HostReplySpeechOutput`).
+    /// Automatic setup warnings are shown once. Each explicit tap can be retried.
     private(set) var voiceNote: String?
+    private(set) var failedReply: Reply?
     private var saidVoiceNote = false
+    private static let unavailable = "Check the bot’s provider, voice and downloads in Settings › Voice, then retry."
 
-    func dismissVoiceNote() { voiceNote = nil }
+    func dismissVoiceNote() {
+        voiceNote = nil
+        failedReply = nil
+    }
 
     /// The chat's newest reply: the agent's last message after the person's last one.
     static func latestReply(in items: [TimelineItem]) -> Reply? {
@@ -85,6 +88,7 @@ final class ChatReplyReader {
             if !isTurnActive { return }
         }
         if isTurnActive {
+            if failedReply != nil { dismissVoiceNote() }
             // The person sent something new: the last reply has had its say, and the next one is
             // new even in the same words ("Done." twice).
             if submission == nil || reply == nil {
@@ -109,6 +113,16 @@ final class ChatReplyReader {
         read(reply.text, with: output, rate: rate)
     }
 
+    /// Resolve the reply and its output at tap time, including after a reconnect.
+    func tapSpeaker(items: [TimelineItem], isSending: Bool, rate: Float,
+                    makeOutput: () -> (any VoiceSpeechOutput)?) {
+        if isReading {
+            stop()
+        } else if !isSending, let latest = Self.latestReply(in: items) {
+            toggleSpeaking(latest, rate: rate, makeOutput: makeOutput)
+        }
+    }
+
     /// A tap on the chat's Speak button: the newest reply, read now. Auto TTS only ever reads a
     /// reply that lands while its switch is on, so a reply that arrived before that is silent
     /// there; here the reply is picked after it landed. A second tap stops it even if the host has
@@ -122,9 +136,14 @@ final class ChatReplyReader {
             stop()
             return
         }
-        guard let output = makeOutput() else { return }
+        dismissVoiceNote()
+        guard let output = makeOutput() else {
+            failedReply = reply
+            voiceNote = "The bot’s voice is unavailable. Reconnect to the computer or check Settings › Voice."
+            return
+        }
         heardText = reply.text
-        read(reply.text, with: output, rate: rate)
+        read(reply.text, with: output, rate: rate, manual: reply)
     }
 
     func stop() {
@@ -143,11 +162,11 @@ final class ChatReplyReader {
         submission = nil
         isPrimed = false
         awaitsReply = false
-        voiceNote = nil
+        dismissVoiceNote()
         saidVoiceNote = false
     }
 
-    private func read(_ text: String, with output: any VoiceSpeechOutput, rate: Float) {
+    private func read(_ text: String, with output: any VoiceSpeechOutput, rate: Float, manual: Reply? = nil) {
         stop()
         // Cards and code are for the eye; spokenText keeps what a person would say out loud.
         let spoken = ChatCardMessageProjection(source: text, role: .assistant).spokenText
@@ -157,14 +176,25 @@ final class ChatReplyReader {
         reading = Task { [weak self] in
             var note: String?
             do {
-                try await output.speak(spoken, rate: rate)
+                try Task.checkCancellation()
+                try await VoiceRoutePolicy.$requiresSelectedVoice.withValue(true) {
+                    try await output.speak(spoken, rate: rate)
+                }
+            } catch is CancellationError {
+            } catch let error as URLError where error.code == .cancelled {
+            } catch WorkspaceClientError.rejected(code: "speech_route_unverified", message: _) {
+                note = "OpenClaw couldn’t guarantee one provider. Choose a bot voice with Talk set up, or select an on-device voice in Settings › Voice."
             } catch DirectHermesVoiceError.voiceNotSetUp {
                 note = DirectHermesVoiceError.voiceNotSetUp.localizedDescription
-            } catch {}
-            guard let self, self.output === output else { return }
-            if let note, !saidVoiceNote {
+            } catch {
+                if manual != nil { note = Self.unavailable }
+            }
+            // The same cached output may already be serving a subsequent tap.
+            guard !Task.isCancelled, let self, self.output === output else { return }
+            if let note, manual != nil || !saidVoiceNote {
+                failedReply = manual
                 voiceNote = note
-                saidVoiceNote = true
+                if manual == nil { saidVoiceNote = true }
             }
             self.output = nil
             self.reading = nil
@@ -192,6 +222,7 @@ struct ChatReplyReading: View {
     }
 
     var body: some View {
+        let failed = reader.failedReply
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -224,8 +255,19 @@ struct ChatReplyReading: View {
             .onDisappear { model.liveSpeech = nil; reader.reset() }
             .alert("Nothing was read aloud", isPresented: Binding(get: { reader.voiceNote != nil },
                                                                   set: { if !$0 { reader.dismissVoiceNote() } })) {
-                Button("OK") { reader.dismissVoiceNote() }
+                if let failed, !isVoiceActive, !model.isSending,
+                   ChatReplyReader.latestReply(in: model.items) == failed {
+                    Button("Retry") { retry(failed, makeOutput: makeOutput) }
+                    Button("Use system voice once") { retry(failed) { SystemSpeechOutput() } }
+                }
+                Button("Dismiss", role: .cancel) { reader.dismissVoiceNote() }
             } message: { Text(reader.voiceNote ?? "") }
+    }
+
+    private func retry(_ failed: ChatReplyReader.Reply, makeOutput: () -> (any VoiceSpeechOutput)?) {
+        guard !reader.isReading, !isVoiceActive, !model.isSending,
+              ChatReplyReader.latestReply(in: model.items) == failed else { return }
+        reader.toggleSpeaking(failed, rate: rate, makeOutput: makeOutput)
     }
 }
 
@@ -234,7 +276,7 @@ struct ChatReplyReading: View {
 struct ChatSpeakReplyButton: View {
     let model: ChatModel
     let replyReader: ChatReplyReader
-    let makeHostReplySpeech: @MainActor () -> (any VoiceSpeechOutput)?
+    let makeReplySpeech: @MainActor () -> (any VoiceSpeechOutput)?
     let rate: Float
     var inToolbar = false
     @BighelpThemeReader private var theme
@@ -245,11 +287,8 @@ struct ChatSpeakReplyButton: View {
         if isReading || reply != nil {
             let isSending = model.isSending && !isReading
             Button {
-                if isReading {
-                    replyReader.stop()
-                } else if !model.isSending, let reply {
-                    replyReader.toggleSpeaking(reply, rate: rate, makeOutput: makeHostReplySpeech)
-                }
+                replyReader.tapSpeaker(items: model.items, isSending: model.isSending, rate: rate,
+                                       makeOutput: makeReplySpeech)
             } label: {
                 let symbol = isReading ? "speaker.slash.fill" : "speaker.wave.2.fill"
                 if inToolbar {

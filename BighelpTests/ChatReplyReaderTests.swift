@@ -20,7 +20,7 @@ struct ChatReplyReaderTests {
     }
 
     /// An OpenClaw computer with no speech provider reads nothing. Auto TTS says why once while the chat is
-    /// open. Speak still reads, with the phone's own voice, so it has nothing to say.
+    /// open. Manual playback can always be retried.
     @Test func aComputerWithNoVoiceSaysWhyNothingWasRead() async {
         let reader = ChatReplyReader()
         let voice = ReplySpeechSpy()
@@ -39,24 +39,27 @@ struct ChatReplyReaderTests {
         #expect(voice.spoken.count == 2 && reader.voiceNote == nil, "Auto TTS said it twice in one chat")
         // The chat opened again starts over.
         reader.reset()
-        let phone = ReplySpeechSpy()
-        reader.toggleSpeaking(reply("r2", "Answer r2"), with: HostReplySpeechOutput(host: voice, system: phone), rate: 1)
+        reader.toggleSpeaking(reply("r2", "Answer r2"), with: voice, rate: 1)
         await settle()
-        #expect(phone.spoken == ["Answer r2"] && reader.voiceNote == nil)
+        #expect(reader.voiceNote == why && reader.failedReply?.id == "r2")
         reader.reset()
         reader.update(reply: nil, isTurnActive: false, isOn: true, rate: 1) { voice }
         await turn("r3")
         #expect(reader.voiceNote == why)
     }
 
-    /// Any other failure stays quiet, as before. Hermes never says `voiceNotSetUp`.
-    @Test func anotherFailureToReadStaysQuiet() async {
+    @Test func manualFailureAllowsAnExplicitRetry() async {
         let reader = ChatReplyReader()
         let voice = ReplySpeechSpy()
         voice.errorToThrow = WorkspaceClientError.transportUnavailable
         reader.toggleSpeaking(reply("r1", "Hello"), with: voice, rate: 1)
         await settle()
-        #expect(voice.spoken == ["Hello"] && reader.voiceNote == nil && !reader.isReading)
+        #expect(voice.spoken == ["Hello"] && reader.voiceNote != nil && !reader.isReading)
+        #expect(voice.strict == [true])
+        voice.errorToThrow = nil
+        reader.toggleSpeaking(reply("r1", "Hello"), with: voice, rate: 1)
+        await settle()
+        #expect(voice.spoken == ["Hello", "Hello"] && reader.voiceNote == nil && reader.failedReply == nil)
     }
 
     @Test func opensQuietOnWhatTheChatAlreadyHolds() async {
@@ -203,44 +206,59 @@ struct ChatReplyReaderTests {
         #expect(voice.stops == 1)
     }
 
-    @Test func hostReplySpeechFallsBackToSystemWhenOfflineOrErrored() async throws {
-        let offlineSystem = ReplySpeechSpy()
-        let offline = HostReplySpeechOutput(host: nil, system: offlineSystem)
-        try await offline.speak("Offline reply.", rate: 1.1)
-        #expect(offlineSystem.spoken == ["Offline reply."])
-        #expect(offlineSystem.rates == [1.1])
-
-        let failingHost = ReplySpeechSpy()
-        failingHost.errorToThrow = VoiceSessionError.emptyResponse
-        let fallbackSystem = ReplySpeechSpy()
-        let output = HostReplySpeechOutput(host: failingHost, system: fallbackSystem)
-        try await output.speak("Errored reply.", rate: 1)
-        #expect(failingHost.spoken == ["Errored reply."])
-        #expect(fallbackSystem.spoken == ["Errored reply."])
+    @Test func speakerResolvesTheCurrentOutputAtTapTimeAndSkipsUnfinishedTurns() async {
+        let reader = ChatReplyReader()
+        let first = ReplySpeechSpy()
+        let second = ReplySpeechSpy()
+        let items = [message("r1", .assistant, "Earlier."), message("r2", .assistant, "**Newest.**")]
+        reader.tapSpeaker(items: items, isSending: true, rate: 1) { Issue.record("Started mid-turn"); return first }
+        reader.tapSpeaker(items: items, isSending: false, rate: 1) { first }
+        await settle()
+        reader.tapSpeaker(items: items, isSending: false, rate: 1.25) { second }
+        await settle()
+        #expect(first.spoken == ["Newest."] && second.spoken == ["Newest."])
+        #expect(first.strict == [true] && second.strict == [true] && second.rates == [1.25])
     }
 
-    @Test func hostReplySpeechDoesNotFallBackWhenCancelledOrStopped() async {
-        let urlCancelledHost = ReplySpeechSpy()
-        urlCancelledHost.errorToThrow = URLError(.cancelled)
-        let system1 = ReplySpeechSpy()
-        let output1 = HostReplySpeechOutput(host: urlCancelledHost, system: system1)
-        await #expect(throws: CancellationError.self) {
-            try await output1.speak("Cancelled request.", rate: 1)
-        }
-        #expect(system1.spoken.isEmpty, "URLError.cancelled must not fall back to system speech")
+    @Test func missingRouteOffersAChoiceAndANewTurnInvalidatesIt() {
+        let reader = ChatReplyReader()
+        let latest = reply("r1", "Offline reply.")
+        reader.toggleSpeaking(latest, rate: 1.1) { nil }
+        #expect(!reader.isReading && reader.failedReply == latest && reader.voiceNote != nil)
+        reader.update(reply: nil, isTurnActive: true, isOn: false, rate: 1) { nil }
+        #expect(reader.failedReply == nil && reader.voiceNote == nil)
+    }
 
-        let slowHost = ReplySpeechSpy()
-        slowHost.holdsUntilStopped = true
-        slowHost.errorOnStop = VoiceSessionError.emptyResponse
-        let system2 = ReplySpeechSpy()
-        let output2 = HostReplySpeechOutput(host: slowHost, system: system2)
-        let task = Task { try await output2.speak("Stopped mid-flight.", rate: 1) }
+    @Test func cancellationDoesNotReportFailureOrRestart() async {
+        let reader = ChatReplyReader()
+        let output = ReplySpeechSpy()
+        output.errorToThrow = URLError(.cancelled)
+        reader.toggleSpeaking(reply("r1", "Cancelled."), with: output, rate: 1)
         await settle()
-        output2.stop()
-        await #expect(throws: CancellationError.self) {
-            try await task.value
+        #expect(reader.voiceNote == nil && !reader.isReading)
+        output.errorToThrow = nil
+        output.holdsUntilStopped = true
+        output.errorOnStop = VoiceSessionError.emptyResponse
+        reader.toggleSpeaking(reply("r2", "First."), with: output, rate: 1)
+        await settle()
+        reader.stop()
+        reader.toggleSpeaking(reply("r3", "Second."), with: output, rate: 1)
+        await settle()
+        #expect(reader.voiceNote == nil && reader.isReading)
+        #expect(output.spoken == ["Cancelled.", "First.", "Second."])
+        reader.stop()
+    }
+
+    @Test func missingLocalSelectionNeverSendsTextToHost() async {
+        let host = ReplySpeechSpy()
+        let reader = ChatReplyReader()
+        let engine = OnDeviceSpeechEngine(installer: OnDeviceVoiceInstaller(root: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)))
+        let route = OnDeviceRoutedSpeechOutput(host: host, use: .playback, engine: engine) {
+            .init(modelID: "phonon-31m-en", voice: "Zoey")
         }
-        #expect(system2.spoken.isEmpty, "Stopping while host synthesis fails must not fall back to system speech")
+        reader.tapSpeaker(items: [message("r1", .assistant, "Local only.")], isSending: false, rate: 1) { route }
+        await settle()
+        #expect(reader.voiceNote != nil && host.spoken.isEmpty)
     }
 
     /// A card is read by its own words. Its payload is code, and a person hearing a reply should
@@ -415,12 +433,14 @@ final class ReplySpeechSpy: VoiceSpeechOutput {
     var errorOnStop: (any Error)?
     private(set) var spoken: [String] = []
     private(set) var rates: [Float] = []
+    private(set) var strict: [Bool] = []
     private(set) var stops = 0
     private var release: CheckedContinuation<Void, any Error>?
 
     func speak(_ text: String, rate: Float) async throws {
         spoken.append(text)
         rates.append(rate)
+        strict.append(VoiceRoutePolicy.requiresSelectedVoice)
         if let errorToThrow { throw errorToThrow }
         if holdsUntilStopped {
             try await withCheckedThrowingContinuation { release = $0 }

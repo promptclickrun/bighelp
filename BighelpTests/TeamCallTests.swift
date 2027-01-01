@@ -81,6 +81,25 @@ struct TeamCallTests {
         #expect(!TeamCallStopPhrase.matches("stop", phrases: []))
     }
 
+    @Test func localSelectionNeverFallsBackToHostSpeech() async throws {
+        var inherited = 0
+        let host = FakeVoice(name: "host") { _ in }
+        func select(_ choice: OnDeviceVoiceChoices.Choice?) -> any TeamCallVoice {
+            OnDeviceTeamCallVoice.select(choice) { inherited += 1; return host }
+        }
+        for id in ["arthur", UUID().uuidString] {
+            let voice = select(.init(modelID: NeuAccess.modelID, voice: id))
+            let audio = try await voice.synthesize("Hello")
+            #expect(audio == .neuTTS(text: "Hello", voiceID: id))
+        }
+        let missing = select(.init(modelID: "unavailable", voice: "unknown"))
+        await #expect(throws: VoiceSessionError.self) { try await missing.synthesize("Hello") }
+        #expect(inherited == 0)
+        let selected = select(nil)
+        #expect(selected === host)
+        #expect(inherited == 1)
+    }
+
     // MARK: Pipeline
 
     @Test func theNextAudioIsMadeWhileTheCurrentOnePlays() async {
@@ -469,7 +488,7 @@ private final class FakeVoice: TeamCallVoice {
         log("\(name):\(text)")
         if delay > .zero { try await Task.sleep(for: delay) }
         if fails { throw VoiceSessionError.emptyResponse }
-        return TeamCallAudio(data: Data(text.utf8), mimeType: "audio/mpeg")
+        return .clip(data: Data(text.utf8), mimeType: "audio/mpeg")
     }
 }
 
@@ -481,7 +500,8 @@ private final class FakePlayer: TeamCallAudioPlayer {
     private var current: CheckedContinuation<Void, any Error>?
 
     func play(_ audio: TeamCallAudio, onPlayback: @escaping @MainActor (VoicePlaybackEvent) -> Void) async throws {
-        played.append(String(decoding: audio.data, as: UTF8.self))
+        guard case .clip(let data, _) = audio else { throw VoiceSessionError.unsupported }
+        played.append(String(decoding: data, as: UTF8.self))
         onPlayback(.started)
         onPlayback(.level(0.4))
         try await withCheckedThrowingContinuation { continuation in

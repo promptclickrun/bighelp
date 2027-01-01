@@ -843,7 +843,8 @@ final class DirectHermesVoiceSpeechOutput: VoiceSpeechOutput {
         playback.stop()
         let audio = try await synthesize(text)
         guard generation == ownedGeneration else { throw CancellationError() }
-        try await playback.play(audio.data, mimeType: audio.mimeType, onPlayback: onPlayback)
+        guard case .clip(let data, let mimeType) = audio else { throw VoiceSessionError.unsupported }
+        try await playback.play(data, mimeType: mimeType, onPlayback: onPlayback)
     }
 
     /// This profile's voice for `text`, without playing it, so a caller can
@@ -865,7 +866,7 @@ final class DirectHermesVoiceSpeechOutput: VoiceSpeechOutput {
         }
         try Task.checkCancellation()
         let audio = try Self.audio(value)
-        return TeamCallAudio(data: audio.data, mimeType: audio.mimeType)
+        return .clip(data: audio.data, mimeType: audio.mimeType)
     }
 
     func stop() {

@@ -29,6 +29,7 @@ final class VoiceConfigurationRecordingController {
     static let maximumDuration: TimeInterval = 120
     static let maximumBytes = DirectHermesVoiceRecording.maximumHostBytes
 
+    private(set) var recordingLimit = VoiceConfigurationRecordingController.maximumDuration
     private(set) var state: State = .idle
     private(set) var errorMessage: String?
 
@@ -87,7 +88,7 @@ final class VoiceConfigurationRecordingController {
         return "\(source.title) · \(seconds)s · \(ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file))"
     }
 
-    func startRecording() async {
+    func startRecording(limit: TimeInterval? = nil) async {
         guard !isRetired, !isBusy else { return }
         let token = beginReplacement()
         state = .requestingPermission
@@ -118,7 +119,8 @@ final class VoiceConfigurationRecordingController {
                 )
                 recorder.delegate = recorderDelegate
                 recorder.isMeteringEnabled = true
-                guard recorder.prepareToRecord(), recorder.record(forDuration: Self.maximumDuration) else {
+                let duration = min(limit ?? Self.maximumDuration, Self.maximumDuration)
+                guard recorder.prepareToRecord(), recorder.record(forDuration: duration) else {
                     throw RecordingError.couldNotStart
                 }
                 guard accepts(token) else {
@@ -128,6 +130,7 @@ final class VoiceConfigurationRecordingController {
                     try? fileManager.removeItem(at: url)
                     return
                 }
+                recordingLimit = duration
                 self.recorder = recorder
                 sessionClaim = claim
                 activeURL = url
@@ -184,6 +187,60 @@ final class VoiceConfigurationRecordingController {
         }
     }
 
+    /// Local cloning reads a bounded prefix directly from Files. No recorder or host payload.
+    static func importReference(from url: URL) async throws -> [Float] {
+        try Task.checkCancellation()
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let mimeType = try checkedImportType(url, maximumBytes: NeuReference.maximumFileMiB * 1_024 * 1_024)
+        guard ["audio/mp4", "audio/wav", "audio/mpeg", "audio/aac", "audio/flac"].contains(mimeType)
+        else { throw NeuError.recording }
+        // AVAudioFile validates the audio as we decode. No need to measure the entire source.
+        do { return try await NeuReference.decodeFile(url) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw NeuError.recording }
+    }
+
+    private static func checkedImportType(_ url: URL, maximumBytes: Int) throws -> String {
+        let values = try url.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .fileSizeKey,
+            .contentTypeKey,
+        ])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let fileSize = values.fileSize, fileSize > 0 else {
+            throw RecordingError.unsupportedFile
+        }
+        guard values.contentType?.conforms(to: .audio) == true else {
+            throw RecordingError.unsupportedFile
+        }
+        guard fileSize <= maximumBytes else {
+            throw RecordingError.fileTooLarge(maximumBytes)
+        }
+        guard let mimeType = Self.mimeType(for: url) else {
+            throw RecordingError.unsupportedFile
+        }
+
+        return mimeType
+    }
+
+    private static func validateImport(_ url: URL) async throws -> (mimeType: String, duration: TimeInterval) {
+        let mimeType = try checkedImportType(url, maximumBytes: Self.maximumBytes)
+        let asset = AVURLAsset(url: url)
+        async let loadedDuration = asset.load(.duration)
+        async let audioTracks = asset.loadTracks(withMediaType: .audio)
+        let durationValue = try await loadedDuration
+        let tracks = try await audioTracks
+        let duration = durationValue.seconds
+        guard duration.isFinite, duration > 0, duration <= Self.maximumDuration else {
+            throw RecordingError.invalidDuration
+        }
+        guard !tracks.isEmpty else { throw RecordingError.unsupportedFile }
+        try Task.checkCancellation()
+        return (mimeType, duration)
+    }
+
     private func performImport(from url: URL, token: UUID) async {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
@@ -192,37 +249,7 @@ final class VoiceConfigurationRecordingController {
         }
 
         do {
-            let values = try url.resourceValues(forKeys: [
-                .isRegularFileKey,
-                .isSymbolicLinkKey,
-                .fileSizeKey,
-                .contentTypeKey,
-            ])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  let fileSize = values.fileSize, fileSize > 0 else {
-                throw RecordingError.unsupportedFile
-            }
-            guard values.contentType?.conforms(to: .audio) == true else {
-                throw RecordingError.unsupportedFile
-            }
-            guard fileSize <= Self.maximumBytes else {
-                throw RecordingError.fileTooLarge
-            }
-            guard let mimeType = Self.mimeType(for: url) else {
-                throw RecordingError.unsupportedFile
-            }
-
-            let asset = AVURLAsset(url: url)
-            async let loadedDuration = asset.load(.duration)
-            async let audioTracks = asset.loadTracks(withMediaType: .audio)
-            let durationValue = try await loadedDuration
-            let tracks = try await audioTracks
-            let duration = durationValue.seconds
-            guard duration.isFinite, duration > 0, duration <= Self.maximumDuration else {
-                throw RecordingError.invalidDuration
-            }
-            guard !tracks.isEmpty else { throw RecordingError.unsupportedFile }
-            try Task.checkCancellation()
+            let (mimeType, duration) = try await Self.validateImport(url)
             guard accepts(token) else { return }
 
             let data = try Data(contentsOf: url)
@@ -268,7 +295,9 @@ final class VoiceConfigurationRecordingController {
         self.recorder = nil
         recorder.delegate = nil
         if flag {
-            completeRecording(at: activeURL, duration: duration, token: token)
+            // A recorder stopped by its duration limit can already report zero.
+            let elapsed = duration > 0 ? duration : ((try? AVAudioPlayer(contentsOf: activeURL).duration) ?? 0)
+            completeRecording(at: activeURL, duration: elapsed, token: token)
         } else {
             abandonActiveRecording()
             state = .idle
@@ -328,7 +357,7 @@ final class VoiceConfigurationRecordingController {
         do {
             guard accepts(token) else { return }
             let data = try Data(contentsOf: url)
-            guard data.count <= Self.maximumBytes else { throw RecordingError.fileTooLarge }
+            guard data.count <= Self.maximumBytes else { throw RecordingError.fileTooLarge(Self.maximumBytes) }
             guard duration > 0, duration <= Self.maximumDuration + 0.5 else {
                 throw RecordingError.invalidDuration
             }
@@ -418,7 +447,7 @@ private enum RecordingError: Error, LocalizedError {
     case couldNotFinalize
     case noFinalizedRecording
     case unsupportedFile
-    case fileTooLarge
+    case fileTooLarge(Int)
     case invalidDuration
 
     var errorDescription: String? {
@@ -431,8 +460,8 @@ private enum RecordingError: Error, LocalizedError {
             "Record or import audio before transcribing."
         case .unsupportedFile:
             "Choose a supported audio file with a readable audio track."
-        case .fileTooLarge:
-            "Choose audio no larger than 25 MiB."
+        case .fileTooLarge(let bytes):
+            "Choose audio no larger than \(bytes / (1_024 * 1_024)) MiB."
         case .invalidDuration:
             "Choose audio between one moment and two minutes long."
         }

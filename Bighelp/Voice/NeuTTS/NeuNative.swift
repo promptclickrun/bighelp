@@ -47,11 +47,16 @@ struct NeuNative: NeuRuntime {
 
     func encode(_ samples: [Float], transcript: String, language: String) throws -> Data {
         guard hasEncoder, languages.contains(language) else { throw NeuError.unavailable }
+        guard NeuReferenceAudio.accepts(samples) else { throw NeuError.reference }
+        try Task.checkCancellation()
         return try withModel { model in
             try temporary { output in
                 let encoder = folder.appendingPathComponent("neutts-voice-encoder-q8_0.gguf")
-                guard neutts_voice_create(model, encoder.path, samples, samples.count, 16000, transcript,
-                                          language, output.path) == NEUTTS_OK else { throw NeuError.recording }
+                try Task.checkCancellation()
+                guard neutts_voice_create(model, encoder.path, samples, samples.count,
+                                          Int32(NeuReferenceAudio.sampleRate), transcript,
+                                          language, output.path) == NEUTTS_OK else { throw NeuError.reference }
+                try Task.checkCancellation()
                 return try Data(contentsOf: output)
             }
         }

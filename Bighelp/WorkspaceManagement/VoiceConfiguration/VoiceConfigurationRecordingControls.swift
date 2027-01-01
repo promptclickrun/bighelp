@@ -45,11 +45,11 @@ struct VoiceConfigurationRecordingControls: View {
         case .recording(let startedAt):
             TimelineView(.periodic(from: startedAt, by: 1)) { context in
                 let elapsed = min(
-                    VoiceConfigurationRecordingController.maximumDuration,
+                    controller.recordingLimit,
                     max(0, context.date.timeIntervalSince(startedAt))
                 )
                 Label(
-                    "Recording · \(Int(elapsed.rounded(.down)))s of 120s",
+                    "Recording · \(Int(elapsed.rounded(.down)))s of \(Int(controller.recordingLimit))s",
                     systemImage: "record.circle.fill"
                 )
                 .foregroundStyle(.red)

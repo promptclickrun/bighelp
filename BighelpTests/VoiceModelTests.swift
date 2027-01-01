@@ -961,6 +961,29 @@ struct LocalVoiceTurnTests {
         #expect(AVAudioApplication.shared.recordPermission == original)
     }
 
+    @Test(arguments: [13, 20, 25, 121])
+    func localReferenceUsesOnlyTheFirstTwentySeconds(seconds: Int) async throws {
+        let permission = AVAudioApplication.shared.recordPermission
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let prefix = Array(repeating: Float(0.25), count: min(seconds, 20) * 16_000)
+        let tail = Array(repeating: Float(-0.8), count: max(0, seconds - 20) * 16_000)
+        try OnDeviceSpeechEngine.wav(prefix + tail, sampleRate: 16_000).write(to: file)
+
+        let clip = try await VoiceConfigurationRecordingController.importReference(from: file)
+        #expect(clip.count == prefix.count)
+        #expect(clip.allSatisfy { $0 > 0.24 && $0 < 0.26 })
+        #expect(AVAudioApplication.shared.recordPermission == permission)
+    }
+
+    @Test func cancelledReferenceImportSkipsFileAccess() async {
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await VoiceConfigurationRecordingController.importReference(from: URL(filePath: "/missing.wav"))
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
     @Test func corruptPackCannotLoad() {
         #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.unpack(Data([1, 2])) }
         #expect(throws: TinyRecognizer.Failure.self) { try TinyPack.vad.verify(Data(count: TinyPack.vad.size)) }

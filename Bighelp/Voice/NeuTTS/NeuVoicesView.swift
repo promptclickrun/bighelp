@@ -316,6 +316,8 @@ private struct NeuReferenceView: View {
     @State private var samples = [Float]()
     @State private var candidate: NeuVoice?
     @State private var player = NeuPlayer()
+    @State private var referencePlayer = AVAudioPlayerVoicePlayback(use: .playback)
+    @State private var playingReference = false
     @State private var work: Task<Void, Never>?
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
@@ -331,7 +333,9 @@ private struct NeuReferenceView: View {
             if consent {
                 Section("Reference · " + language) {
                     if samples.isEmpty {
-                        Text("Import or record 5–8 seconds of clean speech. Bighelp downloads missing language data and transcribes on this device.")
+                        Text("Use up to 20 seconds of clear speech. For best results, aim for 5–8 seconds. Longer recordings use the first 20 seconds.")
+                        Text("Import audio files up to \(NeuReference.maximumFileMiB) MiB. Bighelp downloads missing language data and transcribes on this device.")
+                            .font(.footnote)
                         if capture.state == .idle {
                             // Separate Form rows. Import must never request microphone access.
                             Button { importing = true } label: {
@@ -339,18 +343,26 @@ private struct NeuReferenceView: View {
                             }
                             .accessibilityIdentifier("voice.configuration.recording-import")
                             Button {
-                                Task { await capture.startRecording() }
+                                Task { await capture.startRecording(limit: TimeInterval(NeuReferenceAudio.maximumSeconds)) }
                             } label: { Label("Record", systemImage: "mic.fill") }
                             .disabled(importing)
                             .accessibilityIdentifier("voice.configuration.recording-start")
                             if let message = capture.errorMessage { Text(message) }
                         } else {
                             VoiceConfigurationRecordingControls(controller: capture, canPrepareRecording: false,
-                                canTranscribe: false, onImport: {}, onTranscribe: transcribe)
+                                canTranscribe: false, onImport: {}, onTranscribe: { transcribe() })
                         }
                     } else {
+                        if samples.count == NeuReferenceAudio.maximumSamples {
+                            Text("Using the first 20 seconds. Check that the transcript includes only those words.")
+                                .accessibilityIdentifier("voice.neu.reference-prefix")
+                        } else if samples.count < 3 * NeuReferenceAudio.sampleRate {
+                            Text("Very short clips may sound less like the speaker.")
+                        }
+                        Button("Play reference clip") { playReference() }
+                            .accessibilityIdentifier("voice.neu.reference-play")
                         TextField("Voice name", text: $name)
-                        TextField("Exact words in the recording", text: $transcript, axis: .vertical)
+                        TextField("Exact words in this clip", text: $transcript, axis: .vertical)
                             .accessibilityIdentifier("voice.neu.transcript")
                         if transcript.isEmpty && work == nil {
                             Button("Retry local transcription") { transcribe() }
@@ -372,6 +384,13 @@ private struct NeuReferenceView: View {
                 if let progress {
                     ProgressView(progress < 1 ? "Preparing local transcription…" : "Transcribing…", value: progress)
                     Button("Enter words manually") { cancelTranscription() }
+                } else if playingReference {
+                    Button("Stop reference playback") {
+                        work?.cancel()
+                        work = nil
+                        playingReference = false
+                        referencePlayer.stop()
+                    }
                 } else if work != nil { ProgressView() }
                 Button("Start over") { reset() }
             }
@@ -382,7 +401,9 @@ private struct NeuReferenceView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
             guard consent, phase != .background else { return }
             switch result {
-            case .success(let url): capture.importRecording(from: url)
+            case .success(let url):
+                guard capture.state == .idle, samples.isEmpty else { return }
+                transcribe(importing: url)
             case .failure(let failure):
                 if (failure as? CocoaError)?.code != .userCancelled { error = "Couldn’t open this audio file." }
             }
@@ -404,7 +425,7 @@ private struct NeuReferenceView: View {
         error = nil
         work = Task {
             defer { if !Task.isCancelled { work = nil } }
-            do { try await body() }
+            do { try Task.checkCancellation(); try await body() }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
@@ -419,6 +440,8 @@ private struct NeuReferenceView: View {
     private func reset() {
         cancelTranscription()
         player.stop()
+        referencePlayer.stop()
+        playingReference = false
         capture.cancel()
         samples = []
         candidate = nil
@@ -427,15 +450,30 @@ private struct NeuReferenceView: View {
         error = nil
     }
 
-    private func transcribe() {
+    private func playReference() {
+        guard consent, work == nil else { return }
+        run {
+            playingReference = true
+            defer { if !Task.isCancelled { playingReference = false } }
+            let wav = OnDeviceSpeechEngine.wav(samples, sampleRate: NeuReferenceAudio.sampleRate)
+            try await referencePlayer.play(wav, mimeType: "audio/wav")
+        }
+    }
+
+    private func transcribe(importing url: URL? = nil) {
         guard work == nil, consent else { return }
         let token = UUID()
         attempt = token
         run {
             if samples.isEmpty {
-                let recording = try capture.finalizedRecording()
-                capture.cancel()
-                let audio = try await NeuReference.decode(recording)
+                let audio: [Float]
+                if let url {
+                    audio = try await VoiceConfigurationRecordingController.importReference(from: url)
+                } else {
+                    let recording = try capture.finalizedRecording()
+                    capture.cancel()
+                    audio = try await NeuReference.decode(recording)
+                }
                 try Task.checkCancellation()
                 samples = audio
             }

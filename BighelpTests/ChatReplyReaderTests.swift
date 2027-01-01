@@ -433,6 +433,7 @@ final class ReplySpeechSpy: VoiceSpeechOutput {
     var errorOnStop: (any Error)?
     private(set) var spoken: [String] = []
     private(set) var rates: [Float] = []
+    private(set) var strict: [Bool] = []
     private(set) var stops = 0
     private var release: CheckedContinuation<Void, any Error>?
 

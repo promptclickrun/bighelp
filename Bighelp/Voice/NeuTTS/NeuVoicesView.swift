@@ -2,15 +2,115 @@ import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Uses the same per-agent provider list and Save action as Phonon.
+struct NeuProviderRows: View {
+    let store: VoiceSettingsStore
+    let choose: () -> Void
+    @AppStorage("bighelp.neu.license.1.1.63e0677") private var licensed = false
+    @State private var confirming = false
+    @State private var removing = false
+    @State private var checked = false
+    @State private var installed = false
+    @State private var voiceName = ""
+    @State private var fraction = 0.0
+    @State private var transfer = UUID()
+    @State private var work: Task<Void, Never>?
+    @State private var failed = false
+
+    var body: some View {
+        LabeledContent("Model", value: "NeuTTS Mini 1")
+            .task(id: store.voiceID) { await refresh() }
+        if work != nil {
+            ProgressView("Downloading NeuTTS Mini 1…", value: fraction)
+            Button("Cancel download") { cancel() }
+        } else if !checked {
+            ProgressView("Checking voice data…")
+        } else if installed {
+            Button(action: choose) {
+                LabeledContent("Voice", value: voiceName.isEmpty ? "Choose a voice" : voiceName)
+                    .contentShape(.rect)
+            }
+            .accessibilityIdentifier("voice.settings.on-device-voice")
+            Button("Remove from this device", role: .destructive) { removing = true }
+                .confirmationDialog("Remove downloaded speech data?", isPresented: $removing) {
+                    Button("Remove", role: .destructive) {
+                        Task {
+                            do { try await NeuInstall.shared.remove(); await refresh() }
+                            catch { failed = true }
+                        }
+                    }
+                } message: { Text("Your saved voices stay on this device. Download again to use them.") }
+        } else {
+            Button {
+                if licensed { download() } else { confirming = true }
+            } label: {
+                Label(failed ? "Retry download" : "Download voice (80 MB)", systemImage: "arrow.down.circle")
+            }
+            .accessibilityIdentifier("voice.settings.on-device-download")
+            .confirmationDialog("Download NeuTTS Mini 1?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Agree and download") { licensed = true; download() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("I agree to the NeuTTS Open License 1.1 and have permission to use this model. Bighelp downloads speech data from GitHub, including extras when I use Japanese or create a voice.")
+            }
+            Text("Includes 20 synthetic voices. Works offline after download.")
+                .font(.footnote)
+        }
+        if failed { Text("Check your connection and storage, then try again.") }
+        if let terms = Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") {
+            NavigationLink("License and notices") {
+                ScrollView {
+                    Text((try? String(contentsOf: terms, encoding: .utf8)) ?? "License unavailable")
+                        .font(.footnote).textSelection(.enabled).padding()
+                }.navigationTitle("NeuTTS Mini 1")
+            }
+        }
+    }
+
+    private func refresh() async {
+        let id = store.voiceID
+        let runtime = try? await NeuInstall.shared.resolve()
+        var name: String?
+        if let runtime, !id.isEmpty, let voice = try? await NeuAccess.voice(id, runtime: runtime),
+           runtime.languages.contains(voice.language) { name = voice.name }
+        guard !Task.isCancelled, store.voiceID == id, store.providerID == NeuAccess.providerID else { return }
+        store.neuReadyID = name == nil ? nil : id
+        voiceName = name ?? ""
+        installed = runtime != nil
+        checked = true
+    }
+
+    private func cancel() {
+        transfer = UUID()
+        work?.cancel()
+        work = nil
+    }
+
+    private func download() {
+        cancel()
+        let token = transfer
+        fraction = 0
+        failed = false
+        work = Task {
+            defer { if transfer == token { work = nil } }
+            do {
+                _ = try await NeuInstall.shared.prepare(encoder: false, japanese: false) { value in
+                    Task { @MainActor in
+                        if token == transfer { fraction = max(fraction, value) }
+                    }
+                }
+                await refresh()
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
 struct NeuVoicesView: View {
-    let computer: String
-    let agentID: String
+    let store: VoiceSettingsStore
     @State private var runtime: (any NeuRuntime)?
     private enum Intent {
         case select(String), preview(String), create
     }
-    @AppStorage("bighelp.neu.license.1.1.63e0677") private var licensed = false
-    @State private var confirming = false
     @State private var creating = false
     @State private var pending: Intent?
     @State private var requestedLanguage = "en"
@@ -19,7 +119,7 @@ struct NeuVoicesView: View {
     @State private var transfer = UUID()
     @State private var language = "en"
     @State private var voices = [NeuVoice]()
-    @State private var current: String?
+    private var current: String? { store.voiceID.isEmpty ? nil : store.voiceID }
     @State private var preview = NeuPlayer()
     @State private var work: Task<Void, Never>?
     @State private var rename: NeuVoice?
@@ -31,36 +131,14 @@ struct NeuVoicesView: View {
 
     var body: some View {
         Form {
-            Section("On-device speech") {
-                Text(runtime == nil ? "Choose a voice to download speech on this device (about 80 MB)." :
-                    "Ready for offline playback. Choose a voice to use it.")
-                Text("Bighelp downloads only what you need from GitHub. Japanese adds 107 MB. Creating a voice adds up to 49 MB plus local transcription. Your audio stays on this device.")
-                    .font(.footnote)
-                if let terms = Bundle.main.url(forResource: "NeuTerms", withExtension: "txt") {
-                    NavigationLink("NeuTTS Open License 1.1 and notices") {
-                        ScrollView {
-                            Text((try? String(contentsOf: terms, encoding: .utf8)) ?? "License unavailable")
-                                .font(.footnote).textSelection(.enabled).padding()
-                        }.navigationTitle("NeuTTS Mini 1")
-                    }
-                }
-            }
-            if current != nil {
-                Section {
-                    Button("Use the computer’s voice") {
-                        stop()
-                        OnDeviceVoiceChoices.shared.set(nil, computer: computer, agentID: agentID)
-                        current = nil
-                    }
-                } footer: {
-                    Text("Your computer’s speech provider may charge for playback.")
-                }
-            }
             Section("Synthetic voices") {
                 Picker("Language", selection: $language) {
                     ForEach(languages, id: \.self) { code in
                         Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(code)
                     }
+                }
+                if language == "ja", runtime?.languages.contains("ja") != true {
+                    Text("Using a Japanese voice downloads 107 MB once.").font(.footnote)
                 }
                 ForEach(NeuPreset.all.filter { $0.language == language }) { preset in
                     row(preset.id, preset.id.capitalized)
@@ -75,6 +153,7 @@ struct NeuVoicesView: View {
                                 Task {
                                     do {
                                         try await NeuLibrary.shared.remove(voice.id)
+                                        if current == voice.id { store.neuReadyID = nil }
                                         await refresh()
                                     } catch { self.error = error.localizedDescription }
                                 }
@@ -82,47 +161,38 @@ struct NeuVoicesView: View {
                             Button("Rename") { name = voice.name; rename = voice }
                         }
                 }
+                if runtime?.hasEncoder != true {
+                    Text("Creating a voice downloads 49 MB plus any missing transcription data.").font(.footnote)
+                }
                 Button("Create a synthetic voice") { request(.create, language) }
                     .accessibilityIdentifier("voice.neu.create")
             }
             if work != nil && !installing { Button("Stop preview") { stop() } }
             if let error { Text(error) }
-            if licensed && pending != nil && !installing && !confirming {
+            if pending != nil && !installing {
                 Button("Retry setup") { resumeSetup() }
                     .accessibilityIdentifier("voice.neu.retry")
             }
             if let current, UUID(uuidString: current) != nil, !voices.contains(where: { $0.id == current }) {
                 Text("This voice was deleted. Choose another voice to resume speech.")
             }
-            Section("Storage") {
-                Button("Remove downloaded speech data", role: .destructive) {
-                    stop()
-                    pending = nil
-                    Task {
-                        do { try await NeuInstall.shared.remove(); runtime = nil }
-                        catch { self.error = error.localizedDescription }
-                    }
-                }
-            }
+            if let message = store.errorMessage { Text(message) }
+            Text("Choose a voice, then tap Save to use it for this bot.").font(.footnote)
             Section("Credits") {
                 Link("Recordings and licenses", destination: URL(string: "https://github.com/neuphonic/neutts/blob/dfd1c3c88297c190f69ca6b7f7b3431373a211fa/neutts/voices/VOICES.md")!)
             }
         }
-        .disabled(installing)
+        .disabled(installing || store.isSaving)
         .navigationTitle("NeuTTS Mini 1")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                VoiceSettingsSaveButton(store: store) { stop() }.disabled(installing)
+            }
+        }
         .navigationDestination(isPresented: $creating) {
             if let runtime {
                 NeuReferenceView(runtime: runtime, language: requestedLanguage, select: select)
             }
-        }
-        .confirmationDialog("Set up on-device speech?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Agree and continue") {
-                licensed = true
-                resumeSetup()
-            }
-            Button("Cancel", role: .cancel) { pending = nil }
-        } message: {
-            Text("I agree to the NeuTTS Open License 1.1 and have permission to use this model. Bighelp can download missing speech data for my selections.")
         }
         .safeAreaInset(edge: .bottom) {
             if installing {
@@ -156,11 +226,11 @@ struct NeuVoicesView: View {
         stop()
         pending = intent
         requestedLanguage = code
-        if licensed { resumeSetup() } else { confirming = true }
+        resumeSetup()
     }
 
     private func resumeSetup() {
-        guard licensed, let intent = pending else { return }
+        guard let intent = pending else { return }
         stop()
         let token = transfer
         let code = requestedLanguage
@@ -202,25 +272,23 @@ struct NeuVoicesView: View {
             Button { request(.select(id), code) } label: {
                 Label(title, systemImage: id == current ? "checkmark.circle.fill" : "circle")
             }
+            .accessibilityIdentifier("voice.neu." + id)
+            .accessibilityAddTraits(id == current ? .isSelected : [])
             Spacer()
             Button { request(.preview(id), code) } label: { Image(systemName: "play.circle") }
                 .accessibilityLabel("Preview " + title)
         }
-        .accessibilityIdentifier("voice.neu." + id)
         .buttonStyle(.borderless)
     }
 
     private func select(_ id: String) {
         guard runtime != nil else { return }
         stop()
-        OnDeviceVoiceChoices.shared.set(.init(modelID: NeuAccess.modelID, voice: id),
-                                        computer: computer, agentID: agentID)
-        current = id
+        store.voiceID = id
+        store.neuReadyID = id
     }
 
     private func refresh() async {
-        let choice = OnDeviceVoiceChoices.shared.choice(computer: computer, agentID: agentID)
-        current = choice?.modelID == NeuAccess.modelID ? choice?.voice : nil
         do { voices = try await NeuLibrary.shared.voices() } catch { self.error = error.localizedDescription }
     }
 
@@ -290,7 +358,7 @@ private struct NeuReferenceView: View {
                         Button("Preview synthetic voice") { preview() }
                             .disabled(name.isEmpty || transcript.isEmpty)
                         if let candidate {
-                            Button("Save and select") {
+                            Button("Save voice and select") {
                                 run {
                                     try await NeuLibrary.shared.save(candidate)
                                     try Task.checkCancellation()

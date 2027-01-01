@@ -114,6 +114,7 @@ protocol NeuRuntime: Sendable {
 
 enum NeuAccess {
     static let modelID = "neutts-mini-1"
+    static let providerID = "device-" + modelID
 }
 
 extension NeuAccess {

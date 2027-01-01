@@ -94,6 +94,7 @@ enum VoiceSettingsError: Error {
 final class VoiceSettingsStore {
     let agentID: String
     private(set) var providerID = ""
+    var neuReadyID: String?
     var voiceID = "" { didSet { if voiceID != oldValue { edited() } } }
     var apiKey = "" { didSet { if apiKey != oldValue { edited() } } }
     var model = "" { didSet { if model != oldValue { edited() } } }
@@ -197,7 +198,8 @@ final class VoiceSettingsStore {
                   || !selectedTranscriptionProviderNeedsKey
                   || selectedTranscriptionProvider?.apiKeyConfigured == true
                   || !normalizedTranscriptionKey.isEmpty,
-              selectedProvider.kind != .onThisDevice || isOnDeviceReady(selectedProvider.id)
+              selectedProvider.kind != .onThisDevice || (selectedProvider.id == NeuAccess.providerID
+                  ? neuReadyID == normalizedVoice : isOnDeviceReady(selectedProvider.id))
         else { return false }
         return providerID != configuration.providerID || changedVoice || changedModel != nil
             || changedServerURL != nil || !normalizedKey.isEmpty || changedTranscriptionProvider

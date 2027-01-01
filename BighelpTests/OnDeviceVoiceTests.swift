@@ -109,6 +109,28 @@ struct OnDeviceVoiceSettingsTests {
         #expect(loaded.providerID == "openai")
     }
 
+    @Test func localSyntheticSpeechNeedsAnAvailableRuntimeAndExplicitSave() async throws {
+        let (client, host, choices) = try make()
+        let store = VoiceSettingsStore(agentID: "finance", client: client)
+        await store.load()
+        let offered = store.configuration?.providers.contains { $0.id == NeuAccess.providerID } == true
+        #expect(offered == (NeuInstall.available && NeuInstall.downloadEnabled && NeuPreset.all.count == 20))
+        store.selectProvider(NeuAccess.providerID)
+        if offered {
+            #expect(!store.canSave)
+            store.voiceID = "arthur"
+            #expect(!store.canSave)
+            store.neuReadyID = "arthur"
+            #expect(store.canSave)
+            store.voiceID = "nora"
+            #expect(!store.canSave)
+        } else {
+            #expect(store.providerID == "openai")
+        }
+        #expect(choices.choice(computer: "computer-a", agentID: "finance") == nil)
+        #expect(try await host.load(agentID: "finance").providerID == "openai")
+    }
+
     @Test func choosingThisDevicesVoiceIsSavedOnTheDeviceForThatAgentOnly() async throws {
         let (client, host, choices) = try make()
         let loaded = try await client.load(agentID: "finance")

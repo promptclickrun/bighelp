@@ -1,6 +1,6 @@
 # Take turns with local transcription
 
-Settings → Voice → Take turns → Listens with → TinyASR. Choosing TinyASR, a language or an alternate pack starts setup. Cancel or retry on that page.
+Settings → Voice → Take turns → Listens with → TinyASR. Choose a language, tap Download if needed, then Save dictation. Browsing never starts a download.
 All 38 recognition packs at the pinned revision are available on demand. The engine lists
 94 distinct codes including scripts and dialects. English, Persian and Bengali have a second picker
 for overlapping packs. English still defaults to the English, Spanish, Italian and Portuguese pack.

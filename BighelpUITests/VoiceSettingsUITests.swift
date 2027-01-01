@@ -4,7 +4,7 @@ import XCTest
 /// on-device Phonon voice (#649) and the Advanced section. `BIGHELP_VOICE_EVIDENCE` saves screenshots there.
 final class VoiceSettingsUITests: BighelpUITestCase {
     @MainActor
-    func testOfflinePackAndInterimOptInAreReachable() {
+    func testOfflinePackAndInterimOptInAreReachableWithoutDownloading() {
         let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
         XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
         openVoiceSettings(app)
@@ -18,7 +18,14 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         for _ in 0..<8 where !pack.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(pack.isHittable)
         XCTAssertLessThanOrEqual(pack.frame.maxX, app.windows.firstMatch.frame.maxX)
-        if pack.label == "Cancel download" { pack.tap() }
+        XCTAssertNotEqual(pack.label, "Cancel download")
+        if ProcessInfo.processInfo.environment["BIGHELP_TEST_TINY_DOWNLOAD"] == "1" {
+            pack.tap()
+            let saveDictation = app.buttons["voice.settings.tiny-save"]
+            XCTAssertTrue(saveDictation.waitForExistence(timeout: 300))
+            if saveDictation.isEnabled { saveDictation.tap() }
+            XCTAssertFalse(saveDictation.isEnabled)
+        }
         let updates = app.switches["voice.settings.speak-interim"]
         for _ in 0..<8 where !updates.isHittable { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(updates.isHittable)
@@ -38,16 +45,34 @@ final class VoiceSettingsUITests: BighelpUITestCase {
         let app = launch("light", extra: ["-loopdy.voice.conversation-mode", "turnBased"])
         XCTAssertTrue(app.buttons["chat.attachment"].waitForExistence(timeout: 15))
         openVoiceSettings(app)
-        let local = app.buttons["voice.settings.neutts"]
-        for _ in 0..<12 where !local.isHittable { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(local.isHittable)
+        let provider = app.buttons["voice.settings.provider"]
+        for _ in 0..<12 where !provider.isHittable { app.swipeUp(velocity: .slow) }
+        provider.tap()
+        let local = app.buttons["voice.provider.device-neutts-mini-1"]
+        XCTAssertTrue(local.waitForExistence(timeout: 10))
         local.tap()
+        let download = app.buttons["voice.settings.on-device-download"]
+        let voices = app.buttons["voice.settings.on-device-voice"]
+        for _ in 0..<6 where !download.isHittable && !voices.isHittable { app.swipeUp(velocity: .slow) }
+        if download.isHittable {
+            XCTAssertFalse(app.buttons["voice.settings.save"].isEnabled)
+            download.tap()
+            let agree = app.buttons["Agree and download"]
+            if agree.waitForExistence(timeout: 3) { agree.tap() }
+        }
+        XCTAssertTrue(voices.waitForExistence(timeout: 300))
+        voices.tap()
         XCTAssertFalse(app.buttons["Import model folder"].exists)
+        let first = app.buttons["voice.neu.arthur"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        (first.isSelected ? app.buttons["voice.neu.nora"] : first).tap()
+        let save = app.buttons["voice.settings.save"]
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 30))
+        save.tap()
+        XCTAssertTrue(save.wait(for: \.label, toEqual: "Saved", timeout: 20))
         let create = app.buttons["voice.neu.create"]
         for _ in 0..<8 where !create.isHittable { app.swipeUp(velocity: .slow) }
         create.tap()
-        let agree = app.buttons["Agree and continue"]
-        if agree.waitForExistence(timeout: 3) { agree.tap() }
         let consent = app.switches["voice.neu.consent"]
         XCTAssertTrue(consent.waitForExistence(timeout: 300))
         consent.switches.firstMatch.tap()

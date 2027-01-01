@@ -72,6 +72,7 @@ final class OnDeviceVoiceSettingsClient: VoiceSettingsClient {
     private let choices: OnDeviceVoiceChoices
     private let engine: OnDeviceSpeechEngine
     private let models: [OnDeviceVoiceModel]
+    private let supportsNeu = NeuInstall.available && NeuInstall.downloadEnabled && NeuPreset.all.count == 20
     /// The computer's revision behind each merged one this client handed out.
     private var hostRevisions: [String: String] = [:]
 
@@ -91,14 +92,21 @@ final class OnDeviceVoiceSettingsClient: VoiceSettingsClient {
 
     func update(agentID: String, settings: VoiceSettingsUpdate) async throws -> VoiceSettingsConfiguration {
         guard let hostRevision = hostRevisions[settings.expectedRevision] else { throw VoiceSettingsError.conflict }
-        if let model = models.first(where: { $0.providerID == settings.providerID }) {
+        let model = models.first { $0.providerID == settings.providerID }
+        let isNeu = settings.providerID == NeuAccess.providerID
+        if isNeu || model != nil {
+            if isNeu {
+                guard supportsNeu else { throw NeuError.unavailable }
+                _ = try await localReference(settings.voiceID)
+            }
+            let modelID = model?.id ?? NeuAccess.modelID
             let hostConfiguration = try await host.load(agentID: agentID)
             let current = merged(hostConfiguration, agentID: agentID)
             guard current.revision == settings.expectedRevision else { throw VoiceSettingsError.conflict }
-            let voice = settings.voiceID.isEmpty ? model.defaultVoice : settings.voiceID
+            let voice = settings.voiceID.isEmpty ? (model?.defaultVoice ?? "") : settings.voiceID
             if settings.transcription == nil {
-                choices.set(.init(modelID: model.id, voice: voice), computer: computer, agentID: agentID)
-                return merged(try await host.load(agentID: agentID), agentID: agentID)
+                choices.set(.init(modelID: modelID, voice: voice), computer: computer, agentID: agentID)
+                return merged(hostConfiguration, agentID: agentID)
             }
             guard let hostProvider = hostConfiguration.providers.first(
                 where: { $0.id == hostConfiguration.providerID }
@@ -113,7 +121,7 @@ final class OnDeviceVoiceSettingsClient: VoiceSettingsClient {
                 transcription: settings.transcription
             )
             let saved = try await host.update(agentID: agentID, settings: forwarded)
-            choices.set(.init(modelID: model.id, voice: voice), computer: computer, agentID: agentID)
+            choices.set(.init(modelID: modelID, voice: voice), computer: computer, agentID: agentID)
             return merged(saved, agentID: agentID)
         }
         let forwarded = VoiceSettingsUpdate(expectedRevision: hostRevision, providerID: settings.providerID,
@@ -125,7 +133,19 @@ final class OnDeviceVoiceSettingsClient: VoiceSettingsClient {
         return merged(saved, agentID: agentID)
     }
 
+    private func localReference(_ id: String) async throws -> (any NeuRuntime, NeuVoice) {
+        let runtime = try await NeuInstall.shared.resolve()
+        let voice = try await NeuAccess.voice(id, runtime: runtime)
+        guard runtime.languages.contains(voice.language) else { throw NeuError.unavailable }
+        return (runtime, voice)
+    }
+
     func playSample(agentID: String) async throws {
+        if let choice = choices.choice(computer: computer, agentID: agentID), choice.modelID == NeuAccess.modelID {
+            let (runtime, voice) = try await localReference(choice.voice)
+            try await NeuPlayer().play(NeuAccess.sample(voice.language), voice: voice, runtime: runtime, use: .playback)
+            return
+        }
         guard let choice = choices.choice(computer: computer, agentID: agentID),
               let model = models.first(where: { $0.id == choice.modelID }) else {
             return try await host.playSample(agentID: agentID)
@@ -143,15 +163,22 @@ final class OnDeviceVoiceSettingsClient: VoiceSettingsClient {
     private func merged(_ base: VoiceSettingsConfiguration, agentID: String) -> VoiceSettingsConfiguration {
         let choice = choices.choice(computer: computer, agentID: agentID)
         let chosen = models.first { $0.id == choice?.modelID }
-        let local = models.map { model in
+        var local = models.map { model in
             VoiceProviderConfiguration(
                 id: model.providerID, title: model.title,
                 voiceID: model == chosen ? choice?.voice ?? model.defaultVoice : model.defaultVoice,
                 apiKeyConfigured: false, kind: .onThisDevice, hasVoice: true, needsAPIKey: false)
         }
+        let selectedNeu = supportsNeu && choice?.modelID == NeuAccess.modelID
+        if supportsNeu {
+            local.append(VoiceProviderConfiguration(
+                id: NeuAccess.providerID, title: "NeuTTS Mini 1",
+                voiceID: selectedNeu ? (choice?.voice ?? "") : "",
+                apiKeyConfigured: false, kind: .onThisDevice, hasVoice: true, needsAPIKey: false))
+        }
         let revision = base.revision + "|" + (choice.map { "\($0.modelID)/\($0.voice)" } ?? "")
         hostRevisions[revision] = base.revision
-        return VoiceSettingsConfiguration(revision: revision, providerID: chosen?.providerID ?? base.providerID,
+        return VoiceSettingsConfiguration(revision: revision, providerID: selectedNeu ? NeuAccess.providerID : chosen?.providerID ?? base.providerID,
                                           providers: local + base.providers,
                                           transcriptionProviderID: base.transcriptionProviderID,
                                           transcriptionProviders: base.transcriptionProviders)

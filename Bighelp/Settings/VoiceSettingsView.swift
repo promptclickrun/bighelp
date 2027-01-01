@@ -110,14 +110,6 @@ struct VoiceSettingsView: View {
                                     computer: computer, agentID: editedAgentID, store: store,
                                     page: $page, focusedField: $focusedField)
             speechProvider
-            if NeuInstall.available, showsSpeechProvider, let computer, let editedAgentID {
-                Section("On this device") {
-                    NavigationLink("NeuTTS Mini 1") {
-                        NeuVoicesView(computer: computer, agentID: editedAgentID)
-                    }
-                    .accessibilityIdentifier("voice.settings.neutts")
-                }
-            }
             #if os(iOS) && !targetEnvironment(macCatalyst)
             // Only an iPhone connects to CarPlay, and the car is a voice chat.
             if UIDevice.current.userInterfaceIdiom == .phone { CarPlaySettingsSection() }
@@ -222,7 +214,7 @@ private struct VoicePreferenceSections: View {
         )
     }
 
-    @State private var prepareTiny = false
+    @State private var choosingTiny = false
     @AppStorage("bighelp.voice.speakInterim") private var speakInterim = false
 
     private var voice: Binding<String> {
@@ -292,11 +284,11 @@ private struct VoicePreferenceSections: View {
             }
         }
         .accessibilityIdentifier("settings.chat.voice-mode")
-        Picker("Listens with", selection: Binding(
-            get: { settings.voiceTranscription },
+        Picker("Listens with", selection: Binding<VoiceTranscriptionSource>(
+            get: { choosingTiny ? .tinyASR : settings.voiceTranscription },
             set: { value in
-                prepareTiny = value == .tinyASR
-                settings.voiceTranscription = value
+                choosingTiny = value == .tinyASR
+                if !choosingTiny { settings.voiceTranscription = value }
             }
         )) {
             ForEach(VoiceTranscriptionSource.allCases) { option in
@@ -304,8 +296,9 @@ private struct VoicePreferenceSections: View {
             }
         }
         .accessibilityIdentifier("voice.settings.transcription")
-        if settings.voiceTranscription == .tinyASR { TinyPackRows(prepare: $prepareTiny) }
-        if settings.voiceTranscription == .hermes, let store {
+        if choosingTiny || settings.voiceTranscription == .tinyASR {
+            TinyPackRows(source: $settings.voiceTranscription)
+        } else if settings.voiceTranscription == .hermes, let store {
             VoiceSettingsTranscriptionRows(
                 store: store, page: $page, focusedField: $focusedField
             )
@@ -455,7 +448,9 @@ struct VoiceSettingsEditor: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("voice.settings.provider-summary")
             }
-            if let selected, let model = OnDeviceVoiceModel.model(providerID: selected.id) {
+            if selected?.id == NeuAccess.providerID {
+                NeuProviderRows(store: store) { open(.onDeviceVoice) }
+            } else if let selected, let model = OnDeviceVoiceModel.model(providerID: selected.id) {
                 OnDeviceVoiceRows(store: store, model: model) { open(.onDeviceVoice) }
             } else if selected?.takesVoice == true {
                 VoiceSettingsChoiceRow(title: "Voice", value: store.voiceName) { open(.voice) }
@@ -817,7 +812,9 @@ struct VoiceSettingsPages: ViewModifier {
                         }
                     }
                 case .onDeviceVoice:
-                    if let model = OnDeviceVoiceModel.model(providerID: store.providerID) {
+                    if store.providerID == NeuAccess.providerID {
+                        NeuVoicesView(store: store)
+                    } else if let model = OnDeviceVoiceModel.model(providerID: store.providerID) {
                         OnDeviceVoicePicker(store: store, model: model)
                     }
                 case .voice:
@@ -1174,11 +1171,12 @@ struct OpenClawLiveVoiceSection: View {
 }
 
 private struct TinyPackRows: View {
-    @Binding var prepare: Bool
     @State private var fraction = 0.0
     @State private var transfer = UUID()
-    @AppStorage(TinyPack.languageKey) private var language = "en"
-    @AppStorage(TinyPack.packKey) private var preferred = ""
+    @Binding var source: VoiceTranscriptionSource
+    @State private var language = TinyPack.selected
+    @State private var preferred = TinyPack.preferred
+    @State private var saved = false
     @State private var task: Task<Void, Never>?
     @State private var installed: [TinyPack] = []
     @State private var detectorInstalled = false
@@ -1220,13 +1218,7 @@ private struct TinyPackRows: View {
         }
         .accessibilityIdentifier("voice.settings.tiny-language")
         .disabled(task != nil)
-        .onChange(of: language, initial: true) { previous, current in
-            refresh()
-            if prepare || previous != current {
-                prepare = false
-                download()
-            }
-        }
+        .onChange(of: language, initial: true) { _, _ in refresh() }
         if choices.count > 1 {
             Picker("Language pack", selection: Binding(get: { selected?.file ?? "" }, set: { preferred = $0 })) {
                 ForEach(choices, id: \.file) { pack in
@@ -1234,7 +1226,7 @@ private struct TinyPackRows: View {
                 }
             }
             .disabled(task != nil)
-            .onChange(of: preferred) { _, _ in download() }
+            .onChange(of: preferred) { _, _ in refresh() }
         }
         if let task {
             ProgressView("Preparing offline dictation…", value: fraction)
@@ -1242,7 +1234,7 @@ private struct TinyPackRows: View {
                 .accessibilityIdentifier("voice.settings.tiny-pack")
         } else if let pack = selected {
             let present = installed.contains { $0.file == pack.file }
-            let ready = present && detectorInstalled
+            let ready = present && detectorInstalled && !failed
             let bytes = pack.compressed + (detectorInstalled ? 0 : TinyPack.vad.compressed)
             if !present && installed.count >= TinyPack.maximumInstalled {
                 Text("Four packs are installed. Remove one to download another.")
@@ -1251,6 +1243,18 @@ private struct TinyPackRows: View {
                     download()
                 }
                 .accessibilityIdentifier("voice.settings.tiny-pack")
+            }
+            if ready {
+                let active = saved || (source == .tinyASR && TinyPack.selected == language &&
+                    TinyPack.model(language, preferred: TinyPack.preferred)?.file == pack.file)
+                Button(active ? "Saved" : "Save dictation") {
+                    UserDefaults.standard.set(language, forKey: TinyPack.languageKey)
+                    UserDefaults.standard.set(pack.file, forKey: TinyPack.packKey)
+                    source = .tinyASR
+                    saved = true
+                }
+                .disabled(active)
+                .accessibilityIdentifier("voice.settings.tiny-save")
             }
             Text(ready ? "Ready offline. Only the finished text goes to your bot." :
                  "Download a language pack before talking. Your microphone audio stays on this device.")
@@ -1300,6 +1304,7 @@ private struct TinyPackRows: View {
     }
 
     private func refresh() {
+        saved = false
         installed = TinyPack.models.filter(\.exists)
         detectorInstalled = TinyPack.vad.exists
         failed = false
